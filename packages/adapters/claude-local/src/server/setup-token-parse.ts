@@ -92,9 +92,12 @@ const CLIENT_ID_RE = /^[A-Za-z0-9._~-]{1,128}$/;
 const CODE_RE = /^[A-Za-z0-9._~-]{1,1024}$/;
 const CODE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const STATE_RE = /^[A-Za-z0-9_-]{16,256}$/;
+// `claude` 2.1.333+ emits a short opaque OAuth request token as the entire
+// query string (`https://claude.ai/oauth/authorize?<token>`), with no `=` or
+// `&` separators.
+const OPAQUE_AUTH_QUERY_RE = /^[A-Za-z0-9_-]{24,128}$/;
 // One `scope` token. The `scope` value is one to eight space-separated tokens.
 const SCOPE_TOKEN_RE = /^[A-Za-z0-9:._-]{1,64}$/;
-export const SHORT_LINK_QUERY_RE = /^\?[A-Za-z0-9_-]{32,128}$/;
 
 // The name of an added query key. An added key is any key that is not a required
 // key. The parser accepts at most four added keys, each with a name that matches
@@ -279,7 +282,11 @@ function isValidRedirectUri(value: string): boolean {
  * characters. It rejects an API-key prefix in any decoded value.
  */
 function hasValidQuery(parsed: URL): boolean {
-  if (SHORT_LINK_QUERY_RE.test(parsed.search)) return parsed.hostname === "claude.ai";
+  const rawQuery = parsed.search.startsWith("?") ? parsed.search.slice(1) : "";
+  if (OPAQUE_AUTH_QUERY_RE.test(rawQuery) && !API_KEY_RE.test(rawQuery)) {
+    return true;
+  }
+
   // Collect the values of each key, so the parser can reject a duplicate key and
   // read the one decoded value of each key.
   const byKey = new Map<string, string[]>();
@@ -480,6 +487,7 @@ export const SETUP_TOKEN_PREFIX = "sk-ant-oat01-";
 // The line that introduces the token. The success screen prints this exact line
 // right before the token block. The token parser binds the token to this anchor.
 export const SETUP_TOKEN_BEFORE_ANCHOR = "Your OAuth token (valid for 1 year):";
+// Local fork: the validity wording varies between Claude Code versions.
 export const SETUP_TOKEN_BEFORE_ANCHOR_RE = /^Your OAuth token \(valid for [^():]{1,40}\):$/;
 
 // The line that follows the token. The success screen prints this exact line
