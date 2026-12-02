@@ -1,8 +1,8 @@
 import { CERTIFICATE_ENVIRONMENT_KEYS } from "../../configured-environment.js";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { resolvePinnedCodexCommand } from "./codex-command.js";
 import { evalProviderTransportOptions } from "../../cli/eval-provider-runtime.js";
@@ -16,9 +16,32 @@ import {
   createIsolatedCodexAppServerArgs,
   createSecuredCodexThreadParams,
   createSkilllessCodexThreadConfig,
+  operatorExtraRoots,
 } from "./codex-security-config.js";
 
 describe("Codex security configuration", () => {
+  it("reads operator-listed extra roots and ignores unsafe or missing entries", () => {
+    const directory = mkdtempSync(join(tmpdir(), "runner-extra-roots-"));
+    try {
+      const tools = join(directory, "tools");
+      const state = join(directory, "state");
+      mkdirSync(tools);
+      mkdirSync(state);
+      const file = join(directory, "roots.json");
+      writeFileSync(file, JSON.stringify({
+        read: [tools, "relative/path", join(directory, "missing"), "/", 7],
+        write: [state, userInfo().homedir, dirname(userInfo().homedir)],
+      }));
+      expect(operatorExtraRoots(file)).toEqual({ read: [resolve(tools)], write: [resolve(state)] });
+      writeFileSync(file, "not json");
+      expect(operatorExtraRoots(file)).toEqual({ read: [], write: [] });
+      expect(operatorExtraRoots(join(directory, "absent.json"))).toEqual({ read: [], write: [] });
+      expect(operatorExtraRoots(undefined)).toEqual({ read: [], write: [] });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("enables the update_plan checklist tool before policy overrides and the app-server subcommand", () => {
     for (const disableWebSearch of [false, true]) {
       const args = createIsolatedCodexAppServerArgs({ HOME: "/host/home" }, [], undefined, [], disableWebSearch);
