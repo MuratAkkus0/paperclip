@@ -183,6 +183,13 @@ describe("parseSetupTokenPrompt", () => {
     expect(result).not.toBeNull();
     expect(result?.url).toBe(CLAUDE_COM_URL);
     expect(result?.prompt).toBe(SETUP_TOKEN_PROMPT);
+    const handle = "A1b2-C3d4_E5f6-G7h8_I9j0-K1l2_M3n4-O5p6_Q7r8";
+    const short = `https://claude.ai/oauth/authorize?${handle}`;
+    const withLink = (url: string) => text.replace(osc8Hyperlink(CLAUDE_COM_URL, wrappedDisplay), osc8Hyperlink(url, url));
+    expect(parseSetupTokenPrompt(withLink(short))).toEqual({ url: short, prompt: SETUP_TOKEN_PROMPT });
+    for (const bad of [`https://claude.ai/oauth/authorize?short`, `${short}&next=x`, `${short}=1`, `https://example.com/oauth/authorize?${handle}`, `https://claude.com/cai/oauth/authorize?${handle}`]) {
+      expect(parseSetupTokenPrompt(withLink(bad))).toBeNull();
+    }
   });
 
   it("returns null for a wrong host", () => {
@@ -767,6 +774,21 @@ describe("parseSetupTokenCredential", () => {
 
   it("returns null when the after-anchor is absent", () => {
     const text = [SETUP_TOKEN_BEFORE_ANCHOR, "", FULL_TOKEN].join("\n");
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it.each(["365 days", "11 months", "1 year"])("reads the token when the before-anchor says it is valid for %s", (validity) => {
+    const text = [`Your OAuth token (valid for ${validity}):`, "", FULL_TOKEN, "", SETUP_TOKEN_AFTER_ANCHOR].join("\n");
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("returns null when the before-anchor line carries extra prose", () => {
+    const text = ["Your OAuth token (valid for 1 year): keep it", "", FULL_TOKEN, "", SETUP_TOKEN_AFTER_ANCHOR].join("\n");
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("returns null when two before-anchor lines with different validity appear", () => {
+    const text = ["Your OAuth token (valid for 1 year):", "Your OAuth token (valid for 365 days):", FULL_TOKEN, SETUP_TOKEN_AFTER_ANCHOR].join("\n");
     expect(parseSetupTokenCredential(text)).toBeNull();
   });
 

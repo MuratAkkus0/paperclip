@@ -94,6 +94,7 @@ const CODE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const STATE_RE = /^[A-Za-z0-9_-]{16,256}$/;
 // One `scope` token. The `scope` value is one to eight space-separated tokens.
 const SCOPE_TOKEN_RE = /^[A-Za-z0-9:._-]{1,64}$/;
+export const SHORT_LINK_QUERY_RE = /^\?[A-Za-z0-9_-]{32,128}$/;
 
 // The name of an added query key. An added key is any key that is not a required
 // key. The parser accepts at most four added keys, each with a name that matches
@@ -278,6 +279,7 @@ function isValidRedirectUri(value: string): boolean {
  * characters. It rejects an API-key prefix in any decoded value.
  */
 function hasValidQuery(parsed: URL): boolean {
+  if (SHORT_LINK_QUERY_RE.test(parsed.search)) return parsed.hostname === "claude.ai";
   // Collect the values of each key, so the parser can reject a duplicate key and
   // read the one decoded value of each key.
   const byKey = new Map<string, string[]>();
@@ -478,6 +480,7 @@ export const SETUP_TOKEN_PREFIX = "sk-ant-oat01-";
 // The line that introduces the token. The success screen prints this exact line
 // right before the token block. The token parser binds the token to this anchor.
 export const SETUP_TOKEN_BEFORE_ANCHOR = "Your OAuth token (valid for 1 year):";
+export const SETUP_TOKEN_BEFORE_ANCHOR_RE = /^Your OAuth token \(valid for [^():]{1,40}\):$/;
 
 // The line that follows the token. The success screen prints this exact line
 // right after the token block. The token parser binds the token to this anchor.
@@ -501,10 +504,11 @@ const FULL_TOKEN_RE = /^sk-ant-oat01-[A-Za-z0-9_-]{20,}$/;
  * null when no line matches. Returns null when more than one line matches, so a
  * duplicate success block fails closed.
  */
-function singleAnchorIndex(lines: string[], anchor: string): number | null {
+function singleAnchorIndex(lines: string[], anchor: string | RegExp): number | null {
   let found: number | null = null;
   for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].trim() !== anchor) continue;
+    const line = lines[i].trim();
+    if (typeof anchor === "string" ? line !== anchor : !anchor.test(line)) continue;
     if (found !== null) return null;
     found = i;
   }
@@ -543,7 +547,7 @@ export function parseSetupTokenCredential(text: string): string | null {
   const normalized = clean.replace(/\r\n|\r/g, "\n");
   const lines = normalized.split("\n");
 
-  const beforeIndex = singleAnchorIndex(lines, SETUP_TOKEN_BEFORE_ANCHOR);
+  const beforeIndex = singleAnchorIndex(lines, SETUP_TOKEN_BEFORE_ANCHOR_RE);
   const afterIndex = singleAnchorIndex(lines, SETUP_TOKEN_AFTER_ANCHOR);
   if (beforeIndex === null || afterIndex === null) return null;
   if (afterIndex <= beforeIndex) return null;
