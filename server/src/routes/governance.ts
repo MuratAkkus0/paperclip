@@ -13,6 +13,8 @@ import { cancelGovernanceRecovery, listGovernanceRecovery } from "../services/go
 import { listGovernanceObjectives, saveGovernanceObjective } from "../services/governance/objectives.js";
 import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest } from "../services/governance/requests.js";
 import { listGovernanceCapabilities } from "../services/governance/capabilities.js";
+import { listGovernanceRetirements } from "../services/governance/retirement-state.js";
+import { ownerReinstateRetirement } from "../services/governance/retirement-kinds.js";
 import { getGovernanceOwnerSummary, resolveGovernanceSummaryRange } from "../services/governance/summary.js";
 import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
 import { heartbeatService } from "../services/heartbeat.js";
@@ -145,6 +147,20 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
   router.get("/companies/:companyId/governance/capabilities", async (req, res) => {
     const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect agent capabilities.");
     res.json(await listGovernanceCapabilities(db, companyId, req.actor));
+  });
+
+  router.get("/companies/:companyId/governance/retirements", async (req, res) => {
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect agent retirements.");
+    res.json(await listGovernanceRetirements(db, companyId));
+  });
+
+  // Owner-only direct reinstatement: closes an open soft retirement as the
+  // authenticated owner. Allowed in every mode so a retirement is always reversible.
+  router.post("/companies/:companyId/governance/retirements/:retirementId/reinstate", async (req, res) => {
+    const owner = ownerContext(req);
+    const id = z.uuid().safeParse(req.params.retirementId);
+    if (!id.success) throw badRequest("Invalid retirement ID");
+    res.json(await ownerReinstateRetirement(db, { ...owner, retirementId: id.data, actor: req.actor }));
   });
 
   router.get("/companies/:companyId/governance/summary", async (req, res) => {

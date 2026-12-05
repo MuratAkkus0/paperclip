@@ -8,6 +8,8 @@ export const GOVERNANCE_AUTO_APPLY_KINDS = ["routine_pause"] as const;
 export const GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES = 15;
 /** Default rolling 24-hour cap on automatically applied governance requests per company. */
 export const GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT = 3;
+/** Most agents an owner may mark as protected from governed soft retirement. */
+export const GOVERNANCE_MAX_PROTECTED_AGENTS = 50;
 
 export const governancePolicySchema = z.object({
   schemaVersion: z.literal(1),
@@ -22,6 +24,11 @@ export const governancePolicySchema = z.object({
   routines: z.object({
     minScheduleIntervalMinutes: z.number().int().min(5).max(1440),
   }).strict().optional(),
+  /**
+   * Agents that governed soft retirement must refuse. Owner-edited; each id must
+   * be an agent of the company (checked when the policy is saved).
+   */
+  protectedAgentIds: z.array(z.uuid()).max(GOVERNANCE_MAX_PROTECTED_AGENTS).optional(),
   /** Policy autonomy only: kinds applied without a native approval, under a daily company cap. */
   autoApply: z.object({
     kinds: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)).min(1).max(GOVERNANCE_AUTO_APPLY_KINDS.length),
@@ -33,6 +40,9 @@ export const governancePolicySchema = z.object({
   }
   if (policy.autoApply && new Set(policy.autoApply.kinds).size !== policy.autoApply.kinds.length) {
     ctx.addIssue({ code: "custom", path: ["autoApply", "kinds"], message: "Each kind may be listed once." });
+  }
+  if (policy.protectedAgentIds && new Set(policy.protectedAgentIds).size !== policy.protectedAgentIds.length) {
+    ctx.addIssue({ code: "custom", path: ["protectedAgentIds"], message: "Each agent may be listed once." });
   }
 });
 
@@ -77,9 +87,12 @@ export type GovernanceRecoveryIncident = z.infer<typeof governanceRecoveryIncide
 
 export const GOVERNANCE_REQUEST_ACTIONS = [
   "cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
+  "agent_soft_retire", "agent_reinstate",
 ] as const;
 export const governanceRequestActionSchema = z.enum(GOVERNANCE_REQUEST_ACTIONS);
-export const governanceRequestTargetTypeSchema = z.enum(["recovery_incident", "routine", "issue"]);
+export const governanceRequestTargetTypeSchema = z.enum(["recovery_incident", "routine", "issue", "agent"]);
+/** Most characters in the reason bound to a soft retirement proposal. */
+export const GOVERNANCE_RETIREMENT_REASON_MAX = 500;
 
 const governanceRoutineStatusRequest = {
   routineId: z.uuid(),
@@ -117,6 +130,21 @@ export const governanceRequestInputSchema = z.discriminatedUnion("action", [
     expectedStatusVersion: z.number().int().nonnegative(),
     idempotencyKey: z.uuid(),
   }).strict(),
+  z.object({
+    action: z.literal("agent_soft_retire"),
+    /** The agent to retire. Named targetAgentId because agentId is the calling agent in route context. */
+    targetAgentId: z.uuid(),
+    /** The agent's native lifecycleVersion the proposer observed. Apply refuses any drift. */
+    expectedLifecycleVersion: z.number().int().nonnegative(),
+    reason: z.string().trim().min(1).max(GOVERNANCE_RETIREMENT_REASON_MAX),
+    idempotencyKey: z.uuid(),
+  }).strict(),
+  z.object({
+    action: z.literal("agent_reinstate"),
+    targetAgentId: z.uuid(),
+    retirementId: z.uuid(),
+    idempotencyKey: z.uuid(),
+  }).strict(),
 ]);
 
 export const governanceRequestSchema = z.object({
@@ -139,6 +167,8 @@ export const governanceRequestSchema = z.object({
   /** Native routine revision before and after a governed routine change, for native restore. */
   preRevisionId: z.uuid().nullable(),
   postRevisionId: z.uuid().nullable(),
+  /** What an applied request did (for soft retirement: the impact plan). Null until applied. */
+  result: z.record(z.string(), z.unknown()).nullable(),
 });
 
 export type GovernanceRequestAction = z.infer<typeof governanceRequestActionSchema>;
@@ -211,15 +241,65 @@ export const governanceCapabilitySchema = z.object({
   }),
 });
 
+export const governanceCoverageEnforcementSchema = z.enum(["server_boundary", "approval_gated", "not_covered"]);
+
+/** One governed action and how far governance actually reaches it. Static facts plus live flags. */
+export const governanceCoverageActionSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  enforcement: governanceCoverageEnforcementSchema,
+  detail: z.string(),
+  /** Native paths that reach the same effect without governance. */
+  bypasses: z.array(z.string()),
+});
+
+export const governanceCoverageSchema = z.object({
+  /** True when the native company setting forces Board approval for every new agent. */
+  workerCreationGoverned: z.boolean(),
+  /** True when soft retirement refuses new assignments (governance mode is not disabled). */
+  assignmentsEnforced: z.boolean(),
+  actions: z.array(governanceCoverageActionSchema),
+});
+
 export const governanceCapabilitiesSchema = z.object({
   generatedAt: z.string().datetime(),
   windowStart: z.string().datetime(),
   agents: z.array(governanceCapabilitySchema),
+  coverage: governanceCoverageSchema,
 });
 
 export type GovernanceTimerHeartbeatClass = z.infer<typeof governanceTimerHeartbeatClassSchema>;
 export type GovernanceCapability = z.infer<typeof governanceCapabilitySchema>;
 export type GovernanceCapabilities = z.infer<typeof governanceCapabilitiesSchema>;
+export type GovernanceCoverage = z.infer<typeof governanceCoverageSchema>;
+export type GovernanceCoverageAction = z.infer<typeof governanceCoverageActionSchema>;
+
+export const governanceRetirementStateSchema = z.enum(["retiring", "retired", "reinstated"]);
+
+/** One governed soft retirement. Open work counts are current for open rows and null once reinstated. */
+export const governanceRetirementSchema = z.object({
+  id: z.uuid(),
+  agentId: z.uuid(),
+  agentName: z.string().nullable(),
+  agentStatus: z.string().nullable(),
+  state: governanceRetirementStateSchema,
+  reason: z.string(),
+  requestId: z.uuid().nullable(),
+  appliedByUserId: z.string(),
+  appliedAt: z.string().datetime(),
+  retiredAt: z.string().datetime().nullable(),
+  reinstatedAt: z.string().datetime().nullable(),
+  reinstatedByUserId: z.string().nullable(),
+  openIssues: z.object({
+    total: z.number().int().nonnegative(),
+    byStatus: z.record(z.string(), z.number().int().nonnegative()),
+  }).nullable(),
+  activeRoutines: z.number().int().nonnegative().nullable(),
+  routinesPaused: z.number().int().nonnegative(),
+});
+
+export type GovernanceRetirementState = z.infer<typeof governanceRetirementStateSchema>;
+export type GovernanceRetirement = z.infer<typeof governanceRetirementSchema>;
 
 export const governanceSummaryQuerySchema = z.object({
   from: z.iso.datetime().optional(),

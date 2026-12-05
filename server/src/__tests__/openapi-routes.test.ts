@@ -1405,11 +1405,12 @@ describe("openapi routes", () => {
     let body = submit.requestBody.content["application/json"].schema;
     if (body.$ref) body = spec.components.schemas[body.$ref.split("/").pop()];
     const serialized = JSON.stringify(body);
-    for (const action of ["cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer"]) {
+    for (const action of ["cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
+      "agent_soft_retire", "agent_reinstate"]) {
       expect(serialized).toContain(action);
       expect(submit.summary + submit.description).toContain(action === "cancel_provider_recovery" ? "provider recovery" : action);
     }
-    expect(body.oneOf ?? body.anyOf).toHaveLength(5);
+    expect(body.oneOf ?? body.anyOf).toHaveLength(7);
   });
 
   it("covers the mounted server routes exactly", () => {

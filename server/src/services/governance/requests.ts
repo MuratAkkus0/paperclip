@@ -117,7 +117,22 @@ function view(request: Row, approval: Approval | null, revision: number): Govern
     state: stateOf(request, approval, revision),
     policyRevision: request.policyRevision, expiresAt: request.expiresAt.toISOString(),
     preRevisionId: revisionId("preRevisionId"), postRevisionId: revisionId("postRevisionId"),
+    result: request.appliedAt && request.applyResult ? request.applyResult : null,
   };
+}
+
+/**
+ * Agent-facing copy of a request: the soft-retirement impact plan lists task
+ * ids of every open task of the target, which the requesting agent may not be
+ * allowed to read natively. Agents get the counts only; the owner route keeps
+ * the full result.
+ */
+function forAgent(request: GovernanceRequest): GovernanceRequest {
+  const openIssues = request.result?.openIssues as { total?: unknown; byStatus?: Record<string, { count?: unknown }> } | undefined;
+  if (!openIssues?.byStatus) return request;
+  const byStatus = Object.fromEntries(Object.entries(openIssues.byStatus)
+    .map(([status, entry]) => [status, { count: entry?.count ?? 0 }]));
+  return { ...request, result: { ...request.result, openIssues: { ...openIssues, byStatus } } };
 }
 
 function stored(request: Row): StoredRequest {
@@ -150,9 +165,9 @@ export async function listGovernanceRequests(db: Db, companyId: string, actor: A
     .where(and(eq(governanceRequests.companyId, companyId), agentId ? eq(governanceRequests.agentId, agentId) : undefined))
     .orderBy(desc(governanceRequests.createdAt)).limit(50);
   if (!rows.length) return [];
-  // Task-bound requests follow native task read access. Routine requests are
-  // visible to the company owner and to the requesting agent (agent reads are
-  // already limited to the agent's own requests).
+  // Task-bound requests follow native task read access. Routine and agent
+  // (soft retirement) requests are visible to the company owner and to the
+  // requesting agent (agent reads are already limited to the agent's own requests).
   const taskRows = rows.filter(row => row.request.issueId);
   const access = taskRows.length ? await authorizationService(db).decideReads(actor, taskRows.map(row => ({
     type: "issue" as const, companyId, issueId: row.request.issueId!, projectId: row.projectId,
@@ -162,8 +177,9 @@ export async function listGovernanceRequests(db: Db, companyId: string, actor: A
     if (row.request.issueId) {
       // A task-bound request whose task is gone is hidden.
       if (!row.taskId || !allowed.get(row.request.id)) return [];
-    } else if (row.request.targetType !== "routine") return [];
-    return [view(row.request, row.approval, revision)];
+    } else if (row.request.targetType !== "routine" && row.request.targetType !== "agent") return [];
+    const projected = view(row.request, row.approval, revision);
+    return [agentId ? forAgent(projected) : projected];
   });
 }
 
@@ -289,7 +305,7 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
     return { result: view(request, approval, revision), publications: [audit.publication] };
   });
   for (const publication of result.publications) publishActivity(publication);
-  return result.result;
+  return forAgent(result.result);
 }
 
 /** Phase 1 provider recovery submission, unchanged apart from the generic columns. */

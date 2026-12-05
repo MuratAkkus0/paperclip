@@ -85,9 +85,23 @@ To restrict these agents, change their native permissions or routine assignments
 
 Termination, deletion, permission and budget changes are not governance actions. Governance never unpauses a manually paused agent.
 
+## Soft retirement and coverage
+
+In **Approval** or **Policy autonomy**, an agent can propose to soft-retire itself or an agent it manages (native `reportsTo` chain), with a short reason. Soft retirement closes the agent's **new** assignments; it never pauses, terminates or deletes the agent.
+
+1. Approve the native Board approval, then choose **Apply approved request** in **Company settings → AI governance → Governance requests**. The row then shows the impact plan: open tasks by status (with links) and the routines that were paused.
+2. The agent keeps its open tasks and can finish them. Nothing is reassigned. To move a task, use a governed task transfer or native reassignment to another agent.
+3. While governance is on (Observe, Approval or Policy autonomy), assigning a new task or routine to the agent is refused everywhere the native assignment check runs (issue create and update, checkout, routines, handoffs, runner tools, headless task assign, handoff, queue claim and batch create, managed pool dispatch). Background sweeps skip the agent instead of failing. Observe keeps a retirement you already approved in force; it only stops new governed changes. A channel managed pool can still be pointed at a retiring agent; its queued work then waits, so change the pool. Reopening a closed task that is still assigned to the agent is not refused.
+4. **Organization → Soft retirements** shows each retirement. It becomes **Retired** once the agent has no open task (hidden tasks included) and no active routine. Each change between Retiring and Retired is recorded in the activity log.
+5. To bring the agent back, choose **Reinstate** on its row (works in every mode, also when no one can propose it), or approve and apply a reinstatement the agent or its manager proposed (needs Approval or Policy autonomy). Either way, assignments open again and the paused routines resume, except routines someone changed in the meantime; those stay paused and are listed so you can resume them natively. Resumed schedules restart from now, so nothing fires at once.
+
+Protected agents: tick agents under **Organization → Protected agents** and save. Only newly added agents are checked; an agent deleted later never blocks a policy save such as Disabled or the emergency stop. Built-in agents, objective planners and the last agent that can run work are always protected. Turning governance to **Disabled** makes open retirements dormant (assignments are allowed again); they apply again when you re-enable governance.
+
+**Coverage.** **Organization → Coverage** lists each governed action as enforced by the server, approval-gated only, or not covered, with the native paths around it. If you see *Worker creation is not governed*, agents with native `agents:create` can add workers without your approval. Turn on Board approval for new agents in the company settings to change that; governance never changes this setting for you.
+
 ## Rollback
 
-Turn off Observe to remove the view. Clear the company stop to restore native automatic recovery for future post-failure incidents. Existing incidents stopped or cancelled by the owner remain available for human Retry where native rules permit. Downgrading the application leaves the additive policy table and its audit history on disk. Migration `0518` only adds nullable columns and a partial index to `governance_requests`; an older release ignores them. A downgrade removes enforcement of this fork's owner stop.
+Turn off Observe to remove the view. Clear the company stop to restore native automatic recovery for future post-failure incidents. Existing incidents stopped or cancelled by the owner remain available for human Retry where native rules permit. Downgrading the application leaves the additive policy table and its audit history on disk. Migration `0518` only adds nullable columns and a partial index to `governance_requests`; an older release ignores them. Migration `0519` adds the new `governance_agent_retirements` table; an older release ignores it, so open retirements stop being enforced after a downgrade. A downgrade removes enforcement of this fork's owner stop.
 
 ## Evidence and remaining work
 

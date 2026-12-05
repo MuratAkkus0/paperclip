@@ -224,6 +224,7 @@ import {
 } from "./activity-log.js";
 import { type IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
 import { issueService } from "./issues.js";
+import { agentAssignmentsClosed } from "./agent-assignability.js";
 import {
   NativeChatReviewPresentationContentionError,
 } from "./native-runtime/native-chat-review-presentation.js";
@@ -2199,6 +2200,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
           const sessionGeneration = isLinear
             ? (latestConversation?.sessionGeneration ?? 0) + 1
             : 1;
+          // Fork governance (soft retirement): a retiring endpoint agent takes no
+          // new conversation. The task is created unassigned so the message
+          // stays visible instead of failing and retrying the delivery forever.
+          const intakeAssignmentsClosed = await agentAssignmentsClosed(
+            taskTx as Db, taskEndpoint.companyId, taskEndpoint.assignedAgentId);
           const issue = await issuesSvc.create(
             taskEndpoint.companyId,
             {
@@ -2209,7 +2215,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
               description: `Started from ${PROVIDER_LABELS[taskEndpoint.provider]}: ${resource.label}`,
               status: "todo",
               priority: "medium",
-              assigneeAgentId: taskEndpoint.assignedAgentId,
+              assigneeAgentId: intakeAssignmentsClosed ? null : taskEndpoint.assignedAgentId,
               createdByUserId: taskUserId ?? taskEndpoint.sponsorUserId,
               responsibleUserId: taskUserId ?? taskEndpoint.sponsorUserId,
               originKind: "chat_channel",
@@ -2220,6 +2226,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
             },
             taskTx,
           );
+          if (intakeAssignmentsClosed) {
+            await logActivity(taskTx as Db, {
+              companyId: taskEndpoint.companyId, actorType: "system", actorId: "chat-channel",
+              action: "chat.intake_unassigned", entityType: "issue", entityId: issue.id,
+              details: { endpointId: taskEndpoint.id, provider: taskEndpoint.provider, reason: "assignments_closed",
+                retiringAgentId: taskEndpoint.assignedAgentId },
+            });
+          }
           await notifyChatRunMilestones(taskTx, { companyId: taskEndpoint.companyId, issueId: issue.id });
           await taskTx
             .insert(chatConversations)
@@ -2285,7 +2299,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
             taskTx,
           );
         }
-        const body =
+        // Fork governance (soft retirement): a bound task held unassigned while
+        // the endpoint agent's assignments are closed. A natively unassigned
+        // task (for example after a release) keeps the native delivery path.
+        const heldForRetirement = !issue.assigneeAgentId && !issue.assigneeUserId &&
+          await agentAssignmentsClosed(taskTx as Db, taskEndpoint.companyId, taskEndpoint.assignedAgentId);
+        // Attachment import is authorized by the inbound wake, which a held task
+        // cannot stage. Say so on the saved input instead of dropping files silently.
+        const heldAttachmentCount = heldForRetirement ? message.attachments.length : 0;
+        const heldAttachmentNotice = heldAttachmentCount > 0
+          ? `\n\n(${heldAttachmentCount} attached file${heldAttachmentCount === 1 ? " was" : "s were"} not imported because this task has no assignee. Please resend ${heldAttachmentCount === 1 ? "it" : "them"} after the task is reassigned.)`
+          : "";
+        const nativeBody =
           githubInboundCommentText({ manual: githubManual, repository: resource.providerResourceId, thread: thread.id, sender: { id: principalResolution.principal.externalId, login: principalResolution.principal.handle }, message: message.text }) ||
           (message.attachments.length > 0
             ? taskEndpoint.provider === "microsoft-teams" &&
@@ -2296,6 +2321,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
             : taskEndpoint.provider === "slack" && (trigger === "mention" || message.isMention === true)
               ? "Started a conversation by mentioning the agent."
               : "Sent an empty message.");
+        const body = heldAttachmentNotice
+          ? nativeBody.slice(0, MAX_INBOUND_TEXT - heldAttachmentNotice.length) + heldAttachmentNotice
+          : nativeBody;
         let comment!: Awaited<ReturnType<typeof issuesSvc.addComment>>;
         await notifyChatEndpointConfiguration(taskTx, taskEndpoint);
         await taskTx
@@ -2413,6 +2441,38 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
         if (githubAutomatic) {
           await retainGitHubReviewReceipt(taskTx, endpoint, issue.id, activeDelivery.id, githubAutomatic);
         }
+        // Fork governance (soft retirement): a conversation task held unassigned
+        // for a retiring endpoint agent cannot be woken (the native wake
+        // authority requires the endpoint agent to be the assignee), so staging
+        // a wake would deny and retry this delivery forever. Keep the input on
+        // the task, settle the delivery and schedule no work. Gated on the
+        // retirement so a natively unassigned bound task stays native.
+        if (heldForRetirement) {
+          const settledAt = new Date();
+          await notifyChatDeliveryWork(taskTx);
+          await taskTx
+            .update(chatDeliveries)
+            .set({
+              state: "processed",
+              processedAt: settledAt,
+              nextAttemptAt: null,
+              redactedError: heldAttachmentCount > 0
+                ? `Input saved. The task has no assignee, so no work was scheduled; ${heldAttachmentCount} attached file(s) were not imported.`
+                : "Input saved. The task has no assignee, so no work was scheduled.",
+              updatedAt: settledAt,
+            })
+            .where(eq(chatDeliveries.id, activeDelivery.id));
+          if (heldAttachmentCount > 0) {
+            await logActivity(taskTx as Db, {
+              companyId: taskEndpoint.companyId, actorType: "system", actorId: "chat-channel",
+              action: "chat.held_attachments_not_imported", entityType: "issue", entityId: issue.id,
+              details: { endpointId: taskEndpoint.id, provider: taskEndpoint.provider, commentId: comment.id,
+                attachmentCount: heldAttachmentCount, reason: "assignments_closed",
+                retiringAgentId: taskEndpoint.assignedAgentId },
+            });
+          }
+          return { actorUserId: taskUserId, comment, conversation, issue, receiptActionId: null, heldUnassigned: true as const };
+        }
         await stageInboundWakeup(taskTx, {
           endpoint: taskEndpoint,
           deliveryId: activeDelivery.id,
@@ -2433,7 +2493,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
         if (taskEndpoint.provider === "imessage-photon") {
           await recordPhotonInboundActivity(taskTx, taskEndpoint, issue, comment.id, taskUserId, inboundActivityPublications);
         }
-        return { actorUserId: taskUserId, comment, conversation, issue, receiptActionId };
+        return { actorUserId: taskUserId, comment, conversation, issue, receiptActionId, heldUnassigned: false as const };
       };
       const taskMutation = await db.transaction(async (tx) => {
         // Admission and durable task mutation are separate so the provider
@@ -2573,6 +2633,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
         );
       });
       if (!taskMutation) return;
+      if (taskMutation.heldUnassigned) {
+        // Held for a retiring agent: the delivery is settled; nothing to wake.
+        for (const publication of inboundActivityPublications) publishActivity(publication);
+        return;
+      }
       // Slack's eyes mean the authorized message has been durably received.
       // Dispatch immediately after commit, independently of file downloads,
       // subscriptions and scheduler admission. The durable action owns retry;

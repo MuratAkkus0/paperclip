@@ -59,6 +59,9 @@ import {
   toolConnectionInstalls,
   connectionGrants,
   projects,
+  activityLog,
+  governanceAgentRetirements,
+  governancePolicyRevisions,
 } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import {
@@ -1656,5 +1659,40 @@ describe("AgentMail durable email pipeline", () => {
     await expect(
       f.service.authorizeRead(f.companyId, outside.id, { agentId: f.agentId }),
     ).rejects.toThrow();
+  });
+  it("holds a new email conversation for a retiring endpoint agent unassigned, without wakes (fork governance)", async () => {
+    const f = await fixture();
+    const policy = (mode: string, revision: number) => db.insert(governancePolicyRevisions).values({
+      companyId: f.companyId, revision, authorizedBy: "email-board",
+      policy: { schemaVersion: 1, mode, emergencyStop: false } as never,
+    });
+    await policy("approval", 1);
+    await db.insert(governanceAgentRetirements).values({
+      companyId: f.companyId, agentId: f.agentId, appliedByUserId: "email-board", reason: "Role ends.",
+    });
+    const first = f.message("held-1", "held-thread");
+    await f.receive(first);
+    const tasks = await db.select().from(issues).where(eq(issues.companyId, f.companyId));
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ assigneeAgentId: null, assigneeUserId: null, status: "todo" });
+    expect(f.wakeup).not.toHaveBeenCalled();
+    const audit = await db.select().from(activityLog).where(and(eq(activityLog.companyId, f.companyId),
+      eq(activityLog.action, "email.intake_unassigned")));
+    expect(audit).toEqual([expect.objectContaining({ entityId: tasks[0].id,
+      details: expect.objectContaining({ reason: "assignments_closed", retiringAgentId: f.agentId }) })]);
+    // A reply in the same thread lands on the same task; nothing is retried or woken.
+    await f.receive(f.message("held-2", "held-thread"));
+    expect(await db.select().from(issues).where(eq(issues.companyId, f.companyId))).toHaveLength(1);
+    expect(f.wakeup).not.toHaveBeenCalled();
+    const pending = await db.select().from(chatDeliveries).where(and(eq(chatDeliveries.companyId, f.companyId),
+      inArray(chatDeliveries.state, ["received", "retry", "processing"])));
+    expect(pending).toHaveLength(0);
+    // Governance disabled: native intake assigns and wakes as before.
+    await policy("disabled", 2);
+    await f.receive(f.message("native-1", "native-thread"));
+    const native = (await db.select().from(issues).where(eq(issues.companyId, f.companyId)))
+      .find(row => row.id !== tasks[0].id);
+    expect(native).toMatchObject({ assigneeAgentId: f.agentId });
+    expect(f.wakeup).toHaveBeenCalledTimes(1);
   });
 });

@@ -9,7 +9,9 @@ All endpoints require an active company owner using a Board session or local-tru
 | `GET /api/companies/{companyId}/governance/revisions` | Read up to 50 recent revisions in descending order. |
 | `GET /api/companies/{companyId}/governance/recovery` | Inspect native provider-limit holds while governance is enabled. Results respect native task visibility. |
 | `POST /api/companies/{companyId}/governance/recovery/{actionId}/cancel` | Cancel a pending visible automatic retry while governance is enabled. Repeating the cancellation returns 204. A committed retry receipt returns 409. |
-| `GET /api/companies/{companyId}/governance/capabilities` | Read-only agent capabilities while governance is enabled: model (null = unknown), skills, open tasks, 30-day run outcomes and cost with completeness (`unknown`, `partial`, `complete`), and timer heartbeat class (`idle_llm_risk`, `timer_guarded`, `inert_config`, `off`). Never returns adapter or runtime configuration. |
+| `GET /api/companies/{companyId}/governance/capabilities` | Read-only agent capabilities while governance is enabled: model (null = unknown), skills, open tasks, 30-day run outcomes and cost with completeness (`unknown`, `partial`, `complete`), and timer heartbeat class (`idle_llm_risk`, `timer_guarded`, `inert_config`, `off`). Never returns adapter or runtime configuration. Also returns `coverage { workerCreationGoverned, assignmentsEnforced, actions[] }`, where each action has `key`, `label`, `enforcement` (`server_boundary`, `approval_gated`, `not_covered`), `detail` and `bypasses`. `workerCreationGoverned` reads the native company setting `requireBoardApprovalForNewAgents`; governance never changes it. |
+| `GET /api/companies/{companyId}/governance/retirements` | Owner list (latest 50) of governed soft retirements while governance is enabled: agent, `state` (`retiring`, `retired`, `reinstated`), reason, applied and reinstated times, `openIssues { total, byStatus }` and `activeRoutines` for open rows (null once reinstated), and `routinesPaused`. Reading persists the derived `retired` / `retiring` state (hidden open tasks count as held work) and audits each change as `governance.agent_retirement_state_changed`; it never changes agents. |
+| `POST /api/companies/{companyId}/governance/retirements/{retirementId}/reinstate` | Owner-only direct reinstatement in every governance mode. Closes the open retirement, resumes only routines nobody changed since (schedules recomputed from now), closes pending `agent_reinstate` requests for it and audits `governance.agent_reinstated` with `source: owner_direct`. Returns `{ agentId, retirementId, routinesRestored, routinesSkipped }`. `404` unknown retirement, `409` already closed. Never changes agent status. |
 | `GET /api/companies/{companyId}/governance/summary?from&to` | Deterministic owner summary while governance is enabled. Defaults to the last 7 days, at most 31 days. Cost reports known spend plus unpriced, unknown-billing and pending counts; `complete` is false when any are present or no events exist, and `knownSpendCents` is null when no events exist. `decisionsTruncated` is true when blocked work beyond the displayed rows may hold more decisions. |
 | `GET /api/companies/{companyId}/governance/starter-routines` | List starter routine templates with installed state, routine ID and suggested time zone. Available in any mode. |
 | `POST /api/companies/{companyId}/governance/starter-routines/{templateKey}` | Body `{ "assigneeAgentId"?: uuid \| null, "goalId"?: uuid \| null }`. Creates a paused native routine with a disabled schedule trigger (201). A second install returns 409 `routine_origin_exists`. Never activates anything. |
@@ -65,6 +67,19 @@ The native approval payload binds the request id, action hash, params hash, targ
 
 Dedupe: one open request per company, agent, action and params hash (partial unique index). An expired, rejected or superseded request is closed first, so a fresh proposal is accepted.
 
+### Proposal kinds (Phase 3 increment B): soft retirement
+
+| `action` | Body (plus `idempotencyKey`) | Who may propose | Apply |
+| --- | --- | --- | --- |
+| `agent_soft_retire` | `targetAgentId`, `expectedLifecycleVersion`, `reason` (1 to 500 characters) | The calling agent itself, or an agent above the target in the native `reportsTo` chain | Inserts an open retirement, pauses each active routine assigned to the target through native `routineService.update({ status: "paused", baseRevisionId })`, and returns the impact plan in `result`: `openIssues { total, hiddenOpenTotal, byStatus: { todo, in_progress, in_review, blocked, backlog: { count, issueIds, truncated } } }` (agent reads get `byStatus` counts only, without `issueIds`) and `routinesPaused [{ routineId, priorRevisionId, pausedRevisionId }]`. Nothing is reassigned, archived or deleted; the agent's status and lifecycle state are not changed. |
+| `agent_reinstate` | `targetAgentId`, `retirementId` | Same | Closes the retirement (`reinstated`), then resumes only routines whose `latestRevisionId` still equals the recorded paused revision (resume first, then recompute enabled schedule triggers). `result` lists `routinesRestored` and `routinesSkipped [{ routineId, reason }]`. Owner needs `tasks:assign` when a routine is resumed. The owner can also reinstate directly with `POST …/retirements/{retirementId}/reinstate`. |
+
+The body field is `targetAgentId` because the route merges the calling agent's id into the request as `agentId`. `expectedLifecycleVersion` is the agent's native `lifecycleVersion` (it moves on pause, resume, termination or approval, not on run status). Both kinds are approval-only: they never apply automatically and `autoApply.kinds` rejects them.
+
+`agent_soft_retire` is refused (409 with `details.code`) for terminated or pending-approval agents (`governance_retire_state`), agents in `protectedAgentIds` or built-in agents (`governance_retire_protected`), planners of a governance objective (`governance_retire_planner`), an agent already retiring (`governance_retire_exists`), and the company's last invokable agent that is not retiring (`governance_retire_last_agent`). The same checks run again at apply. A target outside the proposer's scope returns 404.
+
+While governance is not `disabled`, any new assignment to a retiring agent fails at the native assignment check with 409, `details.code: "agent_not_assignable"`, `details.reason: "assignments_closed"`. Work the agent already holds stays updatable and can be checked out and completed. With governance `disabled` the retirement is dormant and native behaviour is unchanged.
+
 ### Policy additions
 
 ```json
@@ -73,9 +88,12 @@ Dedupe: one open request per company, agent, action and params hash (partial uni
   "mode": "policy_autonomy",
   "emergencyStop": false,
   "routines": { "minScheduleIntervalMinutes": 30 },
-  "autoApply": { "kinds": ["routine_pause"], "dailyLimit": 3 }
+  "autoApply": { "kinds": ["routine_pause"], "dailyLimit": 3 },
+  "protectedAgentIds": ["<agent uuid>"]
 }
 ```
+
+`protectedAgentIds` (at most 50, unique) lists agents governed soft retirement must refuse. Each newly added id (not in the previous revision) must be an agent of the company (422 otherwise); ids carried over from the previous revision are not re-checked, so an agent deleted later never blocks a save such as `mode: "disabled"` or `emergencyStop`.
 
 `routines.minScheduleIntervalMinutes` (5 to 1440, default 15) is the smallest allowed gap between two runs of a governed schedule. `autoApply` is accepted only in `policy_autonomy` (400 otherwise) and only lists `routine_pause`. An allowlisted pause of a routine assigned to the requesting agent then applies at submit, without a native approval, when there is no emergency stop, the owner who authorized the policy revision is still an active owner, and fewer than `dailyLimit` (default 3) requests were applied automatically in the last 24 hours. Otherwise the request goes to native approval. The audit records `governance.request_auto_applied` with actor type `system`, the accountable owner and the policy revision. Governance never writes a decision into a native approval.
 

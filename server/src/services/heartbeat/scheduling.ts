@@ -58,6 +58,7 @@ import {
 import { logger } from "../../middleware/logger.js";
 import { failRunnerGoalAction } from "../runner-goals.js";
 import { evaluateAgentInvokability } from "../agent-invokability.js";
+import { agentAssignmentsClosed } from "../agent-assignability.js";
 import { supportsUnscopedTimerHeartbeat } from "../heartbeat-policy.js";
 import type { Db } from "@paperclipai/db";
 import type { issueService } from "../issues.js";
@@ -332,8 +333,20 @@ export function createHeartbeatScheduling(
       let recoveryIssue = await findOpenIssueMonitorRecoveryIssue(
         input.claimed,
       );
+      // Fork governance (soft retirement): the monitor was already cleared, so a
+      // refused assignment would lose the recovery path. Recovering the
+      // monitored task is continuation of work its assignee already holds, so
+      // a retiring assignee still receives the recovery issue and its wake.
+      let recoveryAssigneeClosed = false;
+      if (!recoveryIssue && input.claimed.assigneeAgentId) {
+        recoveryAssigneeClosed = await agentAssignmentsClosed(
+          db,
+          input.claimed.companyId,
+          input.claimed.assigneeAgentId,
+        );
+      }
       if (!recoveryIssue) {
-        recoveryIssue = await issuesSvc.create(input.claimed.companyId, {
+        const recoveryInput: Parameters<typeof issuesSvc.create>[1] = {
           title: `Recover external-service monitor for ${input.claimed.identifier ?? input.claimed.title}`,
           description: monitorRecoveryComment({
             issue: input.claimed,
@@ -353,7 +366,13 @@ export function createHeartbeatScheduling(
           originId: input.claimed.id,
           originFingerprint: `issue_monitor:${input.clearReason}`,
           billingCode: input.claimed.billingCode,
-        });
+        };
+        // Pass the option only when it applies, so native call shapes are unchanged.
+        recoveryIssue = recoveryAssigneeClosed && input.claimed.assigneeAgentId
+          ? await issuesSvc.create(input.claimed.companyId, recoveryInput, db, {
+              assignmentContinuation: { source: "monitor_recovery", agentId: input.claimed.assigneeAgentId },
+            })
+          : await issuesSvc.create(input.claimed.companyId, recoveryInput);
       }
 
       if (recoveryIssue.assigneeAgentId) {
@@ -393,6 +412,13 @@ export function createHeartbeatScheduling(
           ...details,
           recoveryIssueId: recoveryIssue.id,
           recoveryIdentifier: recoveryIssue.identifier,
+          ...(recoveryAssigneeClosed
+            ? {
+                recoveryAssignee: "continuation",
+                recoveryAssigneeReason: "assignments_closed",
+                retiringAgentId: input.claimed.assigneeAgentId,
+              }
+            : {}),
         },
       });
       return;

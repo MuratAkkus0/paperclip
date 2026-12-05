@@ -39,6 +39,8 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   routine_resume: "resume a routine",
   routine_set_schedule: "change a routine schedule",
   issue_transfer: "transfer a task to another agent",
+  agent_soft_retire: "soft-retire an agent (close its new assignments)",
+  agent_reinstate: "reinstate a retiring agent",
 };
 
 export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor: AuthorizationActor,

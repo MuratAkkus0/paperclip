@@ -51,6 +51,7 @@ import { secretService } from "./secrets.js";
 import { authorizationService } from "./authorization.js";
 import { assertChatTaskCreationAccess, resolveChatExecutionDefaults } from "./chat-execution-defaults.js";
 import { issueService } from "./issues.js";
+import { agentAssignmentsClosed } from "./agent-assignability.js";
 import { logActivity } from "./activity-log.js";
 import { instanceSettingsService } from "./instance-settings.js";
 import { toolAccessPolicyService } from "./tool-access-policy.js";
@@ -1350,6 +1351,10 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
             defaults: { ...defaults, ...("projectId" in placement ? { projectId: placement.projectId } : {}) },
             parentIssueId: "parentId" in placement ? placement.parentId : null,
           }, tx);
+          // Fork governance (soft retirement): a retiring endpoint agent takes no
+          // new conversation. The task is created unassigned so the email stays
+          // visible instead of failing the delivery; nothing wakes the agent.
+          const intakeAssignmentsClosed = await agentAssignmentsClosed(tx, current.companyId, current.assignedAgentId);
           const task = await issueService(db).create(
             current.companyId,
             {
@@ -1362,7 +1367,7 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
               description: `Email conversation for ${current.botExternalId}`,
               status: "todo",
               priority: "medium",
-              assigneeAgentId: current.assignedAgentId,
+              assigneeAgentId: intakeAssignmentsClosed ? null : current.assignedAgentId,
               responsibleUserId: current.sponsorUserId,
               originKind: "chat_channel",
               originId: `email:${current.id}:${message.thread_id}`,
@@ -1370,6 +1375,13 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
             },
             tx,
           );
+          if (intakeAssignmentsClosed) {
+            await logActivity(tx as unknown as Db, {
+              companyId: current.companyId, actorType: "system", actorId: "agentmail",
+              action: "email.intake_unassigned", entityType: "issue", entityId: task.id,
+              details: { endpointId: endpoint.id, reason: "assignments_closed", retiringAgentId: current.assignedAgentId },
+            });
+          }
           [conversation] = await tx
             .insert(chatConversations)
             .values({
@@ -1422,7 +1434,12 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
           );
         event.issueId = task.id;
         event.commentId = link?.commentId ?? undefined;
+        // Fork governance (soft retirement): a conversation held unassigned for a
+        // retiring endpoint agent is not woken (native tasks are always assigned).
+        const heldForRetirement = !task.assigneeAgentId && !task.assigneeUserId &&
+          await agentAssignmentsClosed(tx, endpoint.companyId, endpoint.assignedAgentId);
         event.wakePending =
+          !heldForRetirement &&
           !alreadyRetained &&
           task.status !== "cancelled" &&
           !isAutomaticEmail(message) &&

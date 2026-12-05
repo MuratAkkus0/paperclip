@@ -6,6 +6,7 @@ import { persistActivity, publishActivity } from "../activity-log.js";
 import { budgetServiceInTransaction } from "../budgets.js";
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
+import { agentAssignmentsClosed } from "../agent-assignability.js";
 import { issueService } from "../issues.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "../issue-assignment-wakeup.js";
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
@@ -59,6 +60,14 @@ export async function saveGovernanceObjective(db: Db, input: GovernanceObjective
     if (!goal || !planner) throw notFound("Goal or planner not found in this company");
     const [previous] = await tx.select().from(governanceObjectives).where(objectiveScope(companyId, goalId));
     if ((previous?.revision ?? 0) !== expectedRevision) throw conflict("Objective changed. Reload the current revision.");
+    // Soft retirement closes new assignments: a retiring agent cannot become a
+    // planner. Keeping an unchanged planner saves (the evaluator waits instead).
+    if (previous?.plannerAgentId !== settings.plannerAgentId &&
+      await agentAssignmentsClosed(tx, companyId, settings.plannerAgentId)) {
+      throw conflict("This agent is retiring: the company owner closed its new assignments. Choose another planner.", {
+        code: "governance_planner_retiring", plannerAgentId: settings.plannerAgentId,
+      });
+    }
     const values = { ...settings, deadline: new Date(settings.deadline), ownerUserId: userId,
       revision: expectedRevision + 1, updatedAt: new Date() };
     await notifyGovernanceObjectives(tx, companyId, goalId);
@@ -109,6 +118,8 @@ export async function evaluateGovernanceObjective(db: Db, companyId: string, goa
       eq(agents.companyId, companyId), eq(agents.id, objective.plannerAgentId),
     ));
     if (!planner || !["active", "idle", "running"].includes(planner.status)) return wait("planner_unavailable");
+    // A retiring planner takes no new planning task (soft retirement).
+    if (await agentAssignmentsClosed(tx, companyId, objective.plannerAgentId)) return wait("planner_unavailable");
 
     const [planningRun] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).innerJoin(issues, and(
       eq(issues.companyId, companyId), or(eq(issues.id, heartbeatRuns.issueId), eq(issues.id, heartbeatRuns.nativeIssueId),

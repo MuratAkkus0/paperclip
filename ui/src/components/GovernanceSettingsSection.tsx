@@ -8,6 +8,7 @@ import { NativeSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
 import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
+import { GovernanceOrganizationSection, GovernanceRetirementResult } from "./GovernanceOrganizationSection";
 import { GovernanceCapabilitiesSection, GovernanceStarterRoutinesSection, GovernanceSummarySection } from "./GovernancePhase2Sections";
 
 const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
@@ -16,6 +17,8 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   routine_resume: "Resume routine",
   routine_set_schedule: "Change routine schedule",
   issue_transfer: "Transfer task",
+  agent_soft_retire: "Soft-retire agent",
+  agent_reinstate: "Reinstate agent",
 };
 
 /** Automatic apply is accepted only in Policy autonomy, so leaving that mode drops it. */
@@ -153,6 +156,9 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               {item.target.type === "routine" && (
                 <Link className="underline" to={`/${companyPrefix}/routines/${item.target.id}`}>View routine</Link>
               )}
+              {item.target.type === "agent" && (
+                <Link className="underline" to={`/${companyPrefix}/agents/${item.target.id}`}>View agent</Link>
+              )}
               {item.issueId && <Link className="underline" to={`/${companyPrefix}/issues/${item.issueId}`}>
                 {item.action === "issue_transfer" ? "View task" : "View affected task"}
               </Link>}
@@ -169,8 +175,12 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
                   Check that no newer revision exists first.
                 </span>
               )}
+              {item.state === "succeeded" && item.target.type === "agent" && (
+                <GovernanceRetirementResult item={item} companyPrefix={companyPrefix} />
+              )}
             </div>
           ))}
+          {current && <GovernanceOrganizationSection companyId={companyId} companyPrefix={companyPrefix} current={current} />}
           <GovernanceObjectivesSection companyId={companyId} companyPrefix={companyPrefix} />
           <h3 className="text-sm font-semibold">Runtime recovery</h3>
           {cancel.error && <p role="alert" className="text-sm text-destructive">{describeError(cancel.error).body}</p>}

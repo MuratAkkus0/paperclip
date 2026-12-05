@@ -410,6 +410,7 @@ import {
 } from "../services/company-search-rate-limit.js";
 import {
   applyIssueExecutionPolicyTransition,
+  executionPolicyAssignmentContinuation,
   normalizeIssueExecutionPolicy,
   parseIssueExecutionState,
   redactIssueMonitorExternalRef,
@@ -11078,6 +11079,9 @@ export function issueRoutes(
             actorAgentId: actor.agentId ?? null,
             actorUserId: actor.actorType === "user" ? actor.actorId : null,
           };
+          // Fork governance: an assignee chosen by the task's own execution
+          // policy continues existing work (server-computed, never from input).
+          const continuation = safeHandBack ? {} : executionPolicyAssignmentContinuation({ transitionPatch: updateFields });
           const updatedIssue =
             sourceIssueStatus === "done" || sourceIssueStatus === "cancelled"
               ? await svc.update(
@@ -11086,8 +11090,11 @@ export function issueRoutes(
                   tx,
                   postCommitActivityPublications,
                   postCommitIssueActions,
+                  ...(continuation.assignmentContinuation ? [continuation] as const : [] as const),
                 )
-              : await svc.update(
+              : continuation.assignmentContinuation
+                ? await svc.update(id, issueUpdate, tx, postCommitActivityPublications, undefined, continuation)
+                : await svc.update(
                   id,
                   issueUpdate,
                   tx,
@@ -16310,10 +16317,23 @@ export function issueRoutes(
         updateFields.status === "done";
       const shouldCollectTerminalIssueActions =
         updateFields.status === "done" || updateFields.status === "cancelled";
+      // Fork governance (soft retirement): an assignee chosen by the task's own
+      // execution policy continues existing work. Server-computed, never read
+      // from the request body.
+      const executionPolicyContinuation = executionPolicyAssignmentContinuation({
+        transitionPatch: transition.patch,
+        previousPolicy: previousExecutionPolicy,
+        nextPolicy: nextExecutionPolicy,
+      });
+      // Native call shapes are unchanged unless a continuation applies.
+      const updateWithContinuation = (...args: Parameters<typeof svc.update>) =>
+        executionPolicyContinuation.assignmentContinuation
+          ? svc.update(args[0], args[1], args[2], args[3], args[4], executionPolicyContinuation)
+          : svc.update(...args);
       const updateIssue = (tx?: Parameters<typeof svc.update>[2]) => {
         if (tx) {
           if (shouldCollectCompletionPublication) {
-            return svc.update(
+            return updateWithContinuation(
               id,
               issueUpdateData,
               tx,
@@ -16322,18 +16342,18 @@ export function issueRoutes(
             );
           }
           return shouldCollectTerminalIssueActions
-            ? svc.update(
+            ? updateWithContinuation(
                 id,
                 issueUpdateData,
                 tx,
                 undefined,
                 postCommitIssueActions,
               )
-            : svc.update(id, issueUpdateData, tx);
+            : updateWithContinuation(id, issueUpdateData, tx);
         }
         return shouldCollectCompletionPublication
-          ? svc.update(id, issueUpdateData, db, postCommitActivityPublications)
-          : svc.update(id, issueUpdateData);
+          ? updateWithContinuation(id, issueUpdateData, db, postCommitActivityPublications)
+          : updateWithContinuation(id, issueUpdateData);
       };
       const assertLockedReviewPolicyAllowsMutation = async (
         tx: Parameters<typeof svc.update>[2],
@@ -20611,6 +20631,9 @@ export function issueRoutes(
                 companyId: currentIssue.companyId, issueId: currentIssue.id, commentId: insertedComment.id, userId: actor.actorId,
               });
             }
+            // Fork governance: the next stage participant continues existing work.
+            const continuation = executionPolicyAssignmentContinuation({ transitionPatch: transition.patch });
+            const continuationArgs = continuation.assignmentContinuation ? [continuation] as const : [] as const;
             const updated =
               actor.actorType === "user" && currentIssue.status !== "done"
                 ? await svc.update(
@@ -20619,6 +20642,7 @@ export function issueRoutes(
                     tx,
                     postCommitActivityPublications,
                     postCommitIssueActions,
+                    ...continuationArgs,
                   )
                 : await svc.update(
                     id,
@@ -20626,6 +20650,7 @@ export function issueRoutes(
                     tx,
                     undefined,
                     postCommitIssueActions,
+                    ...continuationArgs,
                   );
             // Throw (not return null) so drizzle rolls back the inserted comment when the issue
             // has been concurrently deleted between the initial fetch and the in-transaction update.

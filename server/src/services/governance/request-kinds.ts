@@ -12,6 +12,8 @@
  *   tasks:assign authority or acting for a responsible person is NOT enough.
  * - issue_transfer: only tasks the requesting agent is assigned to or created,
  *   and that native read authorization lets it read.
+ * - agent_soft_retire / agent_reinstate: only the requesting agent itself or an
+ *   agent below it in the native reportsTo chain (see retirement-kinds.ts).
  */
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import {
@@ -22,19 +24,20 @@ import {
   type GovernancePolicy, type GovernanceRequestAction, type GovernanceRequestInput,
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
-import { accessService } from "../access.js";
 import { persistActivity, type ActivityPublication } from "../activity-log.js";
 import { assertAssignableAgent } from "../agent-assignability.js";
 import { authorizationDeniedDetails, authorizationService } from "../authorization.js";
 import { validateCron } from "../cron.js";
 import { issueService } from "../issues.js";
 import { nextCronTickInTimeZone, routineService } from "../routines.js";
+import { assertOwnerCanAssignTasks, auditActor, routineActor } from "./request-kind-helpers.js";
+import { agentReinstateHandler, agentSoftRetireHandler } from "./retirement-kinds.js";
 
 export type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type ReadActor = Parameters<ReturnType<typeof authorizationService>["decideReads"]>[0];
 export type ApplyActor = ReadActor & { source?: string; isInstanceAdmin?: boolean };
 
-export type TargetType = "recovery_incident" | "routine" | "issue";
+export type TargetType = "recovery_incident" | "routine" | "issue" | "agent";
 
 export interface ResolvedTarget {
   type: TargetType;
@@ -88,26 +91,6 @@ export interface KindHandler<A extends GovernanceRequestAction = GovernanceReque
 const ACTIVE_RUN_STATUSES = ["queued", "running", "scheduled_retry"];
 const PENDING_CASE_HANDOFF_STATES = ["awaiting_release", "pending_dispatch", "awaiting_completion"] as const;
 const TRANSFERABLE_STATUSES = ["todo", "backlog", "blocked"];
-
-function routineActor(by: ApplyBy) {
-  // A system apply records no user and no agent on the native revision. The
-  // accountable owner is recorded in the governance audit, never as the actor.
-  return by.type === "user" ? { userId: by.userId, agentId: null, runId: null } : { userId: null, agentId: null, runId: null };
-}
-
-function auditActor(by: ApplyBy) {
-  return by.type === "user"
-    ? { actorType: "user" as const, actorId: by.userId }
-    : { actorType: "system" as const, actorId: "governance-requests" };
-}
-
-/** Native route check `assertBoardCanAssignTasks`, re-run because the service skips it. */
-async function assertOwnerCanAssignTasks(tx: Transaction, companyId: string, by: ApplyBy) {
-  if (by.type !== "user") return;
-  if (by.actor.source === "local_implicit" || by.actor.isInstanceAdmin) return;
-  const allowed = await accessService(tx as unknown as Db).canUser(companyId, by.userId, "tasks:assign");
-  if (!allowed) throw forbidden("Missing permission: tasks:assign");
-}
 
 /**
  * Native issue route check `assertCanAssignTasks` for a reassignment, re-run
@@ -436,6 +419,8 @@ export const GOVERNANCE_KIND_HANDLERS: Partial<Record<GovernanceRequestAction, K
   routine_resume: routineStatusHandler("routine_resume"),
   routine_set_schedule: routineScheduleHandler,
   issue_transfer: issueTransferHandler,
+  agent_soft_retire: agentSoftRetireHandler,
+  agent_reinstate: agentReinstateHandler,
 };
 
 /** Bound parameters of a proposal: the input without its action and idempotency key. */

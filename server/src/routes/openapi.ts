@@ -1,5 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
-import { governanceCapabilitiesSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
+import { governanceCapabilitiesSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -14457,11 +14457,13 @@ for (const [suffix, description, item] of [
     request: { params: governanceParams }, responses: { 200: r.ok(z.array(item)), 403: r.forbidden } });
 }
 registry.registerPath({ method: "post", path: governancePath + "/agent-requests", tags: ["companies"],
-  summary: "Submit an exact governance proposal for native Board approval: cancel provider recovery, pause, resume or reschedule a routine, or transfer a task",
-  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer. "
+  summary: "Submit an exact governance proposal for native Board approval: cancel provider recovery, pause, resume or reschedule a routine, transfer a task, or soft-retire or reinstate an agent",
+  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer, agent_soft_retire, agent_reinstate. "
     + "Routine kinds are limited to routines assigned to the calling agent and bind to the routine's latestRevisionId. "
     + "issue_transfer moves a task the agent is assigned to or created to another invokable agent and is refused while the task has an active run. "
-    + "The company owner approves the native request_board_approval and then applies. In Policy autonomy an owner may allow routine_pause to apply automatically.",
+    + "agent_soft_retire closes new assignments to the calling agent or an agent it manages and pauses its active routines; open tasks stay with it to finish. "
+    + "agent_reinstate reopens assignments and resumes routines nobody changed since. Neither changes the agent's status. "
+    + "The company owner approves the native request_board_approval and then applies. In Policy autonomy an owner may allow routine_pause to apply automatically; soft retirement always needs approval.",
   request: { params: governanceParams, body: jsonBody(governanceRequestInputSchema) },
   responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
 registry.registerPath({ method: "post", path: governancePath + "/requests/{requestId}/apply", tags: ["companies"],
@@ -14483,6 +14485,23 @@ registry.registerPath({ method: "get", path: governancePath + "/capabilities", t
   description: "Requires an authenticated company owner session while governance is enabled. Never returns adapter or runtime configuration.",
   request: { params: governanceParams },
   responses: { 200: r.ok(governanceCapabilitiesSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/retirements", tags: ["companies"],
+  summary: "List governed agent soft retirements with open work counts",
+  description: "Requires an authenticated company owner session while governance is enabled. Reconciles the derived retired state on read; never changes agents.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.array(governanceRetirementSchema)), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/retirements/{retirementId}/reinstate", tags: ["companies"],
+  summary: "Reinstate one open soft retirement directly as the company owner",
+  description: "Requires an authenticated company owner session; allowed in every governance mode. Reopens new assignments, restores only "
+    + "routines nobody changed since the retirement (schedules recomputed from now) and closes pending agent_reinstate requests for it. "
+    + "Never changes agents.status or lifecycle state.",
+  request: { params: governanceParams.extend({ retirementId: z.string().uuid() }) },
+  responses: { 200: r.ok(z.object({
+    agentId: z.string().uuid(), retirementId: z.string().uuid(),
+    routinesRestored: z.array(z.object({ routineId: z.string().uuid(), preRevisionId: z.string(), postRevisionId: z.string().nullable(),
+      triggersRecomputed: z.number().int() })),
+    routinesSkipped: z.array(z.object({ routineId: z.string().uuid(), reason: z.string() })),
+  })), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
 registry.registerPath({ method: "get", path: governancePath + "/summary", tags: ["companies"],
   summary: "Read the deterministic owner summary for a period of at most 31 days",
   description: "Requires an authenticated company owner session while governance is enabled. Defaults to the last 7 days.",

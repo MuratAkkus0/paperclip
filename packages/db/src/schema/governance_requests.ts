@@ -8,7 +8,9 @@ export type GovernanceRequestAction =
   | "routine_pause"
   | "routine_resume"
   | "routine_set_schedule"
-  | "issue_transfer";
+  | "issue_transfer"
+  | "agent_soft_retire"
+  | "agent_reinstate";
 
 export const governanceRequests = pgTable("governance_requests", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -27,7 +29,7 @@ export const governanceRequests = pgTable("governance_requests", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   appliedAt: timestamp("applied_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  /** recovery_incident | routine | issue. Plain text, no Postgres enum. */
+  /** recovery_incident | routine | issue | agent. Plain text, no Postgres enum. */
   targetType: text("target_type").notNull().default("recovery_incident"),
   targetId: uuid("target_id"),
   params: jsonb("params").$type<Record<string, unknown>>().notNull().default({}),

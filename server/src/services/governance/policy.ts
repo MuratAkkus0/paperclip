@@ -1,12 +1,12 @@
-import { and, asc, desc, eq, gt, like, sql } from "drizzle-orm";
-import { agentWakeupRequests, companies, companyMemberships, governancePolicyRevisions, type Db } from "@paperclipai/db";
+import { and, asc, desc, eq, gt, inArray, like, sql } from "drizzle-orm";
+import { agents, agentWakeupRequests, companies, companyMemberships, governancePolicyRevisions, type Db } from "@paperclipai/db";
 import {
   DEFAULT_GOVERNANCE_POLICY,
   governancePolicySchema,
   type GovernancePolicy,
   type GovernancePolicyRevision,
 } from "@paperclipai/shared";
-import { conflict, forbidden, notFound } from "../../errors.js";
+import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
 import { notifyGovernanceObjectives } from "./objective-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
@@ -103,6 +103,18 @@ export async function saveGovernancePolicy(db: Db, input: {
     const previous = await getGovernancePolicy(tx, input.companyId);
     if (previous.revision !== input.expectedRevision)
       throw conflict("Governance policy changed. Reload the latest revision and retry.");
+    // Newly added protected agents must be agents of this company. Ids already
+    // in the previous revision are carried as-is: an agent deleted natively
+    // later must never block a save such as Disabled or the emergency stop.
+    const previouslyProtected = new Set(previous.policy.protectedAgentIds ?? []);
+    const added = (policy.protectedAgentIds ?? []).filter(id => !previouslyProtected.has(id));
+    if (added.length) {
+      const found = await tx.select({ id: agents.id }).from(agents)
+        .where(and(eq(agents.companyId, input.companyId), inArray(agents.id, added)));
+      const known = new Set(found.map(row => row.id));
+      const unknown = added.filter(id => !known.has(id));
+      if (unknown.length) throw unprocessable("Protected agents must belong to this company.", { unknownAgentIds: unknown });
+    }
     await notifyDeliveryWork(tx, DELIVERY_QUEUES.providerLimitResume, JSON.stringify({ companyId: input.companyId }));
     if (previous.policy.mode !== policy.mode || previous.policy.emergencyStop !== policy.emergencyStop)
       await notifyGovernanceObjectives(tx, input.companyId);
@@ -120,7 +132,8 @@ export async function saveGovernancePolicy(db: Db, input: {
       companyId: input.companyId, actorType: "user", actorId: input.userId,
       action: "governance.policy_revised", entityType: "company", entityId: input.companyId,
       details: { beforeRevision: previous.revision, afterRevision: revision.revision,
-        mode: policy.mode, emergencyStop: policy.emergencyStop, autoApplyKinds: policy.autoApply?.kinds ?? [] },
+        mode: policy.mode, emergencyStop: policy.emergencyStop, autoApplyKinds: policy.autoApply?.kinds ?? [],
+        protectedAgentIds: policy.protectedAgentIds ?? [] },
     });
     return { policy: projectPolicy(revision), publication: audit.publication };
   });

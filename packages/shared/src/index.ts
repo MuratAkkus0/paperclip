@@ -3219,6 +3219,12 @@ export {
 } from "./governance.js";
 export { governanceObjectiveInputSchema, governanceObjectiveSchema, type GovernanceObjectiveInput, type GovernanceObjective } from "./governance.js";
 export {
+  GOVERNANCE_MAX_PROTECTED_AGENTS, GOVERNANCE_RETIREMENT_REASON_MAX,
+  governanceCoverageActionSchema, governanceCoverageEnforcementSchema, governanceCoverageSchema,
+  governanceRetirementSchema, governanceRetirementStateSchema,
+  type GovernanceCoverage, type GovernanceCoverageAction, type GovernanceRetirement, type GovernanceRetirementState,
+} from "./governance.js";
+export {
   GOVERNANCE_STARTER_ROUTINE_KEYS,
   governanceCapabilitiesSchema,
   governanceCapabilitySchema,

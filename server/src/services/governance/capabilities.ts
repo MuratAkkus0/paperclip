@@ -8,6 +8,8 @@ import { costService } from "../costs.js";
 import { supportsUnscopedTimerHeartbeat } from "../heartbeat-policy.js";
 import { heartbeatTimerPolicyIsWellFormed, parseHeartbeatPolicy } from "../heartbeat/timer-policy.js";
 import { agentWakesOnItsOwn } from "../routine-standing-checks.js";
+import { governanceCoverage } from "./coverage.js";
+import { getGovernancePolicy } from "./policy.js";
 
 const WINDOW_DAYS = 30;
 const DAY_MS = 24 * 60 * 60_000;
@@ -55,7 +57,7 @@ export async function listGovernanceCapabilities(db: Db, companyId: string, acto
   // Run samples are windowed by start; cost-accounting-pending runs by finish, as native costService.summary does.
   const startedInWindow = sql`coalesce(${heartbeatRuns.startedAt}, ${heartbeatRuns.createdAt}) >= ${window}::timestamptz`;
   const finishedInWindow = sql`coalesce(${heartbeatRuns.finishedAt}, ${heartbeatRuns.createdAt}) >= ${window}::timestamptz`;
-  const [agentRows, skills, assignments, runs, costs, unknownBilling] = await Promise.all([
+  const [agentRows, skills, assignments, runs, costs, unknownBilling, coverage] = await Promise.all([
     db.select().from(agents).where(and(eq(agents.companyId, companyId), ne(agents.status, "terminated")))
       .orderBy(agents.name, agents.id),
     // Direct library read: companySkillService.list lazily reconciles bundled skills, which writes.
@@ -80,6 +82,7 @@ export async function listGovernanceCapabilities(db: Db, companyId: string, acto
       eq(costEvents.companyId, companyId), eq(costEvents.billingType, "unknown"),
       gte(costEvents.occurredAt, windowStart), sql`${costEvents.occurredAt} <= ${now.toISOString()}::timestamptz`,
     )).groupBy(costEvents.agentId),
+    getGovernancePolicy(db, companyId).then(({ policy }) => governanceCoverage(db, companyId, policy)),
   ]);
 
   const skillByRef = new Map<string, { key: string; name: string }>();
@@ -130,5 +133,6 @@ export async function listGovernanceCapabilities(db: Db, companyId: string, acto
         timerHeartbeat: classifyTimerHeartbeat(agent),
       };
     }),
+    coverage,
   };
 }

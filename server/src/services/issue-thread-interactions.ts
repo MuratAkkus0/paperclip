@@ -3108,6 +3108,12 @@ export function issueThreadInteractionService(
           },
           tx,
           postCommitActivityPublications,
+          undefined,
+          // Fork governance (soft retirement): returning the accepted card's
+          // task to the agent that asked continues its existing work.
+          lockedCurrent.createdByAgentId
+            ? { assignmentContinuation: { source: "confirmation_return", agentId: lockedCurrent.createdByAgentId } }
+            : {},
         );
 
         if (returnedIssue) {

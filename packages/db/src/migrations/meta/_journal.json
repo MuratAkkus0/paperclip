@@ -3620,6 +3620,13 @@
       "when": 1796439645570,
       "tag": "0518_curious_invisible_woman",
       "breakpoints": true
+    },
+    {
+      "idx": 519,
+      "version": "7",
+      "when": 1796442269664,
+      "tag": "0519_brainy_shen",
+      "breakpoints": true
     }
   ]
 }
