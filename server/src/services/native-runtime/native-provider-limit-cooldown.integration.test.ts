@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agents, companies, createDb, heartbeatRuns } from "@paperclipai/db";
+import { activityLog, agents, agentWakeupRequests, companies, createDb, heartbeatRuns, issueRecoveryActions, issues } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { agentProviderLimitCooldown, planNativeStartupRetry } from "./native-startup-retry.js";
+import { NATIVE_PROVIDER_USAGE_LIMIT, requestProviderLimitResumeRetry } from "./provider-limit-resume.js";
 
 const HOUR_MS = 60 * 60_000;
 /** These agents sign in with the host's own account. */
@@ -116,5 +117,50 @@ describe("native provider limit cooldown", () => {
     const cooldown = await agentProviderLimitCooldown(db, { companyId, agentId, credential: HOST, now });
     expect(cooldown).toMatchObject({ resetReported: true });
     expect(cooldown!.resetAt.getTime()).toBe(now.getTime() + DAY_MS);
+  });
+
+  it("creates one durable Retry intent after a five-hour allowance resets, even with concurrent workers", async () => {
+    const observedAt = new Date("2030-07-01T14:00:00Z");
+    const resetAt = new Date("2030-07-01T19:20:00Z"); // 9:20 pm in Europe/Berlin
+    const agentId = await limitedAgent(resetAt);
+    const [issue] = await db.insert(issues).values({
+      companyId, title: "Resume after a provider reset", status: "blocked", assigneeAgentId: agentId,
+    }).returning();
+    const [run] = await db.update(heartbeatRuns).set({
+      issueId: issue.id,
+      responsibleUserId: "local-board",
+      finishedAt: observedAt,
+      resultJson: { providerFailure: {
+        schema: "paperclip.provider-failure.v1", provider: "anthropic", phase: "startup",
+        category: "quota_exhausted", retryability: "requires_action",
+        message: "You've hit your 5-hour limit · resets 9:20pm (Europe/Berlin)",
+      } },
+    }).where(eq(heartbeatRuns.agentId, agentId)).returning();
+    const [action] = await db.insert(issueRecoveryActions).values({
+      companyId, sourceIssueId: issue.id, kind: "active_run_watchdog", ownerType: "system",
+      cause: NATIVE_PROVIDER_USAGE_LIMIT, fingerprint: run.id, evidence: { runId: run.id },
+      nextAction: "Wait for provider reset",
+    }).returning();
+    const input = { companyId, actionId: action.id };
+
+    expect(await requestProviderLimitResumeRetry(db, input, observedAt)).toEqual({ requested: false, waitUntil: resetAt });
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId))).toEqual([]);
+    expect(await requestProviderLimitResumeRetry(db, { ...input, companyId: randomUUID() }, resetAt))
+      .toEqual({ requested: false, reason: "not_waiting" });
+
+    const outcomes = await Promise.all([
+      requestProviderLimitResumeRetry(db, input, resetAt),
+      requestProviderLimitResumeRetry(db, input, resetAt),
+    ]);
+    const [request] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId));
+    expect(outcomes).toContainEqual({ requested: true, requestId: request.id });
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId))).toEqual([request]);
+    expect(request).toMatchObject({ companyId, status: "deferred_issue_execution", reason: "task_retry",
+      payload: { issueId: issue.id, taskRetry: { initiatedBy: "provider_limit_reset", sourceRunId: run.id } } });
+    const audit = await db.select().from(activityLog).where(eq(activityLog.entityId, issue.id));
+    expect(audit.filter(event => event.action === "issue.retry_requested")).toMatchObject([
+      { actorType: "system", actorId: "provider-limit-reset", companyId, runId: run.id },
+    ]);
+    expect(await requestProviderLimitResumeRetry(db, input, resetAt)).toEqual({ requested: false, reason: "not_waiting" });
   });
 });
