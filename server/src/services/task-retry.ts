@@ -9,7 +9,7 @@ import { readWorkspaceRecovery } from "./workspace-recovery-receipt.js";
 import { randomUUID } from "node:crypto";
 import { taskRetryRunAncestry } from "./recovery-run-ancestry.js";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { agentWakeupRequests, chatActions, chatConversations, chatEndpoints, heartbeatRuns, issues, issueComments, runIdentityContexts, issueRecoveryActions, type Db } from "@paperclipai/db";
+import { agentWakeupRequests, chatActions, chatConversations, chatEndpoints, companies, heartbeatRuns, issues, issueComments, runIdentityContexts, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { conflict, forbidden, notFound, HttpError } from "../errors.js";
 import { persistActivity } from "./activity-log.js";
 import { createSystemRecovery, readSystemRecovery, savedFilesUnrecoverable } from "./system-recovery-state.js";
@@ -30,6 +30,7 @@ import { rearmExhaustedNativeFinalization } from "./native-runtime/exhausted-fin
 import { NativeChatReviewPresentationContentionError } from "./native-runtime/native-chat-review-presentation.js";
 import { isExternalChatWaitAuthorizationContention } from "./native-runtime/chat-attachment-reuse.js";
 import { selectTaskRetryInput } from "./chat-channels/task-retry-input.js";
+import { assertProviderRecoveryEnabled } from "./governance/policy.js";
 
 export async function taskRetryMutationAllowed(db: Db, input: {
   companyId: string; issueId: string; actorId: string; actorSource: TaskRetryIntent["actorSource"];
@@ -247,6 +248,8 @@ type TaskRetryRequest = {
   /** Paperclip requests the user's Retry itself: after a restart lost an
    * unstarted turn, or once a provider usage limit it waited on has reset. */
   initiatedBy?: "restart_recovery" | "provider_limit_reset";
+  providerLimitObservedAt?: Date;
+  providerLimitHoldId?: string;
   prepareChatRetry?: (tx: Db, scope: { companyId: string; issueId: string; agentId: string;
     failedRunId: string; initiatedByUserId: string; retryIntentId?: string }) => Promise<{ actionId: string }>;
 };
@@ -291,6 +294,9 @@ export async function requestTaskRetry(input: TaskRetryRequest) {
 function admitTaskRetry(input: TaskRetryRequest) {
   return writeExecutionControl(input.db, DELIVERY_QUEUES.workspaceRecovery, async tx => {
     const db = tx as unknown as Db;
+    if (input.initiatedBy === "provider_limit_reset") {
+      await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, input.companyId)).for("share");
+    }
     const [issue] = await tx.select().from(issues).where(and(eq(issues.companyId, input.companyId),
       eq(issues.id, input.issueId))).for("update");
     if (!issue) throw notFound("Task not found");
@@ -309,6 +315,19 @@ function admitTaskRetry(input: TaskRetryRequest) {
       return { requestId: intent?.canonicalIntentId ?? sameRequest.id, accepted: true, stale: false,
         observedRunId: intent?.sourceRunId ?? null, chatActionId: intent?.chatActionId,
         ...(coalescedRun?.status === "scheduled_retry" ? { scheduledRetryRunId: coalescedRun.id } : {}) };
+    }
+    if (input.initiatedBy === "provider_limit_reset") {
+      if (!input.providerLimitObservedAt) throw conflict("Provider reset evidence is required for automatic Retry.");
+      await assertProviderRecoveryEnabled(tx, input.companyId, input.providerLimitObservedAt);
+      if (input.providerLimitHoldId) {
+        const [hold] = await tx.select({ id: issueRecoveryActions.id }).from(issueRecoveryActions).where(and(
+          eq(issueRecoveryActions.companyId, input.companyId), eq(issueRecoveryActions.sourceIssueId, issue.id),
+          eq(issueRecoveryActions.id, input.providerLimitHoldId), eq(issueRecoveryActions.status, "active"),
+          sql`${issueRecoveryActions.evidence}->>'runId' = ${input.observedRunId}`,
+          sql`${issueRecoveryActions.evidence}->'providerLimitResume' is null`,
+        )).limit(1);
+        if (!hold) throw conflict("The provider recovery hold is no longer waiting.", { code: "provider_recovery_hold_changed" });
+      }
     }
     const [latest] = await tx.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, issue.companyId),
       or(eq(heartbeatRuns.issueId, issue.id), eq(heartbeatRuns.nativeIssueId, issue.id),

@@ -1,4 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
+import { governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -1918,6 +1919,13 @@ function applyDocumentFixups(document: any): any {
       if (isVoiceSessionOperation(path)) {
         operation.security = [{[BOARD_SESSION_AUTH_SCHEME]: []}];
         operation["x-paperclip-authorization"] = {actor: "board", sessionBound: true};
+      }
+      if (path === `${governancePath}/agent-policy`) {
+        operation.security = [securityRequirement(AGENT_RUN_AUTH_SCHEME)];
+        operation["x-paperclip-authorization"] = { actor: "agent", heartbeatBound: true };
+      } else if (path === governancePath || path.startsWith(`${governancePath}/`)) {
+        operation.security = [securityRequirement(BOARD_SESSION_AUTH_SCHEME)];
+        operation["x-paperclip-authorization"] = { actor: "board", sessionBound: true, companyOwner: true };
       }
 
       const key = operationKey(method, path);
@@ -14413,6 +14421,33 @@ for (const [method, path, body] of experimentalApiPaths) {
 // ─── Spec builder ─────────────────────────────────────────────────────────────
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const governancePath = "/api/companies/{companyId}/governance";
+const governanceParams = z.object({ companyId: z.string().uuid() });
+for (const [suffix, summary, result] of [
+  ["", "Get the current company governance policy", governancePolicyRevisionSchema],
+  ["/revisions", "List recent governance policy revisions", z.array(governancePolicyRevisionSchema)],
+  ["/recovery", "List visible native provider recovery incidents in Observe mode", z.array(governanceRecoveryIncidentSchema)],
+] as const) {
+  registry.registerPath({ method: "get", path: governancePath + suffix, tags: ["companies"],
+    summary, description: "Requires an authenticated company owner session.", request: { params: governanceParams },
+    responses: { 200: r.ok(result), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+}
+registry.registerPath({ method: "patch", path: governancePath, tags: ["companies"],
+  summary: "Save a governance policy revision", description: "Requires an authenticated company owner session and the current revision.",
+  request: { params: governanceParams, body: jsonBody(updateGovernancePolicySchema) },
+  responses: { 200: r.ok(governancePolicyRevisionSchema), 400: r.badRequest, 401: r.unauthorized,
+    403: r.forbidden, 409: r.conflict, 422: r.unprocessable } });
+registry.registerPath({ method: "post", path: governancePath + "/recovery/{actionId}/cancel", tags: ["companies"],
+  summary: "Cancel pending automatic provider recovery", description: "Requires an authenticated company owner session and access to the affected task.",
+  request: { params: governanceParams.extend({ actionId: z.string().uuid() }) },
+  responses: { 204: { description: "Automatic provider recovery cancelled" }, 400: r.badRequest,
+    401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+registry.registerPath({ method: "get", path: governancePath + "/agent-policy", tags: ["companies"],
+  summary: "Read effective governance mode for the active agent run", description: "Requires an authenticated agent run token for this company.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.object({ revision: z.number().int(), mode: governanceModeSchema, emergencyStop: z.boolean() })),
+    400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+
 export function buildOpenApiDocument(): any {
   return applyPluginSettingsVisibility(applyDocumentFixups({
     openapi: "3.0.0",

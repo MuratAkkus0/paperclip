@@ -1465,7 +1465,8 @@ describe("durable task Retry admission", () => {
     const receipt = await requestTaskRetry({ ...input, actorSource: "local_implicit" });
     expect(receipt).toMatchObject({ accepted: true, chatActionId: undefined });
     const automatic = await seedChatTask();
-    await expect(requestTaskRetry({ ...automatic, initiatedBy: "provider_limit_reset" })).rejects.toMatchObject({ status: 409 });
+    await expect(requestTaskRetry({ ...automatic, initiatedBy: "provider_limit_reset", providerLimitObservedAt: new Date() }))
+      .rejects.toMatchObject({ status: 409, message: "Retry is unavailable for this connected conversation." });
     expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, automatic.companyId))).toHaveLength(0);
   });
 

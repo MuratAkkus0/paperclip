@@ -193,6 +193,7 @@ const NOT_RETRIED = {
   retry_stale: "a newer run exists",
   retry_refused: "Retry was not allowed for the accountable user",
   reset_stale: "the reset passed more than a day ago",
+  governance_recovery_stopped: "the company owner stopped automatic provider recovery",
 } as const;
 type NotRetriedReason = keyof typeof NOT_RETRIED;
 
@@ -274,7 +275,8 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
     const receipt = await requestTaskRetry({ db, companyId: run.companyId, issueId, actorId,
       actorSource: actorId === "local-board" ? "local_implicit" : "session",
       idempotencyKey: `${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${run.id}`, observedRunId: run.id,
-      initiatedBy: "provider_limit_reset", prepareChatRetry: input.prepareChatRetry });
+      initiatedBy: "provider_limit_reset", providerLimitObservedAt: reset.observedAt, providerLimitHoldId: action.id,
+      prepareChatRetry: input.prepareChatRetry });
     if (!receipt.accepted || !receipt.requestId) return done("retry_stale");
     await settle(db, action.id, { state: "requested", requestId: receipt.requestId, resetAt: reset.resetAt.toISOString(),
       requestedAt: now.toISOString() });
@@ -282,6 +284,10 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
   } catch (error) {
     // Authority or conversation checks refused it; the visible Retry remains.
     if (!(error instanceof HttpError)) throw error;
+    const code = (error.details as { code?: string } | undefined)?.code;
+    if (code === "governance_recovery_stopped")
+      return done("governance_recovery_stopped");
+    if (code === "provider_recovery_hold_changed") return { requested: false, reason: "not_waiting" };
     logger.info({ runId: run.id, status: error.status }, "provider limit reset left for an explicit Retry");
     return done("retry_refused", { status: error.status });
   }
