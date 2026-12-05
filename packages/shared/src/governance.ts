@@ -2,6 +2,13 @@ import { z } from "zod";
 
 export const governanceModeSchema = z.enum(["disabled", "observe", "approval", "policy_autonomy"]);
 
+/** Request kinds an owner may allow to apply without a per-action approval. Narrowing only. */
+export const GOVERNANCE_AUTO_APPLY_KINDS = ["routine_pause"] as const;
+/** Default minimum interval between two runs of a governed routine schedule. */
+export const GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES = 15;
+/** Default rolling 24-hour cap on automatically applied governance requests per company. */
+export const GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT = 3;
+
 export const governancePolicySchema = z.object({
   schemaVersion: z.literal(1),
   mode: governanceModeSchema,
@@ -11,7 +18,23 @@ export const governancePolicySchema = z.object({
     dailyLimit: z.number().int().min(1).max(50),
     minSpacingSeconds: z.number().int().min(0).max(300).optional(),
   }).strict().optional(),
-}).strict();
+  /** Governed routine changes. The schedule floor applies to every governed schedule change. */
+  routines: z.object({
+    minScheduleIntervalMinutes: z.number().int().min(5).max(1440),
+  }).strict().optional(),
+  /** Policy autonomy only: kinds applied without a native approval, under a daily company cap. */
+  autoApply: z.object({
+    kinds: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)).min(1).max(GOVERNANCE_AUTO_APPLY_KINDS.length),
+    dailyLimit: z.number().int().min(1).max(20).optional(),
+  }).strict().optional(),
+}).strict().superRefine((policy, ctx) => {
+  if (policy.autoApply && policy.mode !== "policy_autonomy") {
+    ctx.addIssue({ code: "custom", path: ["autoApply"], message: "Automatic apply is accepted only in Policy autonomy mode." });
+  }
+  if (policy.autoApply && new Set(policy.autoApply.kinds).size !== policy.autoApply.kinds.length) {
+    ctx.addIssue({ code: "custom", path: ["autoApply", "kinds"], message: "Each kind may be listed once." });
+  }
+});
 
 export const updateGovernancePolicySchema = z.object({
   expectedRevision: z.number().int().min(0).max(2_147_483_646),
@@ -52,22 +75,73 @@ export const governanceRecoveryIncidentSchema = z.object({
 export type GovernancePolicyRevision = z.infer<typeof governancePolicyRevisionSchema>;
 export type GovernanceRecoveryIncident = z.infer<typeof governanceRecoveryIncidentSchema>;
 
-export const governanceRequestInputSchema = z.object({
-  action: z.literal("cancel_provider_recovery"),
-  incidentId: z.uuid(),
-  idempotencyKey: z.uuid(),
-}).strict();
+export const GOVERNANCE_REQUEST_ACTIONS = [
+  "cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
+] as const;
+export const governanceRequestActionSchema = z.enum(GOVERNANCE_REQUEST_ACTIONS);
+export const governanceRequestTargetTypeSchema = z.enum(["recovery_incident", "routine", "issue"]);
 
-export const governanceRequestSchema = governanceRequestInputSchema.omit({ idempotencyKey: true }).extend({
+const governanceRoutineStatusRequest = {
+  routineId: z.uuid(),
+  /** The routine's latestRevisionId the agent observed. Apply refuses any drift. */
+  expectedRevisionId: z.uuid(),
+  idempotencyKey: z.uuid(),
+};
+
+/**
+ * One exact governance proposal. Each member is strict: unknown keys are
+ * rejected. Termination, deletion, permission and budget changes are never kinds.
+ */
+export const governanceRequestInputSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("cancel_provider_recovery"),
+    incidentId: z.uuid(),
+    idempotencyKey: z.uuid(),
+  }).strict(),
+  z.object({ action: z.literal("routine_pause"), ...governanceRoutineStatusRequest }).strict(),
+  z.object({ action: z.literal("routine_resume"), ...governanceRoutineStatusRequest }).strict(),
+  z.object({
+    action: z.literal("routine_set_schedule"),
+    routineId: z.uuid(),
+    triggerId: z.uuid(),
+    cronExpression: z.string().trim().min(1).max(120),
+    timezone: z.string().trim().min(1).max(64).optional(),
+    expectedRevisionId: z.uuid(),
+    idempotencyKey: z.uuid(),
+  }).strict(),
+  z.object({
+    action: z.literal("issue_transfer"),
+    issueId: z.uuid(),
+    toAgentId: z.uuid(),
+    /** The task's statusVersion the agent observed. Apply refuses any drift. */
+    expectedStatusVersion: z.number().int().nonnegative(),
+    idempotencyKey: z.uuid(),
+  }).strict(),
+]);
+
+export const governanceRequestSchema = z.object({
   id: z.uuid(),
-  issueId: z.uuid(),
-  sourceRunId: z.uuid(),
+  action: governanceRequestActionSchema,
+  target: z.object({ type: governanceRequestTargetTypeSchema, id: z.uuid() }),
+  /** The exact parameters the approval and apply are bound to. */
+  params: z.record(z.string(), z.unknown()),
+  /** sha256 of the canonical JSON of action, target and params. Null for requests created before Phase 3. */
+  paramsHash: z.string().nullable(),
+  expectedRevision: z.string().nullable(),
+  incidentId: z.uuid().nullable(),
+  issueId: z.uuid().nullable(),
+  sourceRunId: z.uuid().nullable(),
   approvalId: z.uuid().nullable(),
+  appliedBy: z.object({ type: z.enum(["user", "system"]), id: z.string() }).nullable(),
   state: z.enum(["awaiting_approval", "authorized", "rejected", "expired", "canceled", "succeeded"]),
   policyRevision: z.number().int(),
   expiresAt: z.string().datetime(),
+  /** Native routine revision before and after a governed routine change, for native restore. */
+  preRevisionId: z.uuid().nullable(),
+  postRevisionId: z.uuid().nullable(),
 });
 
+export type GovernanceRequestAction = z.infer<typeof governanceRequestActionSchema>;
 export type GovernanceRequestInput = z.infer<typeof governanceRequestInputSchema>;
 export type GovernanceRequest = z.infer<typeof governanceRequestSchema>;
 

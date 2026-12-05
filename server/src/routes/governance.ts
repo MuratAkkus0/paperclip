@@ -15,10 +15,15 @@ import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest
 import { listGovernanceCapabilities } from "../services/governance/capabilities.js";
 import { getGovernanceOwnerSummary, resolveGovernanceSummaryRange } from "../services/governance/summary.js";
 import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
+import { heartbeatService } from "../services/heartbeat.js";
+import type { IssueAssignmentWakeupDeps } from "../services/issue-assignment-wakeup.js";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 
-export function governanceRoutes(db: Db) {
+export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentWakeupDeps } = {}) {
   const router = Router();
+  // Wakes the new assignee after an approved task transfer is applied.
+  let heartbeat = options.heartbeat;
+  const assignmentWakeups = () => heartbeat ??= heartbeatService(db);
 
   function ownerContext(req: Request) {
     assertBoard(req);
@@ -113,7 +118,7 @@ export function governanceRoutes(db: Db) {
     const owner = ownerContext(req);
     const id = z.uuid().safeParse(req.params.requestId);
     if (!id.success) throw badRequest("Invalid governance request ID");
-    res.json(await applyGovernanceRequest(db, { ...owner, requestId: id.data }, req.actor));
+    res.json(await applyGovernanceRequest(db, { ...owner, requestId: id.data }, req.actor, { heartbeat: assignmentWakeups() }));
   });
 
   router.get("/companies/:companyId/governance/objectives", async (req, res) => {

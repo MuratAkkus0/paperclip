@@ -1399,6 +1399,17 @@ describe("openapi routes", () => {
       .toEqual({ actor: "agent", heartbeatBound: true });
     expect(spec.paths[`${base}/requests/{requestId}/apply`].post["x-paperclip-authorization"])
       .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
+    // The proposal body is the discriminated union of every governance kind, so
+    // search_api and call_api discover each one.
+    const submit = spec.paths[`${base}/agent-requests`].post;
+    let body = submit.requestBody.content["application/json"].schema;
+    if (body.$ref) body = spec.components.schemas[body.$ref.split("/").pop()];
+    const serialized = JSON.stringify(body);
+    for (const action of ["cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer"]) {
+      expect(serialized).toContain(action);
+      expect(submit.summary + submit.description).toContain(action === "cancel_provider_recovery" ? "provider recovery" : action);
+    }
+    expect(body.oneOf ?? body.anyOf).toHaveLength(5);
   });
 
   it("covers the mounted server routes exactly", () => {

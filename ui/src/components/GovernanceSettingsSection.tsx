@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { GovernancePolicy } from "@paperclipai/shared";
+import type { GovernancePolicy, GovernanceRequest } from "@paperclipai/shared";
 import { ApiError } from "@/api/client";
 import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
@@ -9,6 +9,21 @@ import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
 import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
 import { GovernanceCapabilitiesSection, GovernanceStarterRoutinesSection, GovernanceSummarySection } from "./GovernancePhase2Sections";
+
+const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
+  cancel_provider_recovery: "Cancel automatic retry",
+  routine_pause: "Pause routine",
+  routine_resume: "Resume routine",
+  routine_set_schedule: "Change routine schedule",
+  issue_transfer: "Transfer task",
+};
+
+/** Automatic apply is accepted only in Policy autonomy, so leaving that mode drops it. */
+function withoutAutoApply(policy: GovernancePolicy, mode: GovernancePolicy["mode"]): GovernancePolicy {
+  if (mode === "policy_autonomy" || !policy.autoApply) return policy;
+  const { autoApply: _autoApply, ...rest } = policy;
+  return rest;
+}
 
 export function GovernanceSettingsSection({ companyId, companyPrefix }: { companyId: string; companyPrefix: string }) {
   const client = useQueryClient();
@@ -57,7 +72,8 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               Mode
               <NativeSelect aria-label="Governance mode" value={current.policy.mode} disabled={save.isPending}
                 onChange={event => save.mutate({ revision: current.revision, policy: {
-                  ...current.policy, mode: event.target.value as GovernancePolicy["mode"],
+                  ...withoutAutoApply(current.policy, event.target.value as GovernancePolicy["mode"]),
+                  mode: event.target.value as GovernancePolicy["mode"],
                 } })}>
                 <option value="disabled">Disabled</option>
                 <option value="observe">Observe</option>
@@ -97,6 +113,23 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               </Button>
             </div>
           )}
+          {current.policy.mode === "policy_autonomy" && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                {current.policy.autoApply
+                  ? `An agent may pause a routine it runs without approval, up to ${current.policy.autoApply.dailyLimit ?? 3} times per day.`
+                  : "Governed proposals need your approval. Agents can still change routines they run, and agents allowed to assign tasks can still reassign them, through native settings."}
+              </p>
+              <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => {
+                const { autoApply, ...policy } = current.policy;
+                save.mutate({ revision: current.revision, policy: autoApply ? policy : {
+                  ...policy, autoApply: { kinds: ["routine_pause"], dailyLimit: 3 },
+                } });
+              }}>
+                {current.policy.autoApply ? "Require approval for routine pauses" : "Allow automatic routine pauses"}
+              </Button>
+            </div>
+          )}
           {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
           <GovernanceStarterRoutinesSection companyId={companyId} companyPrefix={companyPrefix} />
         </>
@@ -114,14 +147,27 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
           {requests.data?.length === 0 && <p className="text-sm text-muted-foreground">No governance requests.</p>}
           {requests.data?.map(item => (
             <div key={item.id} className="flex flex-wrap items-center gap-2 border-b border-border pb-2 text-sm">
-              <span>Cancel automatic retry</span>
+              <span>{REQUEST_LABELS[item.action]}</span>
               <span className="text-muted-foreground">{item.state.replaceAll("_", " ")}</span>
-              <Link className="underline" to={`/${companyPrefix}/issues/${item.issueId}`}>View affected task</Link>
+              {item.appliedBy?.type === "system" && <span className="text-muted-foreground">applied by policy</span>}
+              {item.target.type === "routine" && (
+                <Link className="underline" to={`/${companyPrefix}/routines/${item.target.id}`}>View routine</Link>
+              )}
+              {item.issueId && <Link className="underline" to={`/${companyPrefix}/issues/${item.issueId}`}>
+                {item.action === "issue_transfer" ? "View task" : "View affected task"}
+              </Link>}
               {item.approvalId && <Link className="underline" to={`/${companyPrefix}/approvals/${item.approvalId}`}>Open approval</Link>}
               {item.state === "authorized" && !current?.policy.emergencyStop && (
                 <Button size="sm" variant="outline" disabled={apply.isPending} onClick={() => apply.mutate(item.id)}>
-                  Apply approved cancellation
+                  Apply approved request
                 </Button>
+              )}
+              {item.state === "succeeded" && item.target.type === "routine" && item.preRevisionId && (
+                <span className="w-full text-xs text-muted-foreground">
+                  To undo, restore revision <span className="font-mono">{item.preRevisionId.slice(0, 8)}</span> in the{" "}
+                  <Link className="underline" to={`/${companyPrefix}/routines/${item.target.id}`}>routine's revision history</Link>.
+                  Check that no newer revision exists first.
+                </span>
               )}
             </div>
           ))}

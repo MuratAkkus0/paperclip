@@ -10,6 +10,7 @@ import { conflict, forbidden, notFound } from "../../errors.js";
 import { notifyGovernanceObjectives } from "./objective-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
+import { invalidateStaleGovernanceRequests } from "./request-invalidation.js";
 
 export async function assertGovernanceOwner(db: Pick<Db, "select">, companyId: string, userId: string, lock = false) {
   const membership = db.select({ id: companyMemberships.id }).from(companyMemberships).where(and(
@@ -112,11 +113,14 @@ export async function saveGovernancePolicy(db: Db, input: {
       authorizedBy: input.userId,
       authorizedAt: sql`clock_timestamp()`,
     }).returning();
+    // Every policy save closes all open governance requests (they are bound to
+    // the policy revision) and withdraws their native approval cards.
+    await invalidateStaleGovernanceRequests(tx, input.companyId, revision.revision);
     const audit = await persistActivity(tx as unknown as Db, {
       companyId: input.companyId, actorType: "user", actorId: input.userId,
       action: "governance.policy_revised", entityType: "company", entityId: input.companyId,
       details: { beforeRevision: previous.revision, afterRevision: revision.revision,
-        mode: policy.mode, emergencyStop: policy.emergencyStop },
+        mode: policy.mode, emergencyStop: policy.emergencyStop, autoApplyKinds: policy.autoApply?.kinds ?? [] },
     });
     return { policy: projectPolicy(revision), publication: audit.publication };
   });

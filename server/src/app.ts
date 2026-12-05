@@ -929,7 +929,7 @@ export async function createApp(
   api.use(executionWorkspaceRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(emailRoutes(db, emailChannels));
   api.use(goalRoutes(db));
-  api.use(governanceRoutes(db));
+  api.use(governanceRoutes(db, { heartbeat: heartbeatService(db, { pluginWorkerManager: workerManager }) }));
   api.use(responsibilityRoutes(db));
   api.use(responsibilityAreaRoutes(db));
   api.use(responsibilityBarRoutes(db));

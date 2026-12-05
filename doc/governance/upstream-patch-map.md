@@ -52,3 +52,17 @@ On rebase, keep the issue update notification inside the issue update transactio
 | `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files, set to their blob IDs. | Run the sync with `--check` after commit. |
 
 On rebase, recheck that `parseHeartbeatPolicy`, `agentWakesOnItsOwn`, `costService.byAgent`/`summary`, `issueService.list` blocked attention, and `routineService.create`/`createTrigger` origin handling keep their contracts. Recheck whether upstream now recomputes `nextRunAt` when a routine is resumed; if so, the activation-order caveat in the README can be dropped.
+
+## Phase 3 increment A: governed routine changes and task transfer
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `packages/db/src/schema/governance_requests.ts`, migration 0518 | Additive: nullable `issue_id`/`source_run_id`/`incident_id`; `target_type`, `target_id`, `params`, `params_hash`, `expected_revision`, `applied_by_type`, `applied_by_id`, `apply_result`, `invalidated_at`; partial unique index on open requests by company, agent, action and params hash. Marked `online_compatible` with justification (older releases never write `params_hash`). No Postgres enum, no backfill. | `pnpm --filter @paperclipai/db build` (numbering, safety, compatibility). |
+| `packages/shared/src/governance.ts`, `index.ts` | Discriminated request union with strict members, generalized response, policy `routines.minScheduleIntervalMinutes` and `autoApply` (Policy autonomy only, superRefine). | Shared typecheck, OpenAPI route test. |
+| `server/src/services/governance/request-kinds.ts`, `request-invalidation.ts`, `requests.ts`, `policy.ts`, `summary.ts` | Per-kind registry; apply through native routine and issue services; native approval cancel on expiry and policy change; per-kind decision labels. | `governance-phase3a.integration.test.ts` and existing governance suites. |
+| `server/src/routes/governance.ts`, `server/src/app.ts` | Owner apply receives the native heartbeat for the post-commit assignment wake. | Phase 3A integration test with a mocked heartbeat. |
+| `server/src/routes/openapi.ts`, `server/src/__tests__/openapi-routes.test.ts` | Union body and summary naming every kind, so `search_api` ranks it. The agent-recovery summary no longer says "run", which made it outrank `GET /api/issues/{id}/runs` in an existing search test. | `openapi-routes.test.ts`, `runner-api.test.ts`. |
+| `ui/src/components/GovernanceSettingsSection.tsx` | Request rows per kind with routine, task and approval links, the native restore hint, and the automatic routine pause switch. | UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files set to their blob IDs. | Run the sync with `--check` after commit. |
+
+No upstream service file changed in this increment. On rebase, recheck that `routineService.update` still honours `baseRevisionId` under the row lock, that `updateTrigger` still recomputes `nextRunAt` and keeps `enabled`, that `issueService.update` still calls `beforeLockedUpdate` under the row lock and enforces `expectedExecutionLock`, that `approvalRecords.cancel` still only touches resolvable approvals, and that native services keep working when given a transaction handle (nested savepoints).

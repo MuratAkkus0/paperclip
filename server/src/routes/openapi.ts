@@ -14449,7 +14449,7 @@ registry.registerPath({ method: "get", path: governancePath + "/agent-policy", t
     400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
 
 for (const [suffix, description, item] of [
-  ["agent-recovery", "List provider-recovery incidents for tasks assigned to this active agent run's agent.", governanceRecoveryIncidentSchema],
+  ["agent-recovery", "List provider-recovery incidents for tasks assigned to the calling agent.", governanceRecoveryIncidentSchema],
   ["agent-requests", "Read governance requests submitted by this active agent run's agent.", governanceRequestSchema],
   ["requests", "List visible governance requests for a company owner.", governanceRequestSchema],
 ] as const) {
@@ -14457,7 +14457,11 @@ for (const [suffix, description, item] of [
     request: { params: governanceParams }, responses: { 200: r.ok(z.array(item)), 403: r.forbidden } });
 }
 registry.registerPath({ method: "post", path: governancePath + "/agent-requests", tags: ["companies"],
-  summary: "Submit an exact provider recovery cancellation proposal for native Board approval",
+  summary: "Submit an exact governance proposal for native Board approval: cancel provider recovery, pause, resume or reschedule a routine, or transfer a task",
+  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer. "
+    + "Routine kinds are limited to routines assigned to the calling agent and bind to the routine's latestRevisionId. "
+    + "issue_transfer moves a task the agent is assigned to or created to another invokable agent and is refused while the task has an active run. "
+    + "The company owner approves the native request_board_approval and then applies. In Policy autonomy an owner may allow routine_pause to apply automatically.",
   request: { params: governanceParams, body: jsonBody(governanceRequestInputSchema) },
   responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
 registry.registerPath({ method: "post", path: governancePath + "/requests/{requestId}/apply", tags: ["companies"],

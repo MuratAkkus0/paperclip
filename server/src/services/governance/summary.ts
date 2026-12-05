@@ -1,5 +1,5 @@
 import type { Db } from "@paperclipai/db";
-import type { GovernanceSummary, GovernanceSummaryDecision, IssueBlockedInboxAttention } from "@paperclipai/shared";
+import type { GovernanceRequest, GovernanceSummary, GovernanceSummaryDecision, IssueBlockedInboxAttention } from "@paperclipai/shared";
 import { badRequest } from "../../errors.js";
 import { issueReadSqlCondition, type AuthorizationActor } from "../authorization.js";
 import { costService } from "../costs.js";
@@ -27,9 +27,20 @@ export function resolveGovernanceSummaryRange(input: { from?: string; to?: strin
 }
 
 /**
- * Deterministic owner summary composed from native reads. It stores nothing and
- * sends nothing. Blocked work, requests and recovery use the caller's read access.
+ * Deterministic owner summary composed from native reads. It adds no table, push
+ * or LLM call, but it is not read-only: listing requests first closes expired or
+ * policy-superseded governance requests and withdraws their pending native
+ * approval cards. Blocked work, requests and recovery use the caller's read access.
  */
+/** What each governance request kind does, for owner decision labels. */
+const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
+  cancel_provider_recovery: "cancel an automatic provider retry",
+  routine_pause: "pause a routine",
+  routine_resume: "resume a routine",
+  routine_set_schedule: "change a routine schedule",
+  issue_transfer: "transfer a task to another agent",
+};
+
 export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor: AuthorizationActor,
   range: { from: Date; to: Date }, now = new Date()): Promise<GovernanceSummary> {
   const issuesSvc = issueService(db);
@@ -63,9 +74,7 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
   const decisions: GovernanceSummaryDecision[] = [
     ...pendingRequests.map((request): GovernanceSummaryDecision => ({
       kind: request.state === "authorized" ? "apply_request" : "approve_request",
-      label: request.state === "authorized"
-        ? "Apply the approved cancellation of an automatic provider retry"
-        : "Decide on a request to cancel an automatic provider retry",
+      label: `${request.state === "authorized" ? "Apply the approved request to" : "Decide on a request to"} ${REQUEST_LABELS[request.action]}`,
       severity: "high", since: null, issueId: request.issueId, approvalId: request.approvalId,
       goalId: null, requestId: request.id,
     })),

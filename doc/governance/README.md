@@ -60,9 +60,34 @@ To activate a template:
 
 Do not enable the trigger while the routine is still paused and resume it much later. Native routine resume does not recompute the trigger's next run, so a stale time would fire once immediately (catch-up is `skip_missed`, so at most once). To stop a template, pause the routine or disable its trigger natively.
 
+## Governed routine changes and task transfer
+
+In **Approval** or **Policy autonomy**, an agent can propose four more exact actions through `search_api` / `call_api`: pause, resume or reschedule a routine it runs, and transfer a task it is assigned to or created to another agent. Routine proposals are limited to routines assigned to that agent. Native `tasks:assign` authority or acting for the routine's responsible person is not enough, on purpose.
+
+1. The agent's proposal appears as a native Board approval. Open it from **Company settings → AI governance → Governance requests → Open approval** and approve it as a company owner.
+2. Return to the request list and choose **Apply approved request**. The owner who approved must apply. Apply refuses (409) if the routine has a newer revision, the task's status version or assignee changed, the request expired, or the policy changed. The request is then closed and the agent must propose again.
+3. A resumed routine recomputes every enabled schedule from now in the same transaction, so a stale next run never fires on resume.
+4. A schedule change keeps the trigger's enabled state. Schedules that would run more often than the policy floor (default every 15 minutes) are refused.
+5. A transfer is refused while the task has any execution lock or queued or running run. Governance never cancels runs. Stop the run natively first if needed. Conversation tasks, Case work and tasks under review are refused, as are paused, terminated or pending-approval targets. As with native reassignment, the new assignee is woken once unless the task is in `backlog`.
+
+**Native rollback for routine changes.** Each applied routine change records the routine revision before and after it. The request row shows *To undo, restore revision …* with a link to the routine. Open the routine's revision history and restore that revision (`POST /api/routines/{id}/revisions/{revisionId}/restore`). Restore re-applies the full snapshot, including status and triggers, so first check that no newer revision holds changes you want to keep. A task transfer has no automatic undo. Transfer it back natively.
+
+**Automatic routine pauses (Policy autonomy only).** **Allow automatic routine pauses** lets an agent pause a routine it runs without approval, at most three times per rolling 24 hours for the company. It works only while the owner who saved that policy is still an active owner and no emergency stop is set. The change is audited as a system action on that owner's behalf, and no native approval is created. Switching away from Policy autonomy removes the setting. Resume, schedule changes and transfers always need approval.
+
+**Not covered: native paths that skip governance.** Governance only gates proposals made through it. It does not block the native routes in this increment:
+
+| Native path | What it allows without governance |
+| --- | --- |
+| `PATCH /routines/:id` on a routine the agent runs | The agent can pause, resume or reschedule that routine directly. Proposals are limited to the same routines, so the approval step does not restrict these agents, and **Allow automatic routine pauses** adds no power the agent lacks natively. |
+| Native task reassignment by an agent with `tasks:assign` | The agent can reassign tasks directly through the native issue routes. |
+
+To restrict these agents, change their native permissions or routine assignments.
+
+Termination, deletion, permission and budget changes are not governance actions. Governance never unpauses a manually paused agent.
+
 ## Rollback
 
-Turn off Observe to remove the view. Clear the company stop to restore native automatic recovery for future post-failure incidents. Existing incidents stopped or cancelled by the owner remain available for human Retry where native rules permit. Downgrading the application leaves the additive policy table and its audit history on disk. A downgrade removes enforcement of this fork's owner stop.
+Turn off Observe to remove the view. Clear the company stop to restore native automatic recovery for future post-failure incidents. Existing incidents stopped or cancelled by the owner remain available for human Retry where native rules permit. Downgrading the application leaves the additive policy table and its audit history on disk. Migration `0518` only adds nullable columns and a partial index to `governance_requests`; an older release ignores them. A downgrade removes enforcement of this fork's owner stop.
 
 ## Evidence and remaining work
 

@@ -3211,7 +3211,12 @@ export {
   type GovernancePolicyRevision,
   type GovernanceRecoveryIncident,
 } from "./governance.js";
-export { governanceRequestInputSchema, governanceRequestSchema, type GovernanceRequestInput, type GovernanceRequest } from "./governance.js";
+export {
+  GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES,
+  GOVERNANCE_REQUEST_ACTIONS, governanceRequestActionSchema, governanceRequestTargetTypeSchema,
+  governanceRequestInputSchema, governanceRequestSchema,
+  type GovernanceRequestAction, type GovernanceRequestInput, type GovernanceRequest,
+} from "./governance.js";
 export { governanceObjectiveInputSchema, governanceObjectiveSchema, type GovernanceObjectiveInput, type GovernanceObjective } from "./governance.js";
 export {
   GOVERNANCE_STARTER_ROUTINE_KEYS,
