@@ -32,11 +32,13 @@ import {
   type GovernanceMeasurement, type GovernanceMeasurementWindow, type GovernancePolicy,
 } from "@paperclipai/shared";
 import { badRequest } from "../../errors.js";
-import { sanitizeRecord } from "../../redaction.js";
 import { authorizationService, type AuthorizationActor } from "../authorization.js";
 import { GOVERNANCE_DENIED_ACTION } from "./denials.js";
 import { mergeWindow } from "./experiments.js";
 import { getGovernancePerformanceWithIssues } from "./performance.js";
+import { summarizeForHistory } from "./display-sanitize.js";
+
+export { summarizeForHistory };
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -45,9 +47,6 @@ const REQUEST_LIFETIME_BOUND_MS = 2 * DAY_MS;
 const RELATED_ACTIVITY_LIMIT = 500;
 /** Largest batch the filtered scan reads per round while it looks for limit + 1 visible entries. */
 const SCAN_BATCH_MAX = 500;
-const STRING_MAX = 300;
-const ARRAY_MAX = 50;
-const DEPTH_MAX = 4;
 const MEASURED = new Set<string>(GOVERNANCE_MEASURED_ACTIONS);
 const NATIVE_ACTIONS = ["agent.updated", "agent.config_rolled_back", "agent.skills_synced", "agent.hire_created"];
 /** Apply-result fields shown in history: ids, models, skills, schedules and states. Nested plans (task lists) are left out. */
@@ -220,30 +219,6 @@ function decodeCursor(value: string | undefined): Cursor | null {
 
 function microsToIso(micros: bigint) {
   return new Date(Number(micros / 1000n)).toISOString();
-}
-
-/** Credential-shaped keys and values removed (native sanitizer), strings and lists truncated, depth bounded. */
-export function summarizeForHistory(value: unknown, depth = 0): unknown {
-  if (typeof value === "string") return value.length > STRING_MAX ? `${value.slice(0, STRING_MAX)}…` : value;
-  if (value === null || typeof value !== "object") return value;
-  if (depth >= DEPTH_MAX) return "[truncated]";
-  if (Array.isArray(value)) {
-    const items = value.slice(0, ARRAY_MAX).map(item => summarizeForHistory(item, depth + 1));
-    return value.length > ARRAY_MAX ? [...items, `[${value.length - ARRAY_MAX} more]`] : items;
-  }
-  const sanitized = sanitizeRecord(value as Record<string, unknown>);
-  const out: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(sanitized)) {
-    // Soft-retirement impact plans list task ids per status; history keeps the counts only.
-    if (key === "openIssues" && entry && typeof entry === "object" && !Array.isArray(entry)) {
-      const plan = entry as { total?: unknown; byStatus?: Record<string, { count?: unknown }> };
-      out[key] = { total: plan.total ?? null, byStatus: Object.fromEntries(Object.entries(plan.byStatus ?? {})
-        .map(([status, item]) => [status, { count: item?.count ?? 0 }])) };
-      continue;
-    }
-    out[key] = summarizeForHistory(entry, depth + 1);
-  }
-  return out;
 }
 
 function record(value: unknown): Record<string, unknown> {

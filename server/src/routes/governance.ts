@@ -10,8 +10,8 @@ import { z } from "zod";
 import { badRequest, forbidden } from "../errors.js";
 import { recordGovernanceDenial } from "../services/governance/denials.js";
 import { validate } from "../middleware/validate.js";
-import { assertGovernanceOwner, getGovernancePolicy, listGovernancePolicies, saveGovernancePolicy } from "../services/governance/policy.js";
-import { previewGovernancePolicy } from "../services/governance/policy-preview.js";
+import { assertGovernanceOwner, getGovernancePolicy, saveGovernancePolicy } from "../services/governance/policy.js";
+import { listGovernancePolicyRevisionHistory, previewGovernancePolicy } from "../services/governance/policy-preview.js";
 import { cancelGovernanceRecovery, listGovernanceRecovery } from "../services/governance/recovery.js";
 import { listGovernanceObjectives, saveGovernanceObjective } from "../services/governance/objectives.js";
 import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest } from "../services/governance/requests.js";
@@ -26,6 +26,7 @@ import {
 } from "../services/governance/lessons.js";
 import type { AuthorizationActor } from "../services/authorization.js";
 import { getGovernanceOwnerSummary, resolveGovernanceSummaryRange } from "../services/governance/summary.js";
+import { getGovernanceHealthMetrics } from "../services/governance/health.js";
 import { getGovernanceHistory, pickGovernanceHistoryFilters, resolveGovernanceHistoryRange } from "../services/governance/history.js";
 import { getGovernanceRecommendations } from "../services/governance/recommendations.js";
 import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
@@ -97,7 +98,7 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
   router.get("/companies/:companyId/governance/revisions", async (req, res) => {
     const { companyId, userId } = ownerContext(req);
     await assertGovernanceOwner(db, companyId, userId);
-    res.json(await listGovernancePolicies(db, companyId));
+    res.json(await listGovernancePolicyRevisionHistory(db, companyId));
   });
 
   async function agentContext(req: Request) {
@@ -285,6 +286,17 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     if (!query.success) throw badRequest("Invalid summary period");
     const { companyId } = await enabledOwnerRead(req, "Enable governance to read the owner summary.");
     res.json(await getGovernanceOwnerSummary(db, companyId, req.actor, resolveGovernanceSummaryRange(query.data)));
+  });
+
+  // Observability (spec 13): deterministic health metrics from persisted rows. Owner-only, read-only, refused while disabled.
+  router.get("/companies/:companyId/governance/health", async (req, res) => {
+    // Owner check first, so a non-owner never learns anything from input validation.
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to read governance health metrics.");
+    const query = governanceSummaryQuerySchema.safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid health period");
+    const { policy } = await getGovernancePolicy(db, companyId);
+    res.json(await getGovernanceHealthMetrics(db, companyId, req.actor as AuthorizationActor, policy,
+      resolveGovernanceSummaryRange(query.data)));
   });
 
   // Phase 5C: read-only organizational history with before/after measurement, and evolution recommendations.

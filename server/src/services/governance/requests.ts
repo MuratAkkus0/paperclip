@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import {
-  approvals, companies, companyMemberships, governanceRequests, heartbeatRuns, issueRecoveryActions, issues, type Db,
+  activityLog, approvals, companies, companyMemberships, governanceRequests, heartbeatRuns, issueRecoveryActions, issues, type Db,
 } from "@paperclipai/db";
 import {
   GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, type GovernancePolicy, type GovernanceRequest, type GovernanceRequestInput,
@@ -21,6 +21,7 @@ import {
   type StoredRequest, type Transaction,
 } from "./request-kinds.js";
 import { invalidateGovernanceRequest, invalidateStaleGovernanceRequests, type GovernanceInvalidationReason } from "./request-invalidation.js";
+import { summarizeForHistory } from "./display-sanitize.js";
 
 type Row = typeof governanceRequests.$inferSelect;
 type Approval = typeof approvals.$inferSelect;
@@ -96,9 +97,11 @@ function stateOf(request: Row, approval: Approval | null, revision: number, now 
     if (request.policyRevision !== revision) return "canceled";
     return request.expiresAt <= now ? "expired" : "awaiting_owner";
   }
-  if (request.policyRevision !== revision || !matchesApproval(request, approval) || approval?.status === "cancelled") return "canceled";
-  if (request.expiresAt <= now) return "expired";
+  if (!matchesApproval(request, approval) || approval?.status === "cancelled") return "canceled";
+  // The owner's rejection decides the request, even once it has expired or the policy has moved since.
   if (approval?.status === "rejected") return "rejected";
+  if (request.policyRevision !== revision) return "canceled";
+  if (request.expiresAt <= now) return "expired";
   return approval?.status === "approved" ? "authorized" : "awaiting_approval";
 }
 
@@ -129,23 +132,67 @@ export async function settleOpenGovernanceRequests(tx: Transaction, rows: Array<
   return open;
 }
 
+const CLOSED_STATES: ReadonlySet<GovernanceRequest["state"]> = new Set(["rejected", "expired", "canceled"]);
+const DECISION_NOTE_MAX = 500;
+
+/** Deterministic approval-card text from the bound parameters only (the same text the native card shows). */
+function describe(request: Row): GovernanceRequest["description"] {
+  if (request.action === "cancel_provider_recovery") {
+    const { title, summary } = recoveryApprovalPayload(request);
+    return { title, summary };
+  }
+  const handler = GOVERNANCE_KIND_HANDLERS[request.action];
+  if (!handler) return null;
+  try {
+    const { title, summary } = handler.approvalText(request.params);
+    return { title, summary };
+  } catch {
+    // Parameters stored by an older version that no longer fit the current text builder.
+    return null;
+  }
+}
+
+/**
+ * Why a request closed without apply: the reason stored when it was closed, else the one its current state
+ * implies (a rejected or cancelled native approval, expiry or a newer policy revision not yet recorded).
+ */
+function closureOf(request: Row, approval: Approval | null, state: GovernanceRequest["state"], revision: number): GovernanceRequest["closure"] {
+  if (request.appliedAt || !CLOSED_STATES.has(state)) return null;
+  const recorded = (request.applyResult as { invalidated?: GovernanceInvalidationReason } | null)?.invalidated;
+  // Only the owner's own rejection note: a governance close cancels the native card with a system note.
+  const note = approval?.status === "rejected" ? approval.decisionNote?.trim() : undefined;
+  return {
+    reason: recorded ?? invalidationFor(state, request, revision),
+    source: recorded ? "recorded" : "derived",
+    closedAt: request.invalidatedAt ? request.invalidatedAt.toISOString() : null,
+    decisionNote: note ? (note.length > DECISION_NOTE_MAX ? `${note.slice(0, DECISION_NOTE_MAX)}…` : note) : null,
+  };
+}
+
 function view(request: Row, approval: Approval | null, revision: number): GovernanceRequest {
   const result = (request.applyResult ?? {}) as Record<string, unknown>;
   const revisionId = (key: string) => typeof result[key] === "string" ? result[key] as string : null;
+  const state = stateOf(request, approval, revision);
+  const params = request.action === "cancel_provider_recovery" && !request.paramsHash ? { incidentId: request.incidentId } : request.params;
   return {
     id: request.id, action: request.action,
     target: { type: request.targetType as GovernanceRequest["target"]["type"], id: (request.targetId ?? request.incidentId)! },
-    params: request.action === "cancel_provider_recovery" && !request.paramsHash ? { incidentId: request.incidentId } : request.params,
+    params,
     paramsHash: request.paramsHash, expectedRevision: request.expectedRevision,
     incidentId: request.incidentId, issueId: request.issueId, sourceRunId: request.sourceRunId, approvalId: request.approvalId,
     appliedBy: request.appliedAt
       ? { type: request.appliedByType ?? "user", id: request.appliedById ?? "unknown" }
       : null,
-    state: stateOf(request, approval, revision),
+    state,
     origin: request.origin,
     policyRevision: request.policyRevision, expiresAt: request.expiresAt.toISOString(),
     preRevisionId: revisionId("preRevisionId"), postRevisionId: revisionId("postRevisionId"),
     result: request.appliedAt && request.applyResult ? request.applyResult : null,
+    requestedByAgentId: request.agentId, requesterRunId: request.requesterRunId,
+    createdAt: request.createdAt.toISOString(), appliedAt: request.appliedAt ? request.appliedAt.toISOString() : null,
+    description: describe(request),
+    displayParams: summarizeForHistory(params ?? {}) as Record<string, unknown>,
+    closure: closureOf(request, approval, state, revision),
   };
 }
 
@@ -155,7 +202,9 @@ function view(request: Row, approval: Approval | null, revision: number): Govern
  * allowed to read natively. Agents get the counts only; the owner route keeps
  * the full result.
  */
-function forAgent(request: GovernanceRequest): GovernanceRequest {
+function forAgent(projected: GovernanceRequest): GovernanceRequest {
+  // The native approval decision note is the owner's text on the Board card; agents get the reason code only.
+  const request = projected.closure?.decisionNote ? { ...projected, closure: { ...projected.closure, decisionNote: null } } : projected;
   const openIssues = request.result?.openIssues as { total?: unknown; byStatus?: Record<string, { count?: unknown }> } | undefined;
   if (!openIssues?.byStatus) return request;
   const byStatus = Object.fromEntries(Object.entries(openIssues.byStatus)
@@ -253,6 +302,29 @@ function agentProposalsSince(tx: Transaction, companyId: string, agentId: string
   )).limit(AGENT_DAILY_LIMIT);
 }
 
+/** Audit action for an agent submission that replayed its idempotency key (duplicate suppression is measured, spec 13). */
+export const GOVERNANCE_REPLAYED_ACTION = "governance.request_replayed";
+/** Conflict code of a submission refused because the exact action already has an open request. */
+export const GOVERNANCE_DUPLICATE_OPEN_CODE = "governance_request_duplicate_open";
+
+/**
+ * At most one audit row per request and agent run for an idempotent replay; the stored request is returned unchanged
+ * and nothing else is written. Replays skip the daily proposal cap, so repeated replays from the same run write
+ * nothing more (the caller holds the company lock, so the check and the insert cannot race).
+ */
+async function replayAudit(tx: Transaction, row: Row, runId: string): Promise<ActivityPublication[]> {
+  const [recorded] = await tx.select({ id: activityLog.id }).from(activityLog).where(and(
+    eq(activityLog.runId, runId), eq(activityLog.companyId, row.companyId), eq(activityLog.action, GOVERNANCE_REPLAYED_ACTION),
+    sql`${activityLog.details}->>'requestId' = ${row.id}`,
+  )).limit(1);
+  if (recorded) return [];
+  return [(await persistActivity(tx as unknown as Db, {
+    companyId: row.companyId, actorType: "agent", actorId: row.agentId, agentId: row.agentId, runId,
+    action: GOVERNANCE_REPLAYED_ACTION, entityType: row.targetType, entityId: row.targetId ?? row.id,
+    details: { requestId: row.id, action: row.action },
+  })).publication];
+}
+
 export async function submitGovernanceRequest(db: Db, input: GovernanceRequestInput & {
   companyId: string; agentId: string; runId: string;
 }, actor: Actor) {
@@ -278,7 +350,7 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
     if (existing) {
       if (!sameParams(existing.request, input))
         throw conflict("Idempotency key already belongs to a different governance request.");
-      return { result: view(existing.request, existing.approval, revision), publications: [] as ActivityPublication[] };
+      return { result: view(existing.request, existing.approval, revision), publications: await replayAudit(tx, existing.request, input.runId) };
     }
 
     const handler = GOVERNANCE_KIND_HANDLERS[input.action]!;
@@ -296,7 +368,8 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
       // Any still-applicable request covers the action, including a system request awaiting the owner's own
       // apply: an agent submission never closes it.
       if (OPEN_REQUEST_STATES.has(state))
-        throw conflict("This exact action already has an open request.", { requestId: row.request.id });
+        throw conflict("This exact action already has an open request.",
+          { requestId: row.request.id, code: GOVERNANCE_DUPLICATE_OPEN_CODE });
       await invalidateGovernanceRequest(tx, row.request, invalidationFor(state, row.request, revision));
     }
     const now = new Date();
@@ -451,7 +524,7 @@ async function submitRecovery(tx: Transaction, input: Extract<GovernanceRequestI
     if (existing.request.action !== input.action || existing.request.incidentId !== input.incidentId ||
         existing.request.sourceRunId !== incident.sourceRunId)
       throw conflict("Idempotency key already belongs to a different recovery target.");
-    return { result: view(existing.request, existing.approval, revision), publications: [] as ActivityPublication[] };
+    return { result: view(existing.request, existing.approval, revision), publications: await replayAudit(tx, existing.request, input.runId) };
   }
   const [sameAction] = await tx.select({ id: governanceRequests.id }).from(governanceRequests)
     .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),

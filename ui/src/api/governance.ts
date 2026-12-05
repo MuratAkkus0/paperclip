@@ -1,7 +1,7 @@
 import type {
-  GovernanceCapabilities, GovernanceExperiment, GovernanceHistory, GovernanceHistoryFilters, GovernanceRecommendations, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyPreview, GovernancePolicyRevision,
+  GovernanceCapabilities, GovernanceExperiment, GovernanceHistory, GovernanceHistoryFilters, GovernanceRecommendations, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyPreview, GovernancePolicyRevision, GovernancePolicyRevisionHistoryEntry,
   GovernanceRequest, GovernanceRecoveryIncident, GovernanceRetirement, GovernanceStarterRoutine, GovernanceStarterRoutineInstall,
-  GovernanceStarterRoutineInstalled, GovernanceStarterRoutineKey, GovernanceSummary,
+  GovernanceStarterRoutineInstalled, GovernanceStarterRoutineKey, GovernanceSummary, GovernanceHealthMetrics,
 } from "@paperclipai/shared";
 import { api } from "./client";
 
@@ -23,6 +23,8 @@ export const governanceApi = {
   /** Dry run of save: validation, field changes and the requests, experiments and hires the save would affect. Writes nothing. */
   previewPolicy: (companyId: string, expectedRevision: number, policy: Record<string, unknown>) =>
     api.post<GovernancePolicyPreview>(`${governancePath(companyId)}/policy/preview`, { expectedRevision, policy }),
+  /** Up to 50 recent policy revisions, newest first, each with its field changes from the previous revision. */
+  revisions: (companyId: string) => api.get<GovernancePolicyRevisionHistoryEntry[]>(`${governancePath(companyId)}/revisions`),
   recovery: (companyId: string) => api.get<GovernanceRecoveryIncident[]>(`${governancePath(companyId)}/recovery`),
   objectives: (companyId: string) => api.get<GovernanceObjective[]>(`${governancePath(companyId)}/objectives`),
   saveObjective: (companyId: string, goalId: string, input: GovernanceObjectiveInput) =>
@@ -52,6 +54,8 @@ export const governanceApi = {
   rejectLesson: (companyId: string, lessonId: string, reason: string) =>
     api.post<GovernanceLesson>(`${governancePath(companyId)}/lessons/${lessonId}/reject`, { reason }),
   summary: (companyId: string) => api.get<GovernanceSummary>(`${governancePath(companyId)}/summary`),
+  /** Deterministic health metrics (queue backlog, latencies, denials, duplicates, outcomes) for the last 7 days; owner-only. */
+  health: (companyId: string) => api.get<GovernanceHealthMetrics>(`${governancePath(companyId)}/health`),
   history: (companyId: string, query: { from?: string; to?: string; cursor?: string; limit?: number } & GovernanceHistoryFilters = {}) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));

@@ -172,23 +172,53 @@ export const governancePolicyRevisionSchema = z.object({
   authorizedAt: z.string().datetime().nullable(),
 });
 
+/** One field-level policy difference (dotted path; arrays and scalars compared whole). */
+export const governancePolicyChangeSchema = z.object({ path: z.string(), before: z.unknown(), after: z.unknown() });
+
+/**
+ * A policy revision with its field-level differences from the revision before it (revision 1 is compared with the
+ * built-in default policy). previousRevision is null only when the earlier revision was not loaded.
+ */
+export const governancePolicyRevisionHistoryEntrySchema = governancePolicyRevisionSchema.extend({
+  previousRevision: z.number().int().nonnegative().nullable(),
+  changes: z.array(governancePolicyChangeSchema).nullable(),
+});
+
 export const governanceRecoveryIncidentSchema = z.object({
   id: z.uuid(),
   issueId: z.uuid(),
   runId: z.uuid().nullable(),
   kind: z.literal("native_provider_usage_limit"),
   state: z.string(),
+  /** The failed run's native error code (its error class); null when the run is gone. */
+  errorCode: z.string().nullable(),
+  /** Native recovery action attempt counters. maxAttempts is null when native recovery sets no cap. */
+  attemptCount: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().nullable(),
+  lastAttemptAt: z.string().datetime().nullable(),
   resetAt: z.string().datetime().nullable(),
   resetSource: z.enum(["provider", "estimated", "unknown"]),
   automatic: z.boolean(),
+  /**
+   * When the automatic Retry is due: the reset plus the company recovery grace (Policy autonomy bounded recovery),
+   * else the reset itself. Null when no automatic Retry is pending or the reset is unknown.
+   */
+  nextRetryAt: z.string().datetime().nullable(),
+  nextRetryBasis: z.enum(["provider_reset", "reset_plus_grace"]).nullable(),
   retryRequestId: z.uuid().nullable(),
+  /** Native wakeup queue status of the requested Retry, and the status of the run it started. */
   retryState: z.string().nullable(),
   retryRunId: z.uuid().nullable(),
+  retryRunStatus: z.string().nullable(),
+  /** The recorded automatic recovery outcome (requested, not_requested, cancelled) and its reason. Null while waiting. */
+  outcome: z.object({ state: z.string(), reason: z.string().nullable(), decidedAt: z.string().nullable() }).nullable(),
   nextAction: z.string(),
   updatedAt: z.string().datetime(),
 });
 
 export type GovernancePolicyRevision = z.infer<typeof governancePolicyRevisionSchema>;
+export type GovernancePolicyChange = z.infer<typeof governancePolicyChangeSchema>;
+export type GovernancePolicyRevisionHistoryEntry = z.infer<typeof governancePolicyRevisionHistoryEntrySchema>;
 export type GovernanceRecoveryIncident = z.infer<typeof governanceRecoveryIncidentSchema>;
 
 export const GOVERNANCE_REQUEST_ACTIONS = [
@@ -197,6 +227,35 @@ export const GOVERNANCE_REQUEST_ACTIONS = [
   "agent_set_model", "agent_set_skills", "worker_hire",
 ] as const;
 export const governanceRequestActionSchema = z.enum(GOVERNANCE_REQUEST_ACTIONS);
+
+/**
+ * Fixed risk class per request kind, for owner display. low: reversible and eligible for policy pre-authorization;
+ * medium: reversible through a native restore or rollback, approval required; high: not automatically reversible.
+ * `reversible` equals the server kind handler's flag (checked by a server test).
+ */
+export const GOVERNANCE_REQUEST_RISK: Readonly<Record<(typeof GOVERNANCE_REQUEST_ACTIONS)[number], {
+  risk: "low" | "medium" | "high"; reversible: boolean; note: string;
+}>> = Object.freeze({
+  cancel_provider_recovery: { risk: "low", reversible: false, note: "Only stops one automatic retry; manual Retry stays available on the task." },
+  routine_pause: { risk: "low", reversible: true, note: "Undo by restoring the routine's previous native revision." },
+  routine_resume: { risk: "medium", reversible: true, note: "Undo by restoring the routine's previous native revision." },
+  routine_set_schedule: { risk: "medium", reversible: true, note: "Undo by restoring the routine's previous native revision." },
+  issue_transfer: { risk: "high", reversible: false, note: "Not automatically reversible; transfer the task back natively." },
+  agent_soft_retire: { risk: "medium", reversible: true, note: "Reversible through reinstatement." },
+  agent_reinstate: { risk: "high", reversible: false, note: "Reopens new assignments; retire again to undo." },
+  experiment_start: { risk: "medium", reversible: true, note: "Rolled back to the recorded baseline when the experiment ends or is stopped." },
+  experiment_rollback: { risk: "low", reversible: true, note: "Restores the experiment's recorded baseline." },
+  experiment_keep: { risk: "high", reversible: false, note: "Keeps the candidate configuration; change the agent natively to undo." },
+  lesson_promote: { risk: "medium", reversible: true, note: "Reversible by superseding or rejecting the lesson." },
+  agent_set_model: { risk: "medium", reversible: true, note: "Undo with the native configuration revision rollback." },
+  agent_set_skills: { risk: "medium", reversible: true, note: "Undo with the native configuration revision rollback." },
+  worker_hire: { risk: "high", reversible: false, note: "Creates an agent; reject the native hire or terminate the agent natively." },
+});
+
+/** Why a governance request closed without being applied. */
+export const GOVERNANCE_REQUEST_CLOSE_REASONS = [
+  "expired", "policy_changed", "stale_revision", "rejected", "approval_cancelled", "superseded",
+] as const;
 export const governanceRequestTargetTypeSchema = z.enum(["recovery_incident", "routine", "issue", "agent", "experiment", "lesson"]);
 /** Most characters in the reason bound to a soft retirement proposal. */
 export const GOVERNANCE_RETIREMENT_REASON_MAX = 500;
@@ -389,6 +448,27 @@ export const governanceRequestSchema = z.object({
   postRevisionId: z.uuid().nullable(),
   /** What an applied request did (for soft retirement: the impact plan). Null until applied. */
   result: z.record(z.string(), z.unknown()).nullable(),
+  /** The proposing agent (for system requests, the subject agent) and its run. requesterRunId is null for system requests. */
+  requestedByAgentId: z.uuid(),
+  requesterRunId: z.uuid().nullable(),
+  createdAt: z.string().datetime(),
+  appliedAt: z.string().datetime().nullable(),
+  /** The deterministic description the approval card shows, built from the bound parameters only. */
+  description: z.object({ title: z.string(), summary: z.string() }).nullable(),
+  /** params with credential-shaped keys and values removed and long strings, lists and depth cut, for display. */
+  displayParams: z.record(z.string(), z.unknown()),
+  /**
+   * Why a request closed without being applied. source "recorded": stored when it was closed; "derived": the request
+   * is closed by its current state (for example a rejected native approval) and is recorded at the next close.
+   * decisionNote: the owner's note on a rejected native approval, when one was written. Null otherwise (owner view only;
+   * agents always get null).
+   */
+  closure: z.object({
+    reason: z.enum(GOVERNANCE_REQUEST_CLOSE_REASONS),
+    source: z.enum(["recorded", "derived"]),
+    closedAt: z.string().datetime().nullable(),
+    decisionNote: z.string().nullable(),
+  }).nullable(),
 });
 
 export type GovernanceRequestAction = z.infer<typeof governanceRequestActionSchema>;
@@ -567,6 +647,103 @@ export const governanceNotificationSchema = z.object({
 export type GovernanceNotificationCondition = z.infer<typeof governanceNotificationConditionSchema>;
 export type GovernanceNotification = z.infer<typeof governanceNotificationSchema>;
 
+export const GOVERNANCE_HEALTH_SIGNALS = [
+  "observe_only", "emergency_stop", "overdue_recovery", "stuck_requests", "wakeup_backlog", "owner_notifications",
+] as const;
+
+/**
+ * Deterministic governance health from current state (no LLM, no sampling). level is the worst signal level:
+ * critical > attention > healthy. Each signal names its count; unmeasured lists what this read cannot measure.
+ */
+export const governanceHealthSchema = z.object({
+  level: z.enum(["healthy", "attention", "critical"]),
+  signals: z.array(z.object({
+    key: z.enum(GOVERNANCE_HEALTH_SIGNALS),
+    level: z.enum(["info", "attention", "critical"]),
+    count: z.number().int().nonnegative(),
+    message: z.string(),
+  })),
+  unmeasured: z.array(z.string()),
+  rules: z.record(z.string(), z.string()),
+});
+
+export type GovernanceHealth = z.infer<typeof governanceHealthSchema>;
+
+/** Governance deadline-work queues the health metrics report on. */
+export const GOVERNANCE_HEALTH_QUEUES = ["objectives", "experiments", "notifications", "provider_recovery"] as const;
+
+/** Nearest-rank percentiles over the measured durations; both null when nothing was measured (unknown, never zero). */
+const governanceDurationStatsSchema = z.object({
+  count: z.number().int().nonnegative(),
+  p50Ms: z.number().nonnegative().nullable(),
+  p90Ms: z.number().nonnegative().nullable(),
+});
+
+const governanceReasonCountSchema = z.object({ reason: z.string(), count: z.number().int().positive() });
+
+/**
+ * Deterministic governance observability metrics (spec section 13) for one owner-only read: computed from persisted
+ * rows over a period of at most 31 days, no LLM and no sampling. A value that is not recorded is null, never zero.
+ */
+export const governanceHealthMetricsSchema = z.object({
+  generatedAt: z.string().datetime(),
+  range: z.object({ from: z.string().datetime(), to: z.string().datetime() }),
+  mode: governanceModeSchema,
+  queues: z.array(z.object({
+    queue: z.enum(GOVERNANCE_HEALTH_QUEUES),
+    /** Entries the queue still owes work on now. */
+    open: z.number().int().nonnegative(),
+    /** Open entries past their deadline (see rules). */
+    overdue: z.number().int().nonnegative(),
+    oldestOverdueSince: z.string().datetime().nullable(),
+    /** Last successful pass of the deadline worker for this company; null when not recorded. */
+    lastSuccessAt: z.string().datetime().nullable(),
+    lastSuccessSource: z.enum(["process_memory", "activity_log"]).nullable(),
+    /** True when the queue's read reached its row limit, so the counts are a lower bound. */
+    truncated: z.boolean(),
+  })),
+  /** Provider usage-limit incidents opened in the period: open -> automatic Retry requested. */
+  recoveryLatency: governanceDurationStatsSchema.extend({ truncated: z.boolean() }),
+  /** Incidents opened in the period whose automatic Retry was not requested, by native reason; owner cancellations apart. */
+  recoveryFailures: z.object({
+    total: z.number().int().nonnegative(),
+    byReason: z.array(governanceReasonCountSchema),
+    ownerCancelled: z.number().int().nonnegative(),
+  }),
+  duplicateSuppression: z.object({
+    /** Agent submissions that replayed an idempotency key and got the stored request back (governance.request_replayed rows). */
+    idempotentReplays: z.number().int().nonnegative(),
+    /** Submissions refused because the exact action already had an open request. */
+    duplicateRequestsRefused: z.number().int().nonnegative(),
+    /** Notification subjects observed again in the period after their last send without a resend (cooldown or one-off). */
+    notificationsDeduplicated: z.number().int().nonnegative(),
+  }),
+  /** governance.request_denied rows in the period, by recorded reason. */
+  policyDenials: z.object({
+    total: z.number().int().nonnegative(),
+    byReason: z.array(governanceReasonCountSchema.extend({ status: z.number().int() })),
+    truncated: z.boolean(),
+  }),
+  /** Agent requests filed in the period with a native approval. */
+  approvalDelays: z.object({
+    createdToDecision: governanceDurationStatsSchema,
+    decisionToApply: governanceDurationStatsSchema,
+    createdToApply: governanceDurationStatsSchema,
+    truncated: z.boolean(),
+  }),
+  /** Experiments that reached each closed state in the period (by last update). */
+  experimentOutcomes: z.object({
+    kept: z.number().int().nonnegative(),
+    rolledBack: z.number().int().nonnegative(),
+    stopped: z.number().int().nonnegative(),
+    insufficientEvidence: z.number().int().nonnegative(),
+  }),
+  unmeasured: z.array(z.string()),
+  rules: z.record(z.string(), z.string()),
+});
+
+export type GovernanceHealthMetrics = z.infer<typeof governanceHealthMetricsSchema>;
+
 export const governanceSummarySchema = z.object({
   generatedAt: z.string().datetime(),
   range: z.object({ from: z.string().datetime(), to: z.string().datetime() }),
@@ -608,6 +785,7 @@ export const governanceSummarySchema = z.object({
   decisionsTruncated: z.boolean(),
   /** Open owner notifications the caller may read (task-bound ones follow native issue read rules). */
   notifications: z.array(governanceNotificationSchema),
+  health: governanceHealthSchema,
 });
 
 export type GovernanceSummaryDecision = z.infer<typeof governanceSummaryDecisionSchema>;
@@ -1235,7 +1413,7 @@ export const governancePolicyPreviewSchema = z.object({
   /** The candidate as the server parses it; null when it fails the schema. */
   policy: governancePolicySchema.nullable(),
   /** Field-level differences from the current policy (dotted paths; arrays compared whole). */
-  changes: z.array(z.object({ path: z.string(), before: z.unknown(), after: z.unknown() })),
+  changes: z.array(governancePolicyChangeSchema),
   mode: z.object({
     before: governanceModeSchema,
     after: governanceModeSchema.nullable(),
@@ -1274,7 +1452,7 @@ export const governancePolicyPreviewSchema = z.object({
     targetId: z.uuid().nullable(),
     approvalId: z.uuid().nullable(),
     policyRevision: z.number().int().nonnegative(),
-    reason: z.enum(["policy_changed", "expired"]),
+    reason: z.enum(["policy_changed", "expired", "rejected"]),
     /** The request names a model or skill the candidate catalog no longer lists, so a re-proposal would be refused. */
     catalogConflict: z.boolean(),
   })),

@@ -1,5 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
-import { agentWakeupRequests, issueRecoveryActions, issues, type Db } from "@paperclipai/db";
+import { alias } from "drizzle-orm/pg-core";
+import { agentWakeupRequests, heartbeatRuns, issueRecoveryActions, issues, type Db } from "@paperclipai/db";
 import type { GovernanceRecoveryIncident } from "@paperclipai/shared";
 import { conflict, forbidden, notFound } from "../../errors.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
@@ -10,7 +11,26 @@ import { assertGovernanceOwner, getGovernancePolicy } from "./policy.js";
 
 type ReadActor = Parameters<ReturnType<typeof authorizationService>["decideReads"]>[0];
 
+/**
+ * The earliest time the automatic Retry is due (company daily limit and spacing can still defer it). Native recovery requests it once the reset has passed; under Policy autonomy with
+ * bounded recovery the company grace is added (assertProviderRecoveryEnabled). Only for a pending automatic Retry.
+ */
+export function nextAutomaticRetry(incident: { automatic: boolean; state: string; resetAt: string | null; retryRequestId: string | null },
+  graceSeconds: number | null) {
+  if (!incident.automatic || incident.state !== "active" || !incident.resetAt || incident.retryRequestId) return { at: null, basis: null };
+  const reset = new Date(incident.resetAt);
+  if (Number.isNaN(reset.getTime())) return { at: null, basis: null };
+  return graceSeconds
+    ? { at: new Date(reset.getTime() + graceSeconds * 1000).toISOString(), basis: "reset_plus_grace" as const }
+    : { at: reset.toISOString(), basis: "provider_reset" as const };
+}
+
+const sourceRuns = alias(heartbeatRuns, "governance_recovery_source_runs");
+const retryRuns = alias(heartbeatRuns, "governance_recovery_retry_runs");
+
 export async function listGovernanceRecovery(db: Db, companyId: string, actor: ReadActor, agentId?: string) {
+  const { policy } = await getGovernancePolicy(db, companyId);
+  const graceSeconds = policy.mode === "policy_autonomy" && policy.recovery ? policy.recovery.graceSeconds : null;
   const rows = await db.select({
     id: issueRecoveryActions.id,
     issueId: issues.id,
@@ -21,9 +41,16 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
     estimated: sql<boolean>`coalesce(${issueRecoveryActions.evidence}->>'providerLimitEstimated' = 'true', false)`,
     automatic: sql<boolean>`coalesce(${issueRecoveryActions.evidence}->>'providerLimitAutomatic' = 'true', false)`,
     result: sql<string | null>`${issueRecoveryActions.evidence}#>>'{providerLimitResume,state}'`,
+    resultReason: sql<string | null>`${issueRecoveryActions.evidence}#>>'{providerLimitResume,reason}'`,
+    resultDecidedAt: sql<string | null>`coalesce(${issueRecoveryActions.evidence}#>>'{providerLimitResume,decidedAt}', ${issueRecoveryActions.evidence}#>>'{providerLimitResume,requestedAt}')`,
+    errorCode: sourceRuns.errorCode,
+    attemptCount: issueRecoveryActions.attemptCount,
+    maxAttempts: issueRecoveryActions.maxAttempts,
+    lastAttemptAt: issueRecoveryActions.lastAttemptAt,
     retryRequestId: agentWakeupRequests.id,
     retryState: agentWakeupRequests.status,
     retryRunId: agentWakeupRequests.runId,
+    retryRunStatus: retryRuns.status,
     nextAction: issueRecoveryActions.nextAction,
     updatedAt: issueRecoveryActions.updatedAt,
   }).from(issueRecoveryActions)
@@ -33,6 +60,11 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
       sql`${agentWakeupRequests.id}::text = ${issueRecoveryActions.evidence}#>>'{providerLimitResume,requestId}'`,
       sql`${agentWakeupRequests.payload}->>'issueId' = ${issues.id}::text`,
     ))
+    .leftJoin(sourceRuns, and(eq(sourceRuns.companyId, companyId),
+      // Cast only a uuid-shaped run id so the primary key index is used and malformed evidence never errors.
+      sql`${sourceRuns.id} = case when ${issueRecoveryActions.evidence}->>'runId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        then (${issueRecoveryActions.evidence}->>'runId')::uuid end`))
+    .leftJoin(retryRuns, and(eq(retryRuns.companyId, companyId), eq(retryRuns.id, agentWakeupRequests.runId)))
     .where(and(eq(issueRecoveryActions.companyId, companyId),
       eq(issueRecoveryActions.kind, "active_run_watchdog"),
       agentId ? eq(issues.assigneeAgentId, agentId) : undefined,
@@ -45,12 +77,19 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
   })));
   return rows.flatMap((row, index): GovernanceRecoveryIncident[] => {
     if (!decisions[index]?.allowed) return [];
+    const automatic = row.automatic && !row.result;
+    const next = nextAutomaticRetry({ automatic, state: row.state, resetAt: row.resetAt, retryRequestId: row.retryRequestId }, graceSeconds);
     return [{
       id: row.id, issueId: row.issueId, kind: NATIVE_PROVIDER_USAGE_LIMIT,
-      runId: row.runId, state: row.state, resetAt: row.resetAt,
+      runId: row.runId, state: row.state, errorCode: row.errorCode ?? null,
+      attemptCount: row.attemptCount, maxAttempts: row.maxAttempts,
+      lastAttemptAt: row.lastAttemptAt ? row.lastAttemptAt.toISOString() : null,
+      resetAt: row.resetAt,
       resetSource: row.resetAt ? (row.estimated ? "estimated" : "provider") : "unknown",
-      automatic: row.automatic && !row.result,
+      automatic, nextRetryAt: next.at, nextRetryBasis: next.basis,
       retryRequestId: row.retryRequestId, retryState: row.retryState, retryRunId: row.retryRunId,
+      retryRunStatus: row.retryRunStatus ?? null,
+      outcome: row.result ? { state: row.result, reason: row.resultReason, decidedAt: row.resultDecidedAt } : null,
       nextAction: row.nextAction, updatedAt: row.updatedAt.toISOString(),
     }];
   });

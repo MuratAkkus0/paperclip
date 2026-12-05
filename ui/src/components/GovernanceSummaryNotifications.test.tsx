@@ -21,7 +21,8 @@ function data(overrides: Partial<GovernanceSummary> = {}): GovernanceSummary {
     mode: "approval", emergencyStop: false, objectives: [], blocked: { total: 0, truncated: false, rows: [] }, requests: [], recovery: [],
     cost: { knownSpendCents: null, eventCount: 0, unpricedEventCount: 0, unknownBillingEventCount: 0, estimatedEventCount: 0,
       pendingRunCount: 0, complete: false },
-    decisions: [], decisionsTruncated: false, notifications: [], ...overrides,
+    decisions: [], decisionsTruncated: false, notifications: [],
+    health: { level: "healthy", signals: [], unmeasured: [], rules: {} }, ...overrides,
   };
 }
 

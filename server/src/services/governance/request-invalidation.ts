@@ -1,5 +1,5 @@
 import { and, asc, eq, isNull, lte, ne, or } from "drizzle-orm";
-import { governanceRequests, type Db } from "@paperclipai/db";
+import { approvals, governanceRequests, type Db } from "@paperclipai/db";
 import { approvalRecords } from "../approvals.js";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -24,7 +24,8 @@ export async function invalidateGovernanceRequest(tx: Transaction, row: { id: st
 }
 
 /**
- * The open requests that can no longer be applied at `currentRevision`, and why. The one selection shared by
+ * The open requests that can no longer be applied at `currentRevision`, and why (a rejected native approval is recorded as
+ * `rejected`, before expiry or a policy change). The one selection shared by
  * invalidateStaleGovernanceRequests (which locks the rows) and the policy dry-run preview (which only reads), so a
  * preview names exactly the requests a save closes.
  */
@@ -33,14 +34,18 @@ export async function selectStaleGovernanceRequests(db: Pick<Db, "select">, comp
   const now = options.now ?? new Date();
   const query = db.select({
     id: governanceRequests.id, companyId: governanceRequests.companyId, approvalId: governanceRequests.approvalId,
-    policyRevision: governanceRequests.policyRevision,
-  }).from(governanceRequests).where(and(
-    eq(governanceRequests.companyId, companyId), isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt),
-    or(ne(governanceRequests.policyRevision, currentRevision), lte(governanceRequests.expiresAt, now)),
-  )).orderBy(asc(governanceRequests.createdAt), asc(governanceRequests.id));
-  const rows = await (options.lock ? query.for("update") : query);
-  return rows.map(row => ({
-    ...row, reason: (row.policyRevision !== currentRevision ? "policy_changed" : "expired") as GovernanceInvalidationReason,
+    policyRevision: governanceRequests.policyRevision, approvalStatus: approvals.status,
+  }).from(governanceRequests)
+    .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
+    .where(and(
+      eq(governanceRequests.companyId, companyId), isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt),
+      or(ne(governanceRequests.policyRevision, currentRevision), lte(governanceRequests.expiresAt, now)),
+    )).orderBy(asc(governanceRequests.createdAt), asc(governanceRequests.id));
+  const rows = await (options.lock ? query.for("update", { of: governanceRequests }) : query);
+  // The owner's rejection on the native card is why the request closed, whatever expired or moved since.
+  return rows.map(({ approvalStatus, ...row }) => ({
+    ...row, reason: (approvalStatus === "rejected" ? "rejected" : row.policyRevision !== currentRevision ? "policy_changed" : "expired") as
+      GovernanceInvalidationReason,
   }));
 }
 

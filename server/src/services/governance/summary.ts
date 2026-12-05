@@ -1,5 +1,9 @@
-import type { Db } from "@paperclipai/db";
-import type { GovernanceRequest, GovernanceSummary, GovernanceSummaryDecision, IssueBlockedInboxAttention } from "@paperclipai/shared";
+import { and, count, eq, lt } from "drizzle-orm";
+import { agentWakeupRequests, type Db } from "@paperclipai/db";
+import type {
+  GovernanceHealth, GovernanceNotification, GovernancePolicy, GovernanceRecoveryIncident, GovernanceRequest, GovernanceSummary,
+  GovernanceSummaryDecision, IssueBlockedInboxAttention,
+} from "@paperclipai/shared";
 import { badRequest } from "../../errors.js";
 import { issueReadSqlCondition, type AuthorizationActor } from "../authorization.js";
 import { costService } from "../costs.js";
@@ -52,12 +56,76 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   worker_hire: "create one bounded worker through the native hire approval",
 };
 
+/** An automatic Retry this long past its due time without a requested Retry is overdue. */
+export const GOVERNANCE_HEALTH_OVERDUE_RECOVERY_MS = 15 * 60_000;
+/** An open request (awaiting approval, the owner, or the apply of its approval) filed longer ago than this is stuck (requests expire after 24 hours). */
+export const GOVERNANCE_HEALTH_STUCK_REQUEST_MS = 12 * 60 * 60_000;
+/** A queued native wakeup older than this counts as backlog. */
+export const GOVERNANCE_HEALTH_WAKEUP_BACKLOG_MS = 15 * 60_000;
+
+const HEALTH_RULES: GovernanceHealth["rules"] = {
+  level: "The worst signal level: any critical signal makes the level critical, else any attention signal makes it attention, else healthy.",
+  observe_only: "Info: Observe mode records and reports but applies no governed change.",
+  emergency_stop: "Attention: the emergency stop is on, so automatic provider retries and new proposals are stopped.",
+  overdue_recovery: "Critical: an active automatic provider retry is more than 15 minutes past its due time (reset, plus the company grace "
+    + "under bounded recovery) and no Retry has been requested.",
+  stuck_requests: "Attention: a request filed more than 12 hours ago and still waiting for approval, the owner's apply, or the apply of its approval.",
+  wakeup_backlog: "Attention: native agent wakeup requests still queued more than 15 minutes after they were requested.",
+  owner_notifications: "Critical when an open owner notification is critical, else attention while any is open.",
+};
+
+const HEALTH_UNMEASURED = [
+  "Governance queue backlog (objectives, experiments, notifications, provider recovery) does not change this level; it is "
+  + "reported by the health metrics read (GET .../governance/health). Other native delivery-work queues are kept in memory and not measured.",
+];
+
+/** Deterministic governance health from the summary's own reads. Pure: the same inputs and time give the same result. */
+export function computeGovernanceHealth(input: {
+  policy: Pick<GovernancePolicy, "mode" | "emergencyStop">;
+  recovery: GovernanceRecoveryIncident[];
+  requests: GovernanceRequest[];
+  notifications: Pick<GovernanceNotification, "severity">[];
+  queuedWakeups: number;
+}, now = new Date()): GovernanceHealth {
+  const signals: GovernanceHealth["signals"] = [];
+  if (input.policy.mode === "observe")
+    signals.push({ key: "observe_only", level: "info", count: 1, message: "Observe mode: governed changes are reported, not applied." });
+  if (input.policy.emergencyStop)
+    signals.push({ key: "emergency_stop", level: "attention", count: 1, message: "The emergency stop is on." });
+  const overdue = input.recovery.filter(incident => incident.nextRetryAt && !incident.retryRequestId
+    && new Date(incident.nextRetryAt).getTime() + GOVERNANCE_HEALTH_OVERDUE_RECOVERY_MS < now.getTime()).length;
+  if (overdue) signals.push({ key: "overdue_recovery", level: "critical", count: overdue,
+    message: `${overdue} automatic provider ${overdue === 1 ? "retry is" : "retries are"} overdue.` });
+  // A freshly approved request is the normal flow (it is listed under owner actions); it is stuck only once it is old.
+  const stuck = input.requests.filter(request =>
+    (request.state === "authorized" || request.state === "awaiting_approval" || request.state === "awaiting_owner")
+      && new Date(request.createdAt).getTime() + GOVERNANCE_HEALTH_STUCK_REQUEST_MS < now.getTime()).length;
+  if (stuck) signals.push({ key: "stuck_requests", level: "attention", count: stuck,
+    message: `${stuck} governance ${stuck === 1 ? "request is" : "requests are"} waiting on an apply or a decision.` });
+  if (input.queuedWakeups) signals.push({ key: "wakeup_backlog", level: "attention", count: input.queuedWakeups,
+    message: `${input.queuedWakeups} agent ${input.queuedWakeups === 1 ? "wakeup has" : "wakeups have"} been queued for more than 15 minutes.` });
+  if (input.notifications.length) signals.push({ key: "owner_notifications",
+    level: input.notifications.some(notification => notification.severity === "critical") ? "critical" : "attention",
+    count: input.notifications.length,
+    message: `${input.notifications.length} open owner ${input.notifications.length === 1 ? "notification" : "notifications"}.` });
+  const level = signals.some(signal => signal.level === "critical") ? "critical"
+    : signals.some(signal => signal.level === "attention") ? "attention" : "healthy";
+  return { level, signals, unmeasured: HEALTH_UNMEASURED, rules: HEALTH_RULES };
+}
+
+async function countQueuedWakeups(db: Db, companyId: string, now: Date) {
+  const [row] = await db.select({ value: count() }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.status, "queued"),
+    lt(agentWakeupRequests.requestedAt, new Date(now.getTime() - GOVERNANCE_HEALTH_WAKEUP_BACKLOG_MS))));
+  return Number(row?.value ?? 0);
+}
+
 export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor: AuthorizationActor,
   range: { from: Date; to: Date }, now = new Date()): Promise<GovernanceSummary> {
   const issuesSvc = issueService(db);
   const readCondition = await issueReadSqlCondition(db, actor);
   const blockedFilters = { attention: "blocked" as const, readCondition };
-  const [current, objectives, blockedRows, blockedTotal, requests, recovery, cost, notifications] = await Promise.all([
+  const [current, objectives, blockedRows, blockedTotal, requests, recovery, cost, notifications, queuedWakeups] = await Promise.all([
     getGovernancePolicy(db, companyId),
     listGovernanceObjectives(db, companyId),
     issuesSvc.list(companyId, { ...blockedFilters, limit: BLOCKED_ROW_LIMIT }),
@@ -66,6 +134,7 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
     listGovernanceRecovery(db, companyId, actor),
     costService(db).summary(companyId, range),
     listGovernanceNotifications(db, companyId, actor),
+    countQueuedWakeups(db, companyId, now),
   ]);
 
   // The blocked attention list always carries blockedInboxAttention.
@@ -81,6 +150,7 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
       stoppedSinceAt: attention.stoppedSinceAt ? new Date(attention.stoppedSinceAt).toISOString() : null,
     }];
   });
+  const openRecovery = recovery.filter(incident => incident.state === "active" || incident.state === "escalated");
   const pendingRequests = requests.filter(request => request.state === "awaiting_approval" || request.state === "authorized"
     || request.state === "awaiting_owner");
 
@@ -112,7 +182,7 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
     objectives,
     blocked: { total: blockedTotal, truncated: blockedTotal > blocked.length, rows: blocked },
     requests: pendingRequests,
-    recovery: recovery.filter(incident => incident.state === "active" || incident.state === "escalated"),
+    recovery: openRecovery,
     cost: {
       knownSpendCents: cost.eventCount > 0 ? Number(cost.spendCents) : null, eventCount: cost.eventCount,
       unpricedEventCount: cost.unpricedEventCount, unknownBillingEventCount: cost.unknownBillingEventCount,
@@ -123,5 +193,6 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
     decisions,
     decisionsTruncated: blockedTotal > blocked.length,
     notifications,
+    health: computeGovernanceHealth({ policy: current.policy, recovery: openRecovery, requests: pendingRequests, notifications, queuedWakeups }, now),
   };
 }

@@ -1,5 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
-import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
+import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHealthMetricsSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema, governancePolicyRevisionSchema, governancePolicyRevisionHistoryEntrySchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -14425,7 +14425,7 @@ const governancePath = "/api/companies/{companyId}/governance";
 const governanceParams = z.object({ companyId: z.string().uuid() });
 for (const [suffix, summary, result] of [
   ["", "Get the current company governance policy", governancePolicyRevisionSchema],
-  ["/revisions", "List recent governance policy revisions", z.array(governancePolicyRevisionSchema)],
+  ["/revisions", "List recent governance policy revisions with field-level changes from the previous revision", z.array(governancePolicyRevisionHistoryEntrySchema)],
   ["/recovery", "List visible native provider recovery incidents", z.array(governanceRecoveryIncidentSchema)],
 ] as const) {
   registry.registerPath({ method: "get", path: governancePath + suffix, tags: ["companies"],
@@ -14584,6 +14584,16 @@ registry.registerPath({ method: "get", path: governancePath + "/summary", tags: 
   description: "Requires an authenticated company owner session while governance is enabled. Defaults to the last 7 days.",
   request: { params: governanceParams, query: governanceSummaryQuerySchema },
   responses: { 200: r.ok(governanceSummarySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/health", tags: ["companies"],
+  summary: "Read deterministic governance health metrics for a period of at most 31 days",
+  description: "Requires an authenticated company owner session while governance is enabled (403 while disabled, for agents and "
+    + "for other companies). Read-only. Defaults to the last 7 days. Backlog of the objectives, experiments, notifications and "
+    + "provider recovery queues with the last successful worker pass when recorded, provider recovery latency (incident open to "
+    + "automatic Retry request, nearest-rank p50/p90) and failures by reason, duplicate suppression counts, governance.request_denied "
+    + "counts by reason, approval delays (filed, decided, applied) and experiment outcomes. Values that are not recorded are null. "
+    + "Task-bound rows follow native issue read access.",
+  request: { params: governanceParams, query: governanceSummaryQuerySchema },
+  responses: { 200: r.ok(governanceHealthMetricsSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
 registry.registerPath({ method: "get", path: governancePath + "/history", tags: ["companies"],
   summary: "Read organizational history: applied and invalidated governance requests with measured before/after results",
   description: "Requires an authenticated company owner session while governance is enabled. Read-only. Period of at most 31 days "

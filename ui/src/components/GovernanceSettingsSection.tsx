@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { GovernancePolicy, GovernanceRequest } from "@paperclipai/shared";
 import { ApiError } from "@/api/client";
@@ -6,6 +6,7 @@ import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
 import { NativeSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
+import { queryKeys } from "@/lib/queryKeys";
 import { formatDateTime } from "@/lib/utils";
 import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
 import { GovernancePolicyEditor } from "./GovernancePolicyEditor";
@@ -17,6 +18,9 @@ import { GovernancePerformanceSection } from "./GovernancePerformanceSection";
 import { GovernanceExperimentsSection } from "./GovernanceExperimentsSection";
 import { GovernanceLessonsSection } from "./GovernanceLessonsSection";
 import { GovernanceHistorySection, GovernanceRecommendationsSection } from "./GovernanceHistorySection";
+import {
+  GovernanceHealthPanel, GovernancePolicyRevisionsSection, GovernanceRecoveryIncidentDetails, GovernanceRequestDetails,
+} from "./GovernanceOwnerPanels";
 
 const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   cancel_provider_recovery: "Cancel automatic retry",
@@ -42,6 +46,27 @@ function withoutAutoApply(policy: GovernancePolicy, mode: GovernancePolicy["mode
   return rest;
 }
 
+/**
+ * An apply can open a retirement, start or close an experiment, change history, health and the summary, so every
+ * governance read for the company is refreshed. Model, skills, retirement, reinstatement and hires also change native
+ * agent data that the governance panels read through the native agent queries, so those are refreshed too.
+ */
+export function invalidateAfterGovernanceApply(
+  client: QueryClient, companyId: string, request?: Pick<GovernanceRequest, "target">,
+) {
+  const pending = [
+    client.invalidateQueries({ queryKey: ["governance", companyId] }),
+    client.invalidateQueries({ queryKey: queryKeys.agents.list(companyId) }),
+  ];
+  if (request?.target.type === "agent") {
+    pending.push(
+      client.invalidateQueries({ queryKey: queryKeys.agents.detail(request.target.id) }),
+      client.invalidateQueries({ queryKey: queryKeys.agents.skills(request.target.id) }),
+    );
+  }
+  return Promise.all(pending);
+}
+
 export function GovernanceSettingsSection({ companyId, companyPrefix }: { companyId: string; companyPrefix: string }) {
   const client = useQueryClient();
   const policyKey = ["governance", companyId, "policy"];
@@ -58,7 +83,11 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
   const save = useMutation({
     mutationFn: ({ revision, policy }: { revision: number; policy: GovernancePolicy }) =>
       governanceApi.save(companyId, revision, policy),
-    onSuccess: saved => { client.setQueryData(policyKey, saved); void client.invalidateQueries({ queryKey: ["governance", companyId, "requests"] }); },
+    onSuccess: saved => {
+      client.setQueryData(policyKey, saved);
+      void client.invalidateQueries({ queryKey: ["governance", companyId, "requests"] });
+      void client.invalidateQueries({ queryKey: ["governance", companyId, "revisions"] });
+    },
     onError: () => client.invalidateQueries({ queryKey: policyKey }),
   });
   const cancel = useMutation({
@@ -70,9 +99,8 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
   const requests = useQuery({ queryKey: requestsKey, queryFn: () => governanceApi.requests(companyId), enabled });
   const apply = useMutation({
     mutationFn: (id: string) => governanceApi.applyRequest(companyId, id),
-    onSettled: async () => {
-      await Promise.all([client.invalidateQueries({ queryKey: requestsKey }), client.invalidateQueries({ queryKey: recoveryKey })]);
-    },
+    onSettled: (_data, _error, id) =>
+      invalidateAfterGovernanceApply(client, companyId, requests.data?.find(item => item.id === id)),
   });
 
   if (policyQuery.error instanceof ApiError && policyQuery.error.status === 403) return null;
@@ -150,11 +178,13 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
           {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
           <GovernancePolicyEditor companyId={companyId} companyPrefix={companyPrefix} current={current}
             requestLabels={REQUEST_LABELS} />
+          <GovernancePolicyRevisionsSection companyId={companyId} />
           <GovernanceStarterRoutinesSection companyId={companyId} companyPrefix={companyPrefix} />
         </>
       )}
       {enabled && (
         <>
+          <GovernanceHealthPanel companyId={companyId} />
           <GovernanceSummarySection companyId={companyId} companyPrefix={companyPrefix} />
           <GovernanceCapabilitiesSection companyId={companyId} companyPrefix={companyPrefix} />
           <GovernancePerformanceSection companyId={companyId} companyPrefix={companyPrefix} />
@@ -209,6 +239,7 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               {(item.action === "agent_set_model" || item.action === "agent_set_skills") && (
                 <GovernanceAgentChange item={item} companyPrefix={companyPrefix} />
               )}
+              <GovernanceRequestDetails item={item} currentRevision={current?.revision ?? null} companyPrefix={companyPrefix} />
             </div>
           ))}
           {current && <GovernanceOrganizationSection companyId={companyId} companyPrefix={companyPrefix} current={current} />}
@@ -231,7 +262,7 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
                       ? `${incident.resetSource === "estimated" ? "Estimated" : "Provider"} reset ${formatDateTime(incident.resetAt, { includeTimeZone: true })}`
                       : "Reset time unavailable"}
                   </span>
-                  {incident.retryState && <span className="text-muted-foreground">Retry {incident.retryState.replaceAll("_", " ")}</span>}
+                  <GovernanceRecoveryIncidentDetails incident={incident} companyPrefix={companyPrefix} />
                   {incident.automatic && incident.state === "active" && (
                     <Button className="w-fit" size="sm" variant="outline" disabled={cancel.isPending}
                       onClick={() => cancel.mutate(incident.id)}>

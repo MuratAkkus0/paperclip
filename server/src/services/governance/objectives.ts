@@ -12,6 +12,7 @@ import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "../i
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
 import { assertGovernanceOwner, getGovernancePolicy } from "./policy.js";
 import { GOVERNANCE_PLANNING_ORIGIN, notifyGovernanceObjectives } from "./objective-notifications.js";
+import { recordGovernanceWorkerSuccess } from "./worker-runs.js";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Objective = typeof governanceObjectives.$inferSelect;
@@ -236,6 +237,7 @@ export function registerGovernanceObjectiveWork(db: Db, heartbeat: IssueAssignme
     },
     check: async entry => {
       const result = await evaluateGovernanceObjective(db, entry.companyId, entry.id, { heartbeat });
+      recordGovernanceWorkerSuccess("objectives", entry.companyId);
       return "until" in result && result.until ? { ...entry, dueAt: result.until.getTime() } : null;
     },
   }, canRun);

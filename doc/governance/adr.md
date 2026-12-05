@@ -112,3 +112,17 @@ Every governance write route wraps its handler: when it refuses with 403, 409 or
 ## Consequences
 
 No upstream file changes. Denial volume is bounded by the existing proposal caps and route authentication; agents with a running run can still produce denial rows by repeated refused calls (each one is a single small insert). Owners who want owner-only decisions on governance cards must limit Board membership and Board API keys; a governance-aware check on the native approve route remains optional work.
+
+# ADR 009 — Shared governance skill delivered through the native bundled skill mechanism
+
+## Context
+
+Deliverable 3 of the spec asks for scoped agent tools and a shared governance skill. The agent tools already exist as HTTP routes that native Runner agents discover with `search_api` / `call_api`. Agents had no concise, factual guide to those routes, the proposal kinds, what is refused and that approvals are owner-only.
+
+## Decision
+
+Add `skills/paperclip-governance/SKILL.md` to the repo-root `skills/` bundle. The native bundled skill import (`ensureBundledSkills` in `company-skills.ts`) adds it to every company library as the read-only skill `paperclipai/paperclip/paperclip-governance`, and the server package already ships `skills/`. No code changes. The native mechanism has no conditional skills, so the skill is not tied to the governance mode. It is not one of the core or feedback skills delivered by default (`PAPERCLIP_CORE_SKILL_KEYS`, `PAPERCLIP_FEEDBACK_SKILL_KEYS`), so an agent receives it only when its desired skills name it: the owner enables it natively per agent, or through a governed `agent_set_skills` / `worker_hire` when the key is in the owner catalog. The skill opens with `GET …/governance/agent-policy` and tells the agent to stop on 403 (Disabled). `server/src/__tests__/governance-skill.test.ts` checks the skill against the shared schemas (every request kind with exactly its strict parameters, experiment metrics, guardrails, lesson fields, modes, request states, auto-apply kinds) and the OpenAPI catalog that `search_api` reads (every `agent-*` path and method and no other), checks that the runtime list includes the skill but never selects it by default and that `PAPERCLIP_CORE_SKILL_KEYS` does not contain it, and checks the spec section 9 rules: a rejected, expired or cancelled request is not re-proposed without new evidence, and agents never generate work merely to stay active.
+
+## Consequences
+
+With governance Disabled, every company library lists one more read-only bundled skill that no agent receives unless someone selects it. If an agent keeps the skill after governance is turned off, the skill tells it to stop and the routes return 403. A fully conditional skill would need a native patch to the bundled import, which this ADR does not make. Changing a request kind or an agent route breaks the test until the skill is updated.

@@ -278,9 +278,71 @@ Native owner surfaces reviewed first: the "Needs you" attention feed (`server/sr
 
 On rebase, recheck that the provider-limit hold still records `providerLimitResume.state = not_requested` when automatic recovery gives up, and that `registerScopedDeadlineWork` still re-checks an entry at the `dueAt` its `check` returns.
 
+## Spec section 14: owner UI completeness (G1)
+
+Native (upstream) files touched only for documentation and exports (already in the consolidated list): `server/src/routes/openapi.ts` (the existing `/revisions` `registerPath` now names the history entry schema) and `packages/shared/src/index.ts` (exports). No native service, route or schema behaviour changed; no migration.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/requests.ts` | Request view adds `requestedByAgentId`, `requesterRunId`, `createdAt`, `appliedAt`, `description` (kind `approvalText`), `displayParams` (display sanitizer) and `closure` (recorded `applyResult.invalidated` or derived from state; owner rejection note, stripped for agents). | `governance-owner-ui.integration.test.ts`; all `governance-*` suites. |
+| `server/src/services/governance/display-sanitize.ts` (new), `history.ts` | `summarizeForHistory` moved out of `history.ts` (re-exported there) so `requests.ts` can use it without importing history's service graph. Behaviour unchanged. | `governance-phase5c`, `governance-history-filters`, `governance-import-cycle`. |
+| `server/src/services/governance/recovery.ts` | Incident adds `errorCode` (aliased left join on the failed run by uuid-shaped id), attempt counters, `nextRetryAt`/`nextRetryBasis` (`nextAutomaticRetry`), `retryRunStatus`, `outcome`. | Owner UI suite; `native-provider-limit-cooldown`, `governance-demonstration`. |
+| `server/src/services/governance/summary.ts` | `health` from `computeGovernanceHealth` and one count of queued native wakeups. | Owner UI suite; `governance-notifications`. |
+| `server/src/services/governance/policy.ts`, `policy-preview.ts`, `server/src/routes/governance.ts` | `listGovernancePolicies` takes a limit; `listGovernancePolicyRevisionHistory` adds the preview diff to each revision; the revisions route returns it. | Owner UI suite; `openapi-routes`. |
+| `packages/shared/src/governance.ts` | `governancePolicyChangeSchema`, `governancePolicyRevisionHistoryEntrySchema`, `GOVERNANCE_REQUEST_RISK`, `GOVERNANCE_REQUEST_CLOSE_REASONS`, `governanceHealthSchema`; new fields on request, recovery incident and summary schemas. | Shared typecheck and build. |
+| `ui/src/components/GovernanceOwnerPanels.tsx` (new), `GovernanceSettingsSection.tsx`, `ui/src/api/governance.ts` | Health panel, request details, recovery details, revision history (native `Button`, `Link`, `formatDateTime`, `describeError`). | `GovernanceOwnerPanels.test.tsx`; UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files. | Equal `git hash-object`; run the sync with `--check` after commit. |
+
+## Spec section 13: governance health metrics (G2)
+
+No migration, no native service or route behaviour change. Native (upstream) files touched only for documentation and exports (already in the consolidated list): `server/src/routes/openapi.ts` (one `registerPath` for `GET …/governance/health`) and `packages/shared/src/index.ts` (exports). The provider-recovery worker (`provider-limit-resume.ts`) is not touched: its last pass is read from its existing `issue.provider_limit_retry_settled` activity rows.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/health.ts` (new) | `getGovernanceHealthMetrics`: queue backlog, recovery latency and failures, duplicate suppression, denials, approval delays, experiment outcomes; explicit nulls, row limits with `truncated`, native issue read access for every task-bound value (denial reasons sanitized with `summarizeForHistory` and withheld for unreadable tasks; provider-recovery queue read directly). Imported only by `routes/governance.ts`. | `governance-health-metrics` (7). |
+| `server/src/services/governance/worker-runs.ts` (new) | Dependency-free per-company record of the last successful deadline-worker check of any entry (not a full pass), in process memory. | `governance-health-metrics`; `governance-import-cycle`. |
+| `server/src/services/governance/objectives.ts`, `experiments.ts`, `notifications.ts` | One `recordGovernanceWorkerSuccess` call after a completed `check`. | Governance suites. |
+| `server/src/services/governance/requests.ts` | An agent's idempotent replay writes one `governance.request_replayed` activity row, at most one per request and agent run (returned request unchanged); the duplicate-open conflict carries `code: governance_request_duplicate_open`. | `governance-health-metrics`, `governance-phase3a`, `governance-phase5b`. |
+| `server/src/services/governance/summary.ts` | `health.unmeasured` text points to the health metrics read. | Owner UI suite. |
+| `server/src/routes/governance.ts` | `GET /companies/:companyId/governance/health` (owner, enabled modes, summary period schema). | `governance-health-metrics`; `openapi-routes`. |
+| `packages/shared/src/governance.ts` | `GOVERNANCE_HEALTH_QUEUES`, `governanceHealthMetricsSchema`. | Shared typecheck. |
+| `ui/src/components/GovernanceOwnerPanels.tsx`, `ui/src/api/governance.ts` | Health panel shows the metrics (`governanceApi.health`); "Unknown" / "Not recorded" labels; read failure keeps the panel. | `GovernanceOwnerPanels.test.tsx`; UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files. | Equal `git hash-object`; run the sync with `--check` after commit. |
+
+## Spec section 15: acceptance traceability (G3)
+
+Tests and documentation only. No production file, schema, OpenAPI route, upstream file or SDK pin changed ([acceptance-traceability.md](acceptance-traceability.md), decision D3).
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/__tests__/governance-recovery-safety.integration.test.ts` (new) | Upgrade without side effects, forged identity, unknown or delayed resets, crash reconciliation, throttled resumption, credential, pause, budget and task-state refusals, unproven turns, prompt injection. | 12 tests. |
+| `server/src/__tests__/governance-experiment-guardrails.integration.test.ts` (new) | Quality guardrail breaches without a cost signal, and rollback both with and without pre-authorization. | 8 tests. |
+| `doc/governance/acceptance-traceability.md` (new) | Maps every section 15 criterion to a test or a recorded limitation. | Docs. |
+
+## Deliverable 4: committed UI end-to-end test (G4)
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `tests/e2e/governance.spec.ts`, `tests/e2e/helpers/governance-disposable-db.ts` (new files in the upstream-managed `tests/e2e/` lane) | Playwright spec of the owner controls on the throwaway e2e server, with a guard that refuses to seed any database but the disposable one. The e2e config and shard script are unchanged; `scripts/e2e-shard.mjs` picks the spec up automatically. On rebase, recheck that `start-e2e-server.ts` still writes `<tmpdir>/paperclip-e2e-home-*/instances/playwright-e2e/config.json`, because the guard depends on that path. | 2 Playwright tests; `governance-e2e-db-guard` (6); `e2e-shard` tests. |
+| `ui/src/components/GovernanceSettingsSection.tsx` (fork-owned) | After an apply, invalidates every governance read and the native agent queries. | `GovernanceSettingsSection.test.tsx` (2). |
+
+## Deliverable 3: shared governance skill (G5)
+
+No native (upstream) file changed. [ADR 009](adr.md#adr-009--shared-governance-skill-delivered-through-the-native-bundled-skill-mechanism), [skill notes](skill-notes.md).
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `skills/paperclip-governance/SKILL.md` (new folder in the upstream-managed `skills/` bundle) | Agent guide to the governance routes, delivered through the native bundled-skill import (`ensureBundledSkills`, key `paperclipai/paperclip/<slug>`, read-only). Not a core or feedback default skill, so agents opt in. On rebase, recheck three things: `ensureBundledSkills` still imports every folder under `skills/`; bundled keys stay `paperclipai/paperclip/<slug>`; and the default selection (`resolveLegacyPaperclipDesiredSkillNames`, `PAPERCLIP_CORE_SKILL_KEYS`) still does not include every bundled skill. | `governance-skill` (5, drift guard against the shared schemas, OpenAPI catalog and default skill selection). |
+| `server/src/__tests__/governance-phase4b.integration.test.ts` (one test) | Pins the actual `experiment_rollback` auto-apply rule for an agent's own rollback proposal. | `governance-phase4b`. |
+| `docs/api/governance.md` | `experiment_rollback` auto-apply has no origin restriction. | Docs. |
+
+## Docs accuracy and baseline comparison (G6)
+
+Documentation only (`doc/governance/*`). No code, schema, upstream file or pinned file changed. Phase 0 baseline suites rerun (results in [progress.md](progress.md#docs-accuracy-and-baseline-comparison-g6)).
+
 ## Consolidated list of native (upstream) files touched
 
-For a rebase, these are the files outside fork-owned governance modules that differ from the upstream merge `7b5e5df1a` (committed Phases 0–4 plus the uncommitted Phase 5 working tree). Everything under `server/src/services/governance/`, `server/src/routes/governance.ts`, `packages/shared/src/governance.ts`, `packages/db/src/schema/governance_*.ts`, `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `server/src/__tests__/governance-*.test.ts` and `doc/governance/` is fork-owned.
+For a rebase, these are the files outside fork-owned governance modules that differ from the upstream merge `7b5e5df1a` (Phases 0–5 and F1–F5 committed through `7e7b37ac1`; G1–G6 are in the working tree, not committed yet). Everything under `server/src/services/governance/`, `server/src/routes/governance.ts`, `packages/shared/src/governance.ts`, `packages/db/src/schema/governance_*.ts`, `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `server/src/__tests__/governance-*.test.ts` and `doc/governance/` is fork-owned.
 
 | Group | Files | Behaviour when governance is Disabled |
 | --- | --- | --- |
@@ -294,5 +356,6 @@ For a rebase, these are the files outside fork-owned governance modules that dif
 | Transactional config update (Phase 4B) | `server/src/modules/agent-lifecycle/index.ts`, `server/src/services/agent-lifecycle.ts` | New exports only; native callers untouched. |
 | Native tests extended | `server/src/__tests__/openapi-routes.test.ts`, `plugin-sdk-testing.test.ts`, `email-channels.integration.test.ts`, `chat-channels/slack-ingress-and-threads.integration.test.ts`, `server/src/services/task-retry.test.ts`, `native-runtime/native-provider-limit-cooldown.integration.test.ts`, `native-runtime/native-execution-policy-review-stage.test.ts` | Regression coverage of the patched paths. |
 | Source pins | `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for `packages/shared/src/governance.ts` and `index.ts`. |
+| New files in upstream-managed directories | `skills/paperclip-governance/SKILL.md` (G5), `tests/e2e/governance.spec.ts` and `tests/e2e/helpers/governance-disposable-db.ts` (G4) | The skill stays in the library but no agent receives it unless selected; its first call returns 403 and it says to stop. The e2e spec only runs in the e2e lane against its throwaway server. |
 
 `packages/paperclip-runner/src/drivers/acpx/provider-failure.ts` and `provider-failure.test.ts` also differ from upstream; they are the owner's own ACPX classification changes, not part of governance.

@@ -496,6 +496,21 @@ describe("governance phase 4B: controlled experiments", () => {
     expect((await agentRow(g.worker.id)).adapterConfig).toMatchObject({ model: BASE_MODEL });
   });
 
+  it("auto-applies an agent's own rollback proposal when the owner pre-authorized experiment_rollback (no origin restriction)", async () => {
+    const f = await seed();
+    await setPolicy(f, {});
+    const { row } = await startExperiment(f);
+    expect((await agentRow(f.worker.id)).adapterConfig).toMatchObject({ model: CANDIDATE_MODEL });
+    await setPolicy(f, { mode: "policy_autonomy", autoApply: { kinds: ["experiment_rollback"] } });
+    const proposal = await expectStatus(f.managerApi.post(`${f.base}/agent-requests`).send({ action: "experiment_rollback",
+      experimentId: row.id, idempotencyKey: randomUUID() }), 200);
+    // The candidate is still the agent's latest revision, so the agent proposal applies at submit without a native card.
+    expect(proposal).toMatchObject({ origin: "agent", approvalId: null, state: "succeeded" });
+    expect((await agentRow(f.worker.id)).adapterConfig).toMatchObject({ model: BASE_MODEL });
+    const [stored] = await db.select().from(governanceRequests).where(eq(governanceRequests.id, proposal.id));
+    expect(stored).toMatchObject({ origin: "agent", appliedByType: "system", approvalId: null });
+  });
+
   it("never reads issue data for an evaluation without a verified, still-active accountable owner", async () => {
     const f = await seed();
     await setPolicy(f, {});

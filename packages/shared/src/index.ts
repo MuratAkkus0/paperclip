@@ -3206,10 +3206,18 @@ export {
   governancePolicySchema,
   governancePolicyRevisionSchema,
   governanceRecoveryIncidentSchema,
+  governancePolicyChangeSchema,
+  governancePolicyRevisionHistoryEntrySchema,
   updateGovernancePolicySchema,
   type GovernancePolicy,
+  type GovernancePolicyChange,
   type GovernancePolicyRevision,
+  type GovernancePolicyRevisionHistoryEntry,
   type GovernanceRecoveryIncident,
+} from "./governance.js";
+export {
+  GOVERNANCE_REQUEST_RISK, GOVERNANCE_REQUEST_CLOSE_REASONS, GOVERNANCE_HEALTH_SIGNALS, governanceHealthSchema, type GovernanceHealth,
+  GOVERNANCE_HEALTH_QUEUES, governanceHealthMetricsSchema, type GovernanceHealthMetrics,
 } from "./governance.js";
 export {
   GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES,

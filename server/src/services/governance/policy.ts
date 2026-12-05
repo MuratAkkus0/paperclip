@@ -45,10 +45,10 @@ export async function getGovernancePolicy(db: Pick<Db, "select">, companyId: str
   return projectPolicy(latest);
 }
 
-export async function listGovernancePolicies(db: Db, companyId: string) {
+export async function listGovernancePolicies(db: Db, companyId: string, limit = 50) {
   const rows = await db.select().from(governancePolicyRevisions)
     .where(eq(governancePolicyRevisions.companyId, companyId))
-    .orderBy(desc(governancePolicyRevisions.revision)).limit(50);
+    .orderBy(desc(governancePolicyRevisions.revision)).limit(limit);
   return rows.map(projectPolicy);
 }
 

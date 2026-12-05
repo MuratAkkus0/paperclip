@@ -32,6 +32,7 @@ import { getGovernancePerformanceWithIssues, wilsonRate, type GovernancePerforma
 import { assertGovernanceOwner, getGovernancePolicy } from "./policy.js";
 import { invalidateGovernanceRequest } from "./request-invalidation.js";
 import { activeOwner, createSystemGovernanceRequest, lockCompany, settleOpenGovernanceRequests } from "./requests.js";
+import { recordGovernanceWorkerSuccess } from "./worker-runs.js";
 
 type ExperimentRow = typeof governanceExperiments.$inferSelect;
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -550,6 +551,7 @@ export function registerGovernanceExperimentWork(db: Db, coordinator: ReturnType
     },
     check: async entry => {
       const result = await evaluateGovernanceExperiment(db, entry.companyId, entry.id);
+      recordGovernanceWorkerSuccess("experiments", entry.companyId);
       return "until" in result && result.until ? { ...entry, dueAt: result.until.getTime() } : null;
     },
   }, canRun);

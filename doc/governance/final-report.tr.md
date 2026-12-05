@@ -22,8 +22,9 @@ Upstream birleştirmesi `7b5e5df1a` sonrasında `main` üzerindeki yönetişim c
 | `095cd4869` | feat(governance): add performance registry, controlled experiments and verified lessons (Faz 4) |
 | `4836e45f2` | feat(governance): add governed model, skill and hire changes with organizational history (Faz 5 ve son artım) |
 | `932fc9a89` | docs(governance): record final phase commit in report and progress |
+| `7e7b37ac1` | feat(governance): add policy preview, audit search, owner notifications and turkish final report (F1–F5) |
 
-**Bu turdaki değişiklikler (henüz commit edilmedi).** Aşağıdakiler şu an yalnızca çalışma ağacında (working tree) duruyor ve bu çalışmadan sonra commit edilecek:
+**Spec bölüm 14 artımları F1–F5 `7e7b37ac1` olarak commit edildi:**
 
 - **F1** – Politika değişikliği için kuru çalıştırma önizlemesi (dry-run preview).
 - **F2** – Aranabilir ve filtrelenebilir denetim kaydı (audit log).
@@ -31,19 +32,31 @@ Upstream birleştirmesi `7b5e5df1a` sonrasında `main` üzerindeki yönetişim c
 - **F4** – Faz 2–5 arayüz bölümlerinin tarayıcıda duman testi (browser smoke).
 - **F5** – Bu rapor ve İngilizce raporun güncellenmesi.
 
+`git log --oneline 7b5e5df1a..HEAD` tam olarak yukarıdaki 13 commit'i listeler.
+
+**Bu tur (henüz commit edilmedi, yalnızca çalışma ağacında):**
+
+- **G1** – Sahip arayüzünün tamamlanması (spec bölüm 14).
+- **G2** – Yönetişim sağlık metrikleri (spec bölüm 13).
+- **G3** – Spec bölüm 15 kabul izlenebilirliği: iki yeni test dosyası ve [acceptance-traceability.md](acceptance-traceability.md).
+- **G4** – Sahip kontrollerinin commit edilecek Playwright uçtan uca testi (teslimat 4).
+- **G5** – Paylaşılan yönetişim becerisi `skills/paperclip-governance/SKILL.md` ve sapma (drift) koruma testi (teslimat 3, [ADR 009](adr.md#adr-009--shared-governance-skill-delivered-through-the-native-bundled-skill-mechanism)).
+- **G6** – Doküman doğruluk turu ve Faz 0 temel (baseline) testlerinin yeniden çalıştırılması (bu güncelleme).
+
 ## 2. Değişen yollar (özet)
 
-`7b5e5df1a`'ya göre, çalışma ağacı dahil: izlenen (tracked) 122 dosya değişti (+20.493 / −46 satır; bu sayı sahibin aşağıda anılan iki provider-failure dosyasını da içerir). Buna ek olarak bu turda 13 yeni, henüz izlenmeyen dosya var: `policy-preview.ts`, `notifications.ts`, `governance_notifications.ts`, migration `0522` ve snapshot'ı, üç sunucu test dosyası, `GovernancePolicyEditor.tsx`, üç arayüz testi ve bu rapor (`final-report.tr.md`). Yalnızca bu turda `HEAD`'e göre izlenen 32 dosya değişti (+1.040 / −176).
+`7b5e5df1a`'ya göre, çalışma ağacı dahil (G6 anında): izlenen (tracked) 136 dosya değişti (yaklaşık +23.800 / −46 satır; bu sayı sahibin aşağıda anılan iki provider-failure dosyasını da içerir). Buna ek olarak bu turda 17 yeni, henüz izlenmeyen dosya var (G1: `display-sanitize.ts`, `GovernanceOwnerPanels.tsx` ve testi, `governance-owner-ui` testi; G2: `health.ts`, `worker-runs.ts`, `governance-health-metrics` testi; G3: `governance-recovery-safety` ve `governance-experiment-guardrails` testleri, `acceptance-traceability.md`; G4: `tests/e2e/governance.spec.ts`, `tests/e2e/helpers/governance-disposable-db.ts`, `governance-e2e-db-guard` testi, `GovernanceSettingsSection.test.tsx`; G5: `skills/paperclip-governance/SKILL.md`, `governance-skill` testi, `skill-notes.md`). Yalnızca bu turda `HEAD`'e göre izlenen 31 dosya değişti (yaklaşık +1.000 / −120).
 
 | Alan | Yollar |
 | --- | --- |
-| Yönetişim servisleri (fork'a ait) | `server/src/services/governance/*` (policy, policy preview, requests, request kinds, recovery, objectives, capabilities, summary, starter routines, retirement, coverage, run attribution, performance, experiments, lessons, agent changes, hires, prepared, history, recommendations, denials, notifications) |
+| Yönetişim servisleri (fork'a ait) | `server/src/services/governance/*` (policy, policy preview, requests, request kinds, recovery, objectives, capabilities, summary, starter routines, retirement, coverage, run attribution, performance, experiments, lessons, agent changes, hires, prepared, history, recommendations, denials, notifications, policy preview, health metrics, worker runs, display sanitizer) |
 | Route'lar ve API | `server/src/routes/governance.ts`; kayıt: `server/src/app.ts`, `server/src/index.ts`, `server/src/routes/openapi.ts` |
 | Sözleşmeler ve şema | `packages/shared/src/governance.ts`, `index.ts`; `packages/db/src/schema/governance_*.ts`; migration'lar `0515`–`0522` (`0522`, `governance_notifications` tablosunu ekler) |
 | Native yamalar | [upstream-patch-map.md](upstream-patch-map.md#consolidated-list-of-native-upstream-files-touched) içinde listelidir: Retry commit sınırı, hedef (objective) bildirimleri, soft retirement için atama kontrolü ve onu çağıranlar, run attribution damgası, işlemsel (transactional) config güncelleme dışa aktarımı, `delivery-work-notifications.ts` içindeki bildirim kuyruğu adı ve `server/src/index.ts` içindeki kaydı |
 | Arayüz (UI) | `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `ui/src/pages/CompanySettings.tsx` |
-| Testler | `server/src/__tests__/governance-*.test.ts` (16 dosya), `ui/src/components/Governance*.test.tsx` (3 dosya), genişletilmiş native testler (OpenAPI, cooldown, task retry, review stage, e-posta, Slack, plugin SDK) |
-| Dokümanlar | `doc/governance/*` (README, architecture, runbook, ADR'ler, capability matrix, patch map, progress, politika örneği, İngilizce rapor ve bu rapor), `docs/api/governance.md` |
+| Ajan becerisi | `skills/paperclip-governance/SKILL.md` (paketle gelen, ajan bazında seçilir; G5) |
+| Testler | `server/src/__tests__/governance-*.test.ts` (23 dosya), `ui/src/components/Governance*.test.tsx` (5 dosya), Playwright uçtan uca testi `tests/e2e/governance.spec.ts` (G4), genişletilmiş native testler (OpenAPI, cooldown, task retry, review stage, e-posta, Slack, plugin SDK) |
+| Dokümanlar | `doc/governance/*` (README, architecture, runbook, ADR'ler, capability matrix, patch map, progress, kabul izlenebilirliği, beceri notları, politika örneği, İngilizce rapor ve bu rapor), `docs/api/governance.md` |
 
 Sahibin kendi `packages/paperclip-runner/src/drivers/acpx/provider-failure.ts` dosyası ve testi de upstream'den farklıdır. Bunlar yönetişimin parçası değildir ve bu çalışmada dokunulmamıştır.
 
@@ -51,7 +64,7 @@ Sahibin kendi `packages/paperclip-runner/src/drivers/acpx/provider-failure.ts` d
 
 Tüm sunucu testleri tek kullanımlık gömülü (embedded) PostgreSQL ve sahte (mock) sağlayıcılarla çalışır. Gerçek kota, gerçek müşteri, canlı servis veya `~/paperclip-live` kullanılmadı. Daha önceki fazların sonuçları [progress.md](progress.md) dosyasındadır.
 
-### 3.1 Son doğrulama (F5, bu rapor yazılırken)
+### 3.1 F5 doğrulaması (geçmiş kayıt; güncel sonuçlar bölüm 3.3'te)
 
 | Komut (aksi belirtilmedikçe `server/` içinde) | Sonuç |
 | --- | --- |
@@ -62,7 +75,7 @@ Tüm sunucu testleri tek kullanımlık gömülü (embedded) PostgreSQL ve sahte 
 | SDK kaynak pin'leri | Pinlenmiş dosyalardan yalnızca `packages/shared/src/governance.ts` (`0659b833…`) ve `index.ts` (`9beaa672…`) bu turda değişti; ikisi de `git hash-object` ile aynı. Doküman dosyaları pinlenmiyor. |
 | Dokunulan upstream dosyalarının native testleri | F5'te upstream dosyasına dokunulmadı (yalnızca dokümanlar). |
 
-### 3.2 Bu turdaki artımlar (F1–F4)
+### 3.2 F1–F4 artımları (`7e7b37ac1` ile commit edildi) ve bu turun G1, G2, G4 artımları
 
 Ayrıntılı tablolar progress.md içindedir; burada her artımın son doğrulaması özetlenmiştir.
 
@@ -74,7 +87,51 @@ Ayrıntılı tablolar progress.md içindedir; burada her artımın son doğrulam
 
 **F4 – Faz 2–5 arayüzü tarayıcı duman testi.** Deponun Playwright kütüphanesiyle headless Chromium kullanıldı. Hedef, `tests/e2e/start-e2e-server.ts` ile 3197 portunda başlatılan tek kullanımlık bir local-trusted örnekti: scratchpad içinde `PAPERCLIP_HOME`, yeni bir gömülü PostgreSQL, heartbeat zamanlayıcısı kapalı. Canlı servis (3100) ve `~/paperclip-live` dokunulmadı. Veriler yalnızca public API'lerle girildi (ajan önerileri için tek kullanımlık bir ajan run JWT'si ile). Her yönetişim bölümü gerçek veriyle açıldı; **0 konsol hatası** ve tarayıcı isteklerinde **0 başarısız API yanıtı** görüldü. Tohumlama betiğinin iki çağrısı, tekrar denemeleri başarılı olmadan önce hata verdi: UUID olmayan idempotency anahtarlı bir ders (400) ve CEO'nun raporlama zinciri dışındaki bir ajanın önerdiği korunan ajan emekliliği (404). 14 etkileşim kontrolü geçti. Yönetişim kapalıyken yalnızca mod seçimi, politika editörü ve başlangıç rutinleri göründü ve native ayarlar çalıştı. Düzeltmeler: geçmişte ajan adları ve uygulayan kullanıcı gösteriliyor; iki çoğul ekinde düzeltme yapıldı. Arayüz testleri: 3 dosya, 9 test geçti; UI typecheck exit 0.
 
-### 3.3 Son artımdaki önceki doğrulamalar (commit `4836e45f2`)
+**G1 – Sahip arayüzünün tamamlanması (spec bölüm 14; bu tur, henüz commit edilmedi).** Genel bakış: sahip özetinde deterministik bir yönetişim sağlık göstergesi (`health`: Observe modu, acil durdurma, 15 dakikadan fazla gecikmiş otomatik sağlayıcı yeniden denemeleri, 12 saatten önce açılmış ve hâlâ açık olan istekler (onaylanıp uygulanmamış ya da onay veya sahip bekleyen), 15 dakikadan uzun kuyrukta bekleyen native uyandırmalar, açık sahip bildirimleri; en kötü sinyal belirler; yönetişim kuyruk birikimi seviyeye dahil değildir, G2 sağlık metriklerinde raporlanır) ve performans kaydının ajan kohortları üzerinden birleştirilmiş insan müdahalesi oranı (hiç görev gözlenmediyse bilinmiyor). İstekler: her satır onay kartı açıklamasını, tür başına sabit risk sınıfını (`GOVERNANCE_REQUEST_RISK`, handler'ların `reversible` değeriyle test edilir), temizlenmiş parametreleri (History temizleyicisi; yalnızca gösterim içindir, ham `params` yanıtta kalır), kanıt bağlantılarını, etki olarak uygulanmış sonucu (uygulamadan önce etki planı hesaplanmaz), politika sonucunu bağlı ve güncel politika revizyonuyla ve native onay bağlantısıyla, yürütme durumunu ve isteğin neden kapandığını gösterir (`closure`: kayıtlı `applyResult.invalidated` veya durumdan türetilir; reddedilmiş bir native onay, istek daha sonra süre dolumu veya politika kaydıyla kapansa da `rejected` kalır; sahibin ret notu yalnızca sahip route'larında). Çalışma zamanı kurtarması: hata sınıfı, deneme sayaçları, sonraki deneme zamanı (sıfırlama artı şirket bekleme süresi), native kuyruk ve yeniden deneme run durumu, sonuç, sahip iptali ve görevin native Retry kontrolüne bağlantı. Anayasa ve politikalar: önceki revizyona göre alan farklarıyla politika revizyon geçmişi (önizlemenin diff'i; `GET …/revisions`). Migration ve native davranış değişikliği yok. Testler: `governance-owner-ui.integration.test.ts` (8) ve `GovernanceOwnerPanels.test.tsx` (8); yönetişim arayüz testleri 4 dosya, 17 geçti; sunucu doğrulama seti (yönetişim dosyaları, `openapi-routes`, `runner-api-reference`, sağlayıcı cooldown, `recovery-deadline-acceptance`) 23 dosya geçti, 1 atlandı, 227 test geçti, 19 atlandı (`governance-import-cycle` soğuk modül yüklemesi için artık 180 saniye zaman aşımına sahip ve yük altında geçiyor). Shared build ve shared/server/ui typecheck'leri exit 0; `packages/shared/src/governance.ts` (`08020079…`) ve `index.ts` (`cd39463e…`) pin'leri yenilendi. Ayrıntılar [progress.md](progress.md#owner-ui-completeness-g1-spec-section-14) içinde.
+
+**G2 – Yönetişim sağlık metrikleri (spec bölüm 13; bu tur, henüz commit edilmedi).** Yalnızca sahibe açık `GET …/governance/health?from&to` (Disabled modda, ajanlara ve başka şirketlere 403; dönem kuralları özetle aynı) kalıcı satırlardan deterministik metrikler döndürür; kaydedilmemiş değerler açıkça null'dır: hedefler, deneyler, bildirimler ve sağlayıcı kurtarma kuyruklarının birikimi (açık, gecikmiş, en eski gecikme zamanı, 500 satır sınırı `truncated` ile işaretlenir) ve kaydedildiyse deadline worker'ın şirket için herhangi bir girdiyi son başarılı kontrolü (hedef, deney ve bildirim worker'ları için süreç belleğinde, bu yüzden yeniden başlatmadan sonra null; tam bir turun bitişi değildir; sağlayıcı kurtarma için okunabilir bir görevdeki en yeni native `issue.provider_limit_retry_settled` activity satırı, native worker'a dokunulmadı); sağlayıcı kurtarma gecikmesi (olayın açılmasından otomatik Retry isteğine, en yakın sıra p50/p90) ve native nedene göre başarısızlıklar, sahip iptalleri ayrı; tekrar bastırma (idempotent tekrarlar artık `governance.request_replayed` olarak denetlenir, istek ve ajan çalıştırması başına en fazla bir satır; aynı eylem zaten açık olduğu için reddedilen gönderimler artık `governance_request_duplicate_open` koduyla; son gönderimden sonra yeniden gözlenen bildirim konuları); temizlenmiş nedene ve duruma göre `governance.request_denied` sayıları (çağıranın okuyamadığı bir göreve ilişkin neden sabit bir gizlendi etiketiyle sayılır); onay gecikmeleri (gönderimden native karara, onaydan uygulamaya, gönderimden uygulamaya; p50/p90); deney sonuçları. Göreve bağlı değerler (kurtarma kuyruğu, gecikme ve başarısızlıklar, sonuçlanma zamanı, bildirim kuyruğu ve tekrar bastırılan bildirimler, ret nedenleri) native görev okuma iznine uyar; tekrar ve ret sayıları şirket geneli sayılardır. G1 genel bakış sağlık paneli bunları sağlık seviyesinin altında "Unknown" ve "Not recorded" etiketleriyle gösterir ve okuma başarısız olsa da çalışmaya devam eder. Migration ve native davranış değişikliği yok. Testler: `governance-health-metrics.integration.test.ts` (7, inceleme düzeltmeleri dahil: gizlenen ve temizlenen ret nedenleri, göreve göre süzülen bildirim ve sonuçlanma değerleri, doğrudan okunan kurtarma kuyruğu, çalıştırma başına tek tekrar satırı) ve `GovernanceOwnerPanels.test.tsx` (11); sunucu doğrulama seti (yönetişim dosyaları, `openapi-routes`, `runner-api-reference`, sağlayıcı cooldown, `recovery-deadline-acceptance`) inceleme düzeltmelerinden sonra 25 dosya geçti, 1 atlandı, 244 test geçti, 19 atlandı; yönetişimle ilgili arayüz testleri 11 dosya, 250 geçti; shared/server/ui typecheck'leri exit 0; `packages/shared/src/governance.ts` (`13116a39…`) ve `index.ts` (`cb9ea028…`) pin'leri yenilendi. Ayrıntılar [progress.md](progress.md#observability-governance-health-metrics-g2-spec-section-13) içinde.
+
+**G4 – Commit edilecek arayüz uçtan uca testi (teslimat 4; bu tur, henüz commit edilmedi).** `tests/e2e/governance.spec.ts`, deponun Playwright e2e hattında (`tests/e2e/playwright.config.ts`) kendi tek kullanımlık local-trusted sunucusunda çalışır (port 3199, geçici ev dizini, tek kullanımlık gömülü PostgreSQL; canlı servis asla kullanılmaz). Şirketler ve ajanlar public API ile, yönetişim isteği ise üretilmiş bir run JWT'si ile gerçek ajan rotasından girilir; ajanın çalışan run'ı, bir sağlayıcı limiti kurtarma olayı ve önerilmiş bir deney yalnızca tek kullanımlık veritabanına eklenir: test, veri eklemeden önce bu çalıştırma için yazılmış geçici e2e yapılandırmasını (`<tmpdir>/paperclip-e2e-home-*/…/playwright-e2e/config.json`), bu yapılandırmanın e2e portundaki local-trusted loopback sunucuyu ve gömülü loopback veritabanını tanımlamasını ve bu veritabanında az önce o porttaki API ile oluşturulan şirketin bulunmasını şart koşar. Test şunları sürer: mod değişikliği, acil durdurmayı açıp kapatma, politika önizlemesi ve ardından kaydetme (revizyon geçmişiyle), sağlık paneli, gerekçesi ve kapsamıyla bekleyen bir yumuşak emeklilik isteği, native onay sayfasında native onay ve ardından sahibin uygulaması, emekliliği geri alma (Reinstate), kurtarma ayrıntıları ve iptal (olay listede kalır; otomatik kapalıdır, iptal sonucu ve sahibe ait tek bir denetim satırı vardır), deneyi durdurma ve geçmiş filtreleri (uygulanan, reddedilen, eşleşme yok, temizle); ikinci test, yönetişim kapalıyken native ayarların (işe alım onayı anahtarı, açıklama) kaydedildiğini ve hiçbir yönetişim revizyonu yazılmadığını doğrular. Test eskimiş bir arayüz hatası buldu: bir uygulamadan sonra Organizasyon tablosu yeniden yüklenene kadar "No retirements" gösteriyordu; uygulama artık şirketin tüm yönetişim okumalarını ve yönetişim panellerinin okuduğu native ajan sorgularını (şirketin ajan listesi, hedef ajanın ayrıntısı ve becerileri) yeniler. 2 test geçti (inceleme düzeltmelerinden sonra varsayılan paketli Chromium ve yeni bir arayüz derlemesiyle de), `--repeat-each=3` ile 6 geçti; çalıştırma talimatları [runbook](runbook.md#8-verification-commands-developers) içinde, kanıtlar [progress.md](progress.md#committed-ui-end-to-end-test-g4-deliverable-4) içinde.
+
+**G3 – Spec bölüm 15 kabul izlenebilirliği (bu tur, henüz commit edilmedi).** [acceptance-traceability.md](acceptance-traceability.md), bölüm 15'teki her kriteri bir teste, gerekçeli bir "uygulanamaz" kararına veya kayıtlı bir sınırlamaya bağlar. Senaryo 23 (eklentinin kapatılması) yazıldığı haliyle uygulanamaz, çünkü yönetişim sunucunun içindeki koddur; karşılığı mod Disabled'dır. G3 yalnızca test ekledi: `governance-recovery-safety.integration.test.ts` (12) ve `governance-experiment-guardrails.integration.test.ts` (8). Üretim, şema, upstream veya pinlenmiş dosya değişmedi. D1–D3 kararları ve L1–L8 sınırlamaları orada kayıtlıdır; L6'yı G4 kapattı. G3 doğrulaması: 24 dosya geçti, 1 atlandı; 237 test geçti, 19 atlandı; server typecheck exit 0. Ayrıntılar [progress.md](progress.md#spec-section-15-acceptance-traceability-g3) içinde.
+
+**G5 – Paylaşılan yönetişim becerisi (teslimat 3; bu tur, henüz commit edilmedi).** `skills/paperclip-governance/SKILL.md`, native paketli beceri içe aktarımıyla `paperclipai/paperclip/paperclip-governance` olarak dağıtılır. Salt okunurdur, varsayılan beceri değildir ve ajan bazında seçilir. Keşfi, ajan route'larını, modları, öneri kurallarını, parametreleriyle her türü, kurtarmayı, deneyleri ve dersleri anlatır. Ajanlara kararlara uymalarını ve oyalanma işi üretmemelerini söyler (spec bölüm 9) ve asla yapmamaları gerekenleri listeler. `governance-skill.test.ts` (5), beceriyi paylaşılan şemalar, OpenAPI kataloğu ve varsayılan beceri seçimiyle karşılaştırarak sapmaya karşı korur. Yeni bir `governance-phase4b` testi gerçek `experiment_rollback` otomatik uygulama kuralını sabitler: köken kısıtı yoktur. API dokümanı buna göre düzeltildi. Upstream dosyası değişmedi ([ADR 009](adr.md#adr-009--shared-governance-skill-delivered-through-the-native-bundled-skill-mechanism), [beceri notları](skill-notes.md)). `governance-skill` ve `governance-phase4b`: 2 dosya, 22 test geçti.
+
+### 3.3 Bu tur: doküman doğruluğu, temel karşılaştırma ve güncel doğrulama (G6)
+
+Yalnızca doküman değişti. Düzeltmeler:
+
+- runbook: migration aralığı artık `0515`–`0522`, tablo sayısı yedi;
+- README: yükseltme tablosuna eksik `0522` satırı eklendi;
+- patch map: eski "commit edilmemiş Faz 5" ifadesi düzeltildi; G3–G6 bölümleri ve upstream'in yönettiği dizinlerdeki yeni dosyalar eklendi;
+- yalnızca ileri yönlü migration'lar ve native sınırlar sınırlama olarak yazıldı;
+- G3 ve G5, kayıt defterine (progress.md), capability matrix'e, README'ye, runbook'a ve iki rapora işlendi.
+
+Faz 0 temel testleri aynen yeniden çalıştırıldı (önce → sonra):
+
+| Test | Önce | Sonra |
+| --- | --- | --- |
+| Plugin yaşam döngüsü teslimi, plugin zamanlanmış iş, dispatcher UUID, tenant izolasyonu, issue zamanlanmış Retry route'ları, native sağlayıcı cooldown | 6 dosya, 147 geçti | 6 dosya, 154 geçti |
+| Runner `provider-failure.test.ts` | 15 geçti | 15 geçti |
+| Native sağlayıcı cooldown | 6 geçti | 13 geçti |
+| Server typecheck | Geçti | Exit 0 |
+| `plugin-sdk-testing` + `tool-gateway-oauth-and-plugins` | 22 geçti | 22 geçti |
+
+Tüm farklar yönetişimin eklediği testlerdir; hiçbir temel test bozulmadı.
+
+| Komut | Sonuç |
+| --- | --- |
+| `server/` içinde `npx vitest run src/__tests__/governance-*.test.ts src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts src/__tests__/recovery-deadline-acceptance.test.ts` | Exit 0: **27 dosya, 26 geçti, 1 atlandı; 250 test geçti, 19 atlandı**. Atlanan dosya `recovery-deadline-acceptance`; ortam gerektirdiği için atlanır (L8). |
+| `ui/` içinde `npx vitest run src/components/Governance` | 5 dosya, **22 test geçti** |
+| shared, server ve ui typecheck | Her biri exit 0 |
+| SDK kaynak pin'leri | Pinlenmiş 603 girdinin hepsi `git hash-object` ile aynı |
+| DB build | Gerekmedi: G3–G6'da şema değişmedi |
+
+İnceleme düzeltmeleri (yalnızca doküman): İngilizce raporun 8. bölümünde denetim kaydı araması ve politika önizlemesi sınırlamaları ayrı maddeler oldu, iki rapor artık madde madde aynı; bu raporun alt bölüm numaraları sıraya kondu (G6 artık 3.3). Doğrulama seti yeniden çalıştırıldı, sonuçlar aynı.
+
+Ayrıntılar [progress.md](progress.md#docs-accuracy-and-baseline-comparison-g6) içinde.
+
+### 3.4 Son artımdaki önceki doğrulamalar (commit `4836e45f2`)
 
 - Gösterim testi `governance-demonstration.integration.test.ts`: 1 dosya, 5 test geçti.
 - `governance-policy-example.test.ts`: 1 dosya, 2 test geçti.
@@ -95,7 +152,9 @@ Ayrıntılı tablolar progress.md içindedir; burada her artımın son doğrulam
 
 | İşlem | Nasıl |
 | --- | --- |
-| Şirket bazında açma (opt-in), dört mod, acil durdurma, değişmez politika geçmişi, politika değişikliğinin kuru çalıştırma önizlemesi | Yalnızca sahip oturumu |
+| Şirket bazında açma (opt-in), dört mod, acil durdurma, alan farklarıyla değişmez politika geçmişi, politika değişikliğinin kuru çalıştırma önizlemesi | Yalnızca sahip oturumu |
+| Yönetişim sağlık metrikleri: kuyruk birikimi ve son worker turu, kurtarma gecikmesi ve başarısızlıkları, tekrar bastırma, politika retleri, onay gecikmeleri, deney sonuçları | Yalnızca sahip oturumu, etkin modlar; salt okunur, deterministik, açık null'lar |
+| Sahip arayüzü: yönetişim sağlığı ve müdahale oranı, istek ayrıntıları (risk, temizlenmiş parametreler, kanıt, politika sonucu, kapanma nedeni), kurtarma ayrıntıları (hata sınıfı, denemeler, sonraki deneme, kuyruk durumu, sonuç) | Yalnızca sahip oturumu; gerçek veri üzerinde salt okunur görünümler, eksik değerler etiketli |
 | Bildirilen sıfırlama sonrası sağlayıcı limiti kurtarması, sahip durdurması, olay bazında iptal, isteğe bağlı bekleme/günlük limit/aralık | Native deadline sahibi ve Task Retry |
 | Zamanlayıcı heartbeat olmadan hedef planlaması | Native issue oluşturma + atama uyandırması, yalnızca Policy autonomy |
 | Rutin duraklatma / sürdürme / zamanlama değişikliği; görev devri | Onaya bağlı; Policy autonomy'de günlük sınır altında otomatik `routine_pause` |
@@ -125,21 +184,35 @@ Bütçe artırma veya şirket limiti değiştirme; izin veya yetki değişiklikl
 
 - **Reddetme denetiminin kapsamı.** Reddedilen yönetişim yazmaları denetlenir (`governance.request_denied`). Ancak native route'lardaki retler (onay kararları) native kalır; şirkete erişimi olmayan çağıranların denemeleri (başka şirketin ajanları, kimliği doğrulanmış üye olmayanlar) diğer şirketin kaydına yazılmaz (local-trusted Board her yere erişebildiği için onun reddedilen denemeleri kaydedilir); 400/404 yanıtları kaydedilmez. Süresi dolmuş, reddedilmiş, eskimiş veya eski politika revizyonundan bir istek nedeniyle reddedilen bir apply, reddetme satırından önce isteğin kapatılmasını ve native kartın iptalini de commit eder.
 - Onay kartları ad değil kimlik (id) gösterir (deterministik metin).
+- İstek ayrıntıları uygulamadan önce etki planı göstermez (hedef çözümleme kilitler altında ve önerenin kapsamında çalışır); yalnızca deterministik açıklamayı ve uygulandıktan sonra sonucu gösterir. Genel bakıştaki müdahale oranı ajan kohortlarını birleştirir; birden çok kohortun dokunduğu bir görev her kohortta bir kez sayılır. Sağlık göstergesi sabit eşikler kullanır (15 dakika gecikme, 12 saat bekleme, 15 dakika kuyruk). Sağlık metrikleri son deadline worker turunu süreç belleğinden alır (yeniden başlatmadan sonra null, diğer örnekler görünmez), idempotent tekrarları yalnızca tekrar denetim satırı var olduğundan beri sayar, kurtarma gecikmesini Retry isteğinde bitirir (yeniden denenen run'ın başlangıcında değil), her okumayı 500 satırla sınırlar (`truncated`) ve yönetişim dışındaki native delivery-work kuyruklarını ölçmez.
 - Önce/sonra pencereleri zamana göre bölünür; run-revizyon damgası yalnızca `revision_mismatch` işaretler (model/beceri değişiklikleri). Sıradan, yönetilmeyen görev atamaları karıştırıcı (confounder) sayılmaz.
 - AI bağlantısı olan ajanlar veya ACPX dışı runner sağlayıcıları için model değişiklikleri ve `claude_local`/`gemini_local` dışındaki adaptörler için işe alımlar desteklenmez, reddedilir.
 - Bir Board kullanıcısı yönetilen native işe alım kartını düzenleyip yeniden gönderebilir; kapsam raporu sapmayı gösterir (rol bilinçli işe alma yetkisi, rol, beceriler ve bağlanmamış çalışanlar dahil) ama engellemez. Politika değişikliğinin geri çekmesi kayıt commit edildikten sonra çalışır; başarılı olana kadar (istek listesinde yeniden denenir) bir Board kullanıcısı eski kartı native olarak hâlâ onaylayabilir.
 - Terfi eden ders metni, beceriyi kullanan her ajana görünür; kanıtı okuyamayan ajanlar dahil.
 - Yönetişimi atlayan native yollar duruyor (ajanın kendi rutininde `PATCH /routines/:id`, `tasks:assign` ile native yeniden atama, yeni ajanlar için Board onayı kapalıyken native çalışan oluşturma); kapsam raporu bunları listeler.
-- Faz 2–5 arayüz bölümleri tek kullanımlık bir local-trusted örnekte headless Chromium ile bir kez denendi (progress.md "Browser smoke"): her bölüm konsol hatası olmadan gerçek veriyle açıldı ve yönetişim kapalıyken native ayarlar sayfası çalıştı. Deney satırları, öneri kartları, terfi etmiş dersler ve model, beceri, işe alım, rutin ve devir istek satırları orada veri içermiyordu ve tarayıcıda denenmedi; bunlar typecheck ve sunucu testlerine dayanır. Dolu bir sahip bildirimi listesi, karanlık tema ve mobil genişlikler de tarayıcıda denenmedi.
+- Faz 2–5 arayüz bölümleri tek kullanımlık bir local-trusted örnekte headless Chromium ile bir kez denendi (progress.md "Browser smoke"): her bölüm konsol hatası olmadan gerçek veriyle açıldı ve yönetişim kapalıyken native ayarlar sayfası çalıştı. Commit edilecek Playwright testi `tests/e2e/governance.spec.ts` (G4) artık kritik sahip kontrollerini, G1 panellerini (sağlık, istek ayrıntıları, kurtarma ayrıntıları, revizyon geçmişi), Durdur düğmesiyle önerilmiş bir deney satırını ve G2 metrik bloğunu (görüntülenir, değerleri doğrulanmaz) kapsar. Deney değerlendirmeleri, öneri kartları, terfi etmiş dersler ve model, beceri, işe alım, rutin ve devir istek satırları hâlâ tarayıcıda denenmedi; bunlar typecheck ve sunucu testlerine dayanır. Dolu bir sahip bildirimi listesi, karanlık tema ve mobil genişlikler de tarayıcıda denenmedi.
 - Sahip bildirimleri, sahip özetinde yönetişime ait bir liste ve `governance.owner_notified` activity satırlarıdır. Native "Needs you" akışı veya sohbet bağlayıcıları üzerinden iletilmezler; sahip bazında kapatılamazlar (koşulla birlikte temizlenirler); sabit eşikler kullanırlar (24 saat bekleme, 2 saat hedef takılması, 24 saat deney kararı, 7 günlük işe alım geri çekme penceresi); her 15 dakikada değerlendirildikleri için arada ortaya çıkıp kaybolan bir koşul raporlanmaz. Her koşul sorgusu değerlendirme başına en fazla 500 konu okur; bu sınırın ötesindeki konular sayı sınırın altına düşene kadar ne gönderilir ne de kapatılır.
 - Denetim kaydı, History filtre setinden ibarettir (aktör, tür/eylem, varlık, ajan, sonuç; tür, durum ve gerekçe/özet üzerinde metin). Diğer parametreleri veya ayrıntı alanlarını aramaz; 300 karakterlik gösterim sınırının ötesindeki gerekçe/özet metni eşleşmez. Çağıranın okuyamadığı çok sayıda kayıt üzerinde arama, bir sayfa döndürmeden önce daha fazla tarar (500 satıra kadar gruplar halinde).
 - Politika önizlemesi, kaydetmenin kendisinin hesapladığı etkileri raporlar (istek kapatma, deney kararları, yönetilen işe alım geri çekme). Önceden yetkilendirilmiş otomatik uygulama altındaki bekleyen bir geri alma "uygulandı" değil "uygun" (`rollback_auto_apply_eligible`) olarak raporlanır, çünkü aday revizyon ve günlük limit kontrolleri kayıt anında yapılır. Bu işlemlerin native yan etkileri (ör. native kartın kendi bildirimleri) listelenmez.
+- **Yalnızca ileri yönlü migration'lar.** Yönetişim migration'ları `0515`–`0522` (yedi tablo, ayrıca `governance_requests` üzerinde yeni sütunlar ve gevşetilmiş NOT NULL kısıtları) için geri alma (down) migration'ı yoktur. Sürüm düşürme (downgrade) tabloları ve denetim satırlarını diskte bırakır. Eski sürümler bunları yok sayar, bu yüzden emeklilikler, sahip durdurması ve bildirimler artık uygulanmaz. Sürüm düşürmeden önce: deneyleri kapatın, isteklerin süresinin dolmasını bekleyin veya politikayı kaydedin, emeklilikleri geri alın, kurtarma dışı istekleri (`issue_id` boş) kapatın ve `paperclipai/paperclip/paperclip-governance` becerisini ajanların seçili becerilerinden çıkarın. Tam geri dönüşün tek yolu, yükseltmeden önce alınmış veritabanı yedeğini geri yüklemektir. Tabloları asla elle silmeyin. Adımlar [runbook](runbook.md#7-upgrade-downgrade-and-disable) içinde. Yönetişimi kapatmanın desteklenen yolu mod **Disabled**'dır.
+- **Görev (mission) sınırları ve en fazla eşzamanlı run sayısı native kabul (admission) ve bütçelere dayanır.** Yönetişim hedef (mission) başına maliyet sınırı ve eşzamanlı run sınırı eklemez. Native bütçeler (şirket, ajan, proje; run kabulünde katı durdurma) ve native ajan başına heartbeat ayarı `maxConcurrentRuns` (dağıtımda uygulanır) belirleyicidir. Yönetişim hedef planlamasını yalnızca planlama görevi sayısı (kayan 24 saatte 1–10), bekleme süresi ve planlayıcı için native bütçe kontrolüyle sınırlar. Deneyleri bilinen maliyet üzerinden kendi maliyet tavanıyla, işe alımları `policy.hire` ile sınırlar. Katı bütçe durdurması veya duraklatılmış bir ajan, kaydedilmiş bir sağlayıcı limiti Retry'ını native kabulde bekletir. Bir kişi ajanı sürdürünce veya sahip bütçeyi artırınca bu Retry bir kez çalışır (kabul kararı D1).
+- **Spec bölüm 15 sınırlamaları** ([acceptance-traceability.md](acceptance-traceability.md#4-limitations-recorded-not-fixed)):
+  - L1: Modelin Paperclip aracılı araçlar dışında yaptığı yan etkilerin olmadığı kanıtlanamaz, bu yüzden yalnızca kanıtlanmış turlar yeniden denenir.
+  - L2: Native kabul uyandırmayı bekletirken sağlayıcı limiti beklemesi `requested` görünür, kurtarma paneli bekleme nedenini göstermez.
+  - L3: Kurtarma kısıtlaması sağlayıcı hesabı başına değil, şirket başınadır.
+  - L4: Yönetişim kapalıyken native otomatik kurtarma tasarım gereği çalışmaya devam eder.
+  - L5: İki zamanlayıcı örneği, iki süreçle değil, tek veritabanına eşzamanlı çağrılarla simüle edilir.
+  - L7: Sağlayıcı limiti beklemesinin arkasındaki bir kimlik doğrulama veya yetki hatası genel `reset_unknown` nedeniyle kapanır, asıl neden native run'da kalır.
+  - L8: `recovery-deadline-acceptance.test.ts` harici bir `_test` veritabanı ister ve standart çalıştırmada atlanır.
+
+  Bilinmeyen sıfırlamalar büyüyen bir geri çekilme (backoff) değil, sabit sınırlı beklemeler kullanır: bir varsayılan bekleme süresi ve art arda en fazla 3 otomatik Retry.
+- **Paylaşılan yönetişim becerisi.** Yönetişim moduna bağlı değildir (native beceri mekanizmasında beceri başına koşul yok); ajan bazında seçilir. Sapma koruma testi türleri, parametreleri, enum değerlerini, route'ları ve anahtar cümleleri kontrol eder. Metnin geri kalanı (öneren kapsamı, ret kodları, kurtarma davranışı) incelemeyle kontrol edilir. Ajanlar sahip kataloğunu okuyamaz. `experiment_rollback` otomatik uygulaması bir ajanın kendi geri alma önerisine de uygulanır (köken kısıtı yoktur). Dokümanlar bunu anlatır. Yalnızca sistem kararlarıyla sınırlamak bir köken kontrolü gerektirir, bu sahip kararı açık duruyor.
 - Bazı test dosyaları, test veritabanından uzun yaşayan native uyandırmalar yüzünden kapanışta `CONNECTION_ENDED` / başarısız sorgu kaydı basar. Tam test yükü altında arada bir `socket hang up` veya zamanlama hatası görüldü ve tekrar çalıştırmada geçti (progress.md'de kayıtlı).
 
 ## 9. Kalan işler
 
-1. Bu turun değişikliklerini (F1–F5) commit etmek, ardından `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check` çalıştırmak. Faz 5 ve son artım zaten `4836e45f2` olarak commit edildi; değişen pinlenmiş dosyaların (`packages/shared/src/governance.ts`, `index.ts`) pin'leri zaten `git hash-object` ile aynı.
-2. İsteğe bağlı: bu tür veriler oluştuğunda deney satırlarını, öneri kartlarını, terfi etmiş dersleri ve model, beceri, işe alım, rutin ve devir istek satırlarını tarayıcıda denemek (Faz 2–5 arayüzünün geri kalanı denendi, bkz. Sınırlamalar).
+1. G1–G6'yı commit etmek (F1–F5 `7e7b37ac1` olarak commit edildi), ardından `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check` çalıştırmak; pinlenmiş 603 girdinin hepsi zaten `git hash-object` ile aynı (bu turda yalnızca `packages/shared/src/governance.ts` ve `index.ts` değişti).
+2. İsteğe bağlı: bu tür veriler tek kullanımlık bir örnekte üretilebildiğinde `tests/e2e/governance.spec.ts` testini deney değerlendirmelerine, öneri kartlarına, terfi etmiş derslere ve model, beceri, işe alım, rutin ve devir istek satırlarına genişletmek (kritik sahip kontrolleri ve G1 panelleri kapsanıyor, bkz. Sınırlamalar). İsteğe bağlı: deadline worker turlarının kalıcı kaydı (bugün yalnızca süreç belleği).
 3. Tetikleyici (trigger) açma/kapama türü, native run durdurmalı devir, emekliye ayrılan bir ajanın görevlerinin toplu devri.
 4. Route'a özel mantık servis olarak kullanılabilir olunca daha fazla işe alım adaptörü ve AI bağlantısına bağlı model değişiklikleri.
 5. Önce/sonra pencerelerini kayıtlı run damgasına göre bölmek; `registry_truncated` için bir test.
@@ -149,7 +222,7 @@ Bütçe artırma veya şirket limiti değiştirme; izin veya yetki değişiklikl
 
 ## 10. Uygulanan ve planlanan
 
-Bölüm 4 ve 5'teki her şey uygulanmıştır ve bu depodaki otomatik testlerle kapsanmıştır (F1–F4 dahil; bunlar henüz commit edilmemiştir, bkz. bölüm 1). Sağlayıcı ve model adaptörleri **yalnızca testlerde** sahtedir (mock). Bölüm 9'daki maddeler planlanmıştır ve uygulanmamıştır. Üretim kodunda hiçbir şey sahte değer döndürmez; eksik veri arayüzde "Unknown" veya açık bir boş durum metniyle etiketlenir.
+Bölüm 4 ve 5'teki her şey uygulanmıştır ve bu depodaki otomatik testlerle kapsanmıştır (F1–F5 dahil, `7e7b37ac1` olarak commit edildi; bu turun G1–G6 artımları henüz commit edilmedi, bkz. bölüm 1). Sağlayıcı ve model adaptörleri **yalnızca testlerde** sahtedir (mock). Bölüm 9'daki maddeler planlanmıştır ve uygulanmamıştır. Üretim kodunda hiçbir şey sahte değer döndürmez; eksik veri arayüzde "Unknown" veya açık bir boş durum metniyle etiketlenir.
 
 ## Düzeltme: import döngüsü
 

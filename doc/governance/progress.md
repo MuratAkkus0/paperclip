@@ -802,12 +802,21 @@ Docs only. Added `doc/governance/final-report.tr.md`, a complete Turkish version
 | 4 Learning and self-improvement | Done (committed `095cd4869`) | `governance-phase4a`, `governance-phase4b`, `governance-phase4c`; demonstration scenario 5 |
 | 5 Organizational evolution | Done, committed `4836e45f2` | `governance-phase5a`, `governance-phase5b`, `governance-phase5c`; demonstration scenario 4 |
 | Final deliverables | Done except the items in Remaining work, committed `4836e45f2` | `governance-demonstration`, `governance-policy-example`, docs set, [final report](final-report.md) ([Turkish](final-report.tr.md)) |
-| Spec section 14 extras and reports (F1–F5) | Done, not committed yet | `governance-policy-preview`, `governance-history-filters`, `governance-notifications`, governance UI tests, browser smoke, final reports |
+| Spec section 14 extras and reports (F1–F5) | Done, committed `7e7b37ac1` | `governance-policy-preview`, `governance-history-filters`, `governance-notifications`, governance UI tests, browser smoke, final reports |
+| Spec section 14 owner UI completeness (G1) | Done, not committed yet (review fixes applied) | `governance-owner-ui` (8), `GovernanceOwnerPanels.test.tsx` (8) |
+| Spec section 13 observability: health metrics (G2) | Done, not committed yet (review fixes applied) | `governance-health-metrics` (7), `GovernanceOwnerPanels.test.tsx` (11) |
+| Deliverable 4: committed UI end-to-end test (G4) | Done, not committed yet | `tests/e2e/governance.spec.ts` (2 Playwright tests on the disposable e2e server) |
+| Spec section 15 acceptance traceability (G3) | Done, not committed yet (tests and docs only) | [acceptance-traceability.md](acceptance-traceability.md); `governance-recovery-safety` (12), `governance-experiment-guardrails` (8) |
+| Deliverable 3: shared governance skill (G5) | Done, not committed yet | `skills/paperclip-governance/SKILL.md`; `governance-skill` (5); one new `governance-phase4b` test; [skill notes](skill-notes.md), ADR 009 |
+| Docs accuracy and Phase 0 baseline comparison (G6) | Done, not committed yet (docs only) | Phase 0 baseline suites rerun (below); runbook, README, patch map, capability matrix and both final reports corrected |
 
 ## Remaining work
 
-- Commit this round's changes (F1–F5; Phase 5 and the final increment are already committed as `4836e45f2`), then run `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check`.
-- Optional: exercise experiment rows, recommendation cards, promoted lessons and the model, skills, hire, routine and transfer request rows in a browser once such data exists (the rest is covered by "Browser smoke").
+- Commit G1–G6 (F1–F5 are committed as `7e7b37ac1`), then run `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check` (all 603 pinned inputs already equal `git hash-object`).
+- Spec section 15 limitations L1–L5, L7 and L8 ([acceptance-traceability.md](acceptance-traceability.md#4-limitations-recorded-not-fixed)) stay open; L7 needs an upstream-aware change to native provider-limit text.
+- Shared skill: availability is not conditional on the mode (no native support); owner decision open on whether `experiment_rollback` auto-apply should be limited to system decisions.
+- Migrations are forward-only (no down migrations); downgrade guidance is in the [runbook](runbook.md#7-upgrade-downgrade-and-disable). Mission (per-objective) cost caps and concurrent-run caps are not governance features; they rely on native budgets and the per-agent `maxConcurrentRuns`.
+- Optional: exercise experiment evaluations, recommendation cards, promoted lessons and the model, skills, hire, routine and transfer request rows in a browser once such data exists (the critical owner controls, the G1 panels and the G2 metrics panel are covered by the committed e2e test `tests/e2e/governance.spec.ts`, G4).
 - Phase 2: optional tool and connector counts in the capability registry; a native fix so resuming a routine recomputes stale triggers (removes the activation-order caveat).
 - Phase 3: trigger enable/disable kind, transfer with a native run stop, bulk transfer of a retiring agent's open tasks.
 - Phase 4: skill set as a cohort dimension, canary on an issue subset, measured effect of promoted lessons, agent-proposed supersede.
@@ -824,3 +833,242 @@ Docs only. Added `doc/governance/final-report.tr.md`, a complete Turkish version
 | Governance + openapi + runner-api-reference + provider cooldown + recovery-deadline-acceptance + task-retry-banner + approvals-service | 22 passed, 1 skipped file; 225 passed, 19 skipped |
 | UI governance component tests | 3 files, 9 passed |
 | db build, shared/server/ui typechecks | exit 0 |
+
+## Owner UI completeness (G1, spec section 14)
+
+Owner UI gaps of spec section 14 closed with real data only; missing values are labelled. No migration, no native behaviour change, no new route (the existing revisions route returns more).
+
+- **Overview: governance health.** `GET …/summary` gains `health`, computed by the pure `computeGovernanceHealth` from state the summary already reads plus one count: Observe mode (info), emergency stop (attention), an automatic provider retry more than 15 minutes past its due time with no Retry requested (critical), stuck requests (authorized but not applied, awaiting approval or awaiting the owner, filed more than 12 hours ago; attention), native `agent_wakeup_requests` still `queued` after 15 minutes (attention), open owner notifications (critical if any is critical, else attention). `level` is the worst signal. The in-memory deadline-work queues are listed under `unmeasured`; `rules` explains each signal. **Intervention metric:** the Overview pools `rates.humanIntervention` of the performance registry's cohorts (30-day window, same query as the Performance section's default); unknown when no issue was observed or the read fails, labelled as cohort-issue pairs because an issue touched by several cohorts counts once per cohort.
+- **Requests and approvals.** The request view adds `requestedByAgentId`, `requesterRunId`, `createdAt`, `appliedAt`, `description` (the deterministic approval-card text from the bound params), `displayParams` (display-only: params through the display sanitizer that History uses: native `sanitizeRecord`, strings, lists and depth cut; moved to `display-sanitize.ts` and re-exported from `history.ts`; the raw `params` stays in the response, so it is not an access control) and `closure` (`reason` from `applyResult.invalidated` when recorded, else derived from the state with the same mapping the close uses; `decisionNote` only from a **rejected** native approval, because a governance close cancels the card with a system note; null on agent routes). Risk class per kind is the shared `GOVERNANCE_REQUEST_RISK` (a test checks `reversible` against every kind handler and that irreversible kinds are high and pre-authorizable kinds low). **Decision: no impact plan before apply.** `resolveTarget`/`prepare` run under locks with the requester's scope and can write kind state, so a list read does not run them; the UI shows "Not computed before apply" and the applied `result` (the soft-retirement impact plan) once applied. Each row has **Request details** with description, risk, scope and hashes, sanitized params, evidence links (agent, proposing run, failed run, incident), impact, policy result (native approval, owner apply, automatic) with the bound and current policy revision and the native approval link, execution state and times, and the closure reason.
+- **Runtime recovery.** Each incident adds `errorCode` (failed run, aliased join by uuid-shaped id), `attemptCount`/`maxAttempts`/`lastAttemptAt`, `nextRetryAt` with `nextRetryBasis` (`nextAutomaticRetry`: reset, plus the company grace under Policy autonomy bounded recovery; null unless an automatic Retry is pending), `retryRunStatus` and `outcome` (`providerLimitResume` state, reason, time). The row shows them, keeps the owner cancel, and links the task for the native manual Retry.
+- **Constitution and policies.** `GET …/revisions` returns `listGovernancePolicyRevisionHistory`: each revision with `previousRevision` and `changes` from the preview's `diffGovernancePolicies` (51 rows read so the oldest listed one has its predecessor; revision 1 against the default policy). New UI client `governanceApi.revisions` and **Policy revision history** list under the policy editor.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run src/__tests__/governance-owner-ui.integration.test.ts` (in `server/`) | 1 file, **6 passed**: risk map equals handler `reversible`; rejected request shows `closure` derived with the owner's decision note, agent route gets the reason without the note, a re-proposal records `rejected`, a policy save records `policy_changed` (no system note leaks); sanitized `displayParams` (credential value removed, 400-character string cut), stuck system request makes health `attention`; recovery `errorCode`, attempts, `nextRetryAt` = reset + 120 s grace, outcome of a settled hold, health `critical` with `overdue_recovery` and `wakeup_backlog`; revisions with diffs (revision 1 against the default), other company's owner 403, agent 403; pure health and next-retry rules. First run failed on the decision note (a governance close's system cancel note was shown); fixed by reading the note only from rejected approvals. |
+| `npx vitest run src/components/Governance` (in `ui/`) | 4 files, **17 passed** (new `GovernanceOwnerPanels.test.tsx`, 8: pooled intervention rate and unknown; health level, signals, unmeasured note and metric; healthy and unknown labels; rejected request details with sanitized params, risk, policy revision, closure reason, decision note and links; applied request with result and automatic policy result; recovery details with grace, queue, outcome and native Retry link; revision list with changes, unchanged and not-computed entries; empty history). |
+| `npx vitest run src/__tests__/governance- src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration src/__tests__/recovery-deadline-acceptance.test.ts` (in `server/`) | 22 files: 20 passed, 1 skipped (`recovery-deadline-acceptance`, 19 environment-gated tests, loads without the import cycle), **208 passed**; 1 failed: `governance-import-cycle` timed out at 30 s under the full-suite load. Rerun alone: 1 passed. Teardown `CONNECTION_ENDED` noise as before. The selection includes every `governance-*` file present in the shared working tree at run time. |
+| `pnpm --filter @paperclipai/shared build`, `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck` | Exit 0 each. |
+| SDK source pins | `packages/shared/src/governance.ts` → `8fc738dc…`, `packages/shared/src/index.ts` → `cd39463e…` (equal `git hash-object`). |
+| Native suites of touched upstream files | `server/src/routes/openapi.ts` (revisions response schema) and `packages/shared/src/index.ts` (exports): `openapi-routes`, `runner-api-reference` passed. No db schema change, so no db build. |
+| `graphify update .` | Exit 0. |
+
+### G1 review fixes
+
+- **Blocking: rejection reason kept.** A rejected request that was never re-proposed used to be recorded as `expired` at the first read after its expiry, or as `policy_changed` at the next policy save, while the owner's decision note was still shown beside the wrong reason. `selectStaleGovernanceRequests` now joins the linked native approval (company scoped, row lock only on `governance_requests`) and records `rejected` when it is rejected, before expiry or a policy change; the policy preview names the same reason (shared preview schema `reason` gains `rejected`). `stateOf` checks a rejected (matching) approval before the policy revision and the expiry, so the derived state and reason agree. The request details fallback "Recorded at the next request read." is now "Not recorded yet.".
+- **Nit: `displayParams` documented as display-only** in `docs/api/governance.md` and the capability matrix (raw `params` is still returned to the owner and to the requesting agent for its own requests, as before G1).
+- **Nit: stuck requests.** A freshly approved (`authorized`) request no longer raises `stuck_requests` at once; every open state uses the same 12-hour age from `createdAt` (rule text updated).
+- **Nit: import-cycle test timeout.** `governance-import-cycle.test.ts` has a 180 s per-test timeout: cold module loading takes about 30-37 s alone and longer next to other suites; an initialization cycle fails fast with a `ReferenceError`, so the timeout hides nothing.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run src/__tests__/governance-owner-ui.integration.test.ts` (in `server/`) | 1 file, **8 passed**. New: a rejected request read after `expiresAt` is recorded `rejected` with the decision note (`applyResult = { invalidated: "rejected" }`); a rejected request across a policy save is previewed and recorded as `rejected`; pure health: a 1-hour-old authorized and an 11-hour-old awaiting request are healthy, two 13-hour-old open requests count as stuck. With the reason fix reverted temporarily: the 2 new integration tests fail (2 failed, 6 passed). |
+| `npx vitest run src/__tests__/governance- src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration src/__tests__/recovery-deadline-acceptance.test.ts` (in `server/`) | Exit 0: 24 files, 23 passed, 1 skipped (`recovery-deadline-acceptance`, 19 environment-gated); **227 passed**, 19 skipped. `governance-import-cycle` passed under the full load. |
+| `npx vitest run src/__tests__/governance-import-cycle.test.ts` alone | 1 passed (37 s). |
+| `npx vitest run src/components/Governance` (in `ui/`) | 4 files, **17 passed**. |
+| `pnpm --filter @paperclipai/shared build`, shared/server/ui `typecheck` | Exit 0 each. No db schema change, so no db build. |
+| SDK source pins | `packages/shared/src/governance.ts` → `08020079…` (equals `git hash-object`); `index.ts` unchanged (`cd39463e…`). |
+| Native suites of touched upstream files | No upstream file touched in this fix round. |
+| `graphify update .` | Exit 0. |
+
+## Observability: governance health metrics (G2, spec section 13)
+
+Owner-only `GET /companies/:companyId/governance/health?from&to` returns deterministic metrics from persisted rows, with explicit nulls for anything not recorded; the Overview health panel from G1 shows them below the health level. No migration, no native behaviour change.
+
+- **Route and access.** `enabledOwnerRead` (Board session or local-trusted Board, active company owner, governance not disabled), then the summary's period schema and `resolveGovernanceSummaryRange` (default 7 days, at most 31). Agents, other companies' owners and Disabled mode get 403 (the owner check runs before input validation, so a non-owner never sees a 400). Read-only; documented in OpenAPI and `docs/api/governance.md` ("Health metrics").
+- **Queues.** objectives (open: not held, below target, deadline ahead; overdue: below target, deadline passed), experiments (open: running/evaluating or waiting for a decision; overdue: running 15 minutes past `endsAt` or a decision waiting 24 hours), notifications (open: unresolved; overdue: not re-observed for 30 minutes), provider recovery (open: active incidents without an outcome on readable tasks, read directly, oldest first; overdue: the summary's `overdue_recovery` rule). Each read is limited to 500 rows (`truncated`, from the raw row count).
+- **Last worker pass.** **Decision:** the governance deadline workers keep no durable run record, and adding one would mean a write per pass or a migration. A dependency-free `worker-runs.ts` records the last successful `check` of any entry per company (not the end of a full pass) in process memory for the objectives, experiments and notifications workers (`lastSuccessSource: process_memory`, null after a restart; labelled under `unmeasured`). Provider recovery is native, so it is not patched: the newest `issue.provider_limit_retry_settled` activity row on a readable task (among the company's 100 newest) is used (`activity_log`).
+- **Recovery latency and failures.** Usage-limit incidents opened in the period: `createdAt` → `providerLimitResume.requestedAt` (nearest-rank p50/p90, null with no sample); `not_requested` by reason; owner cancellations apart. Native issue read access via `decideReads`.
+- **Duplicate suppression.** **Decision:** idempotent replays were not recorded anywhere, so an agent replay (both the generic and the provider-recovery submit path) now writes one `governance.request_replayed` activity row (agent and run; `requestId`, `action`; at most one per request and run) and still returns the stored request unchanged. The duplicate-open conflict carries `code: governance_request_duplicate_open`, which the denial audit already records; older rows are matched by their reason text. Deduplicated notifications: subjects re-observed in the period after their last send (task-bound ones only on readable tasks).
+- **Denials, approval delays, outcomes.** `governance.request_denied` grouped by sanitized `reason` and `status` (top 50; reasons about unreadable tasks withheld); agent requests with a native approval: filed → approved/rejected, approved → applied, filed → applied; experiments that reached `kept`, `rolled_back`, `stopped`, `insufficient_evidence` by `updatedAt` in the period.
+- **UI.** `GovernanceHealthPanel` reads `governanceApi.health` and lists the queue table (open, overdue with oldest time, last worker pass or "Not recorded"), recovery latency and failures, duplicates, denials, approval and apply delays (or "Unknown: …"), experiment outcomes and the `unmeasured` notes. A failed read shows "Health metrics unavailable" and keeps the rest of the panel. `summary.ts` `health.unmeasured` now points to this read instead of saying the queues are unmeasured.
+- **Disabled mode.** 403 and nothing read, like the summary; the workers record passes as before (the notification worker's pass while disabled is still a completed pass).
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run src/__tests__/governance-health-metrics.integration.test.ts` (in `server/`) | 1 file, **5 passed**: Disabled 403 (and again after switching back), agent 403, other company's owner 403 (also for an invalid period), owner 400 for an invalid period; empty company gives zeros and explicit nulls; a real request flow (replay, duplicate refusal with code, refused apply, native approve, apply) gives 1 replay row with agent and run, 1 duplicate refused, 2 denials by reason, approval delays n=1 with p50 = p90, other company sees none; seeded rows give objectives 1 open / 1 overdue with the missed deadline and the process-memory pass, experiments 2 open / 2 overdue, notifications 2 open / 1 stale, provider recovery 1 open / 1 overdue with the activity-log settlement, latency n=2 p50 10 min p90 30 min, failures `reset_stale` 1 and 1 owner cancel, 1 deduplicated notification, outcomes 1 kept / 2 rolled back; a 30-day period adds the older incident and outcome; two identical reads are equal apart from `generatedAt`; the other company sees zeros; nearest-rank helper. |
+| `npx vitest run src/__tests__/governance-*.test.ts src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts src/__tests__/recovery-deadline-acceptance.test.ts` (in `server/`) | Exit 0: 26 files, 25 passed, 1 skipped (`recovery-deadline-acceptance`, 19 environment-gated); **242 passed**, 19 skipped (228 s). `governance-import-cycle` passed. Teardown `CONNECTION_ENDED` noise as before. |
+| UI: `npx vitest run` over every `ui/src` test file mentioning governance plus `GovernanceOwnerPanels.test.tsx` (in `ui/`) | 11 files, **250 passed** (`GovernanceOwnerPanels.test.tsx` 11: metrics with labels for unknown and unrecorded values, read failure keeps the panel, duration format). |
+| `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck` | Exit 0 each. No db schema change, so no db build. |
+| SDK source pins | `packages/shared/src/governance.ts` → `13116a39…`, `index.ts` → `cb9ea028…` (equal `git hash-object`). Run `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check` after commit. |
+| Native suites of touched upstream files | `server/src/routes/openapi.ts` (one path) and `packages/shared/src/index.ts` (exports): `openapi-routes`, `runner-api-reference` passed. |
+| `graphify update .` | Exit 0. |
+
+### G2 review fixes
+
+Seven reviewer nits, all verified against the code and fixed. No migration, no shared schema change, no upstream file touched.
+
+| Finding | Decision |
+| --- | --- |
+| `policyDenials` returned stored reasons raw | Grouping by `details.code` alone would put most rows (no code) under one label, so reasons are kept but shown as history shows them: `summarizeForHistory` (native credential sanitizer, 300 characters). Rows are grouped per task-capable target (`issue`, `governance_request` via its `issueId`, `recovery_incident` via its source task); a target whose task the caller cannot read (or that no longer exists) is counted under the fixed `GOVERNANCE_HEALTH_WITHHELD_REASON`. `total` stays a company-wide count. |
+| `notificationsDeduplicated` and the provider-recovery `lastSuccessAt` ignored task visibility | Deduplicated notifications are grouped by task and task-bound groups need `decideReads` (at most 500 tasks checked). The settlement time is the newest of the company's 100 newest settlements on a readable task. |
+| Every idempotent replay wrote an activity row and a live event (unbounded, replays skip the daily cap) | `replayAudit` writes at most one row per request and agent run (lookup on the indexed `run_id`, under the company lock already held); later replays return the stored request and write and publish nothing. |
+| progress.md said F1–F5 not committed | Phase table and Remaining work corrected (F1–F5 committed as `7e7b37ac1`; commit G1 and G2 remains). |
+| docs/api claimed task-bound rows follow read access broadly | Code now filters every task-bound value; the docs list exactly which values are filtered and which are company-wide counts. |
+| Provider-recovery queue reused the 100-row recovery list (old active incidents dropped behind newer settled ones; `truncated` from visible rows) | The queue reads active incidents with no outcome directly (oldest first, 500 rows), filters by read access afterwards and sets `truncated` from the raw row count; rule text reworded. |
+| `lastSuccessAt` is recorded per entry check, not per full pass | Kept the per-entry recording (a full-pass marker would need cross-entry state in the shared deadline worker) and reworded `rules.lastSuccess`, the API docs and this file: "the last successful check of any entry for this company". |
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run src/__tests__/governance-health-metrics.integration.test.ts` (in `server/`) | 1 file, **7 passed**. New: unreadable-task denials (direct and through a recovery incident) counted under the withheld label, a credential-shaped reason sanitized, no hidden task text in the response, deduplicated notifications 2 of 3 (hidden-task one excluded), settlement time from the visible task although a newer one exists on the hidden task, hidden active incident not in the queue; an old overdue active incident behind 105 newer settled incidents still counted (open 1, overdue 1, `truncated` false). Changed: three replays in one run write exactly one replay row. |
+| `npx vitest run src/__tests__/governance-*.test.ts src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts src/__tests__/recovery-deadline-acceptance.test.ts` (in `server/`) | Exit 0: 26 files, 25 passed, 1 skipped (`recovery-deadline-acceptance`, 19 environment-gated); **244 passed**, 19 skipped (155 s). `governance-import-cycle` passed. |
+| UI: `npx vitest run` over every `ui/src` test file mentioning governance plus `GovernanceOwnerPanels.test.tsx` (in `ui/`) | 11 files, **250 passed** (no UI change). |
+| `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck` | Exit 0 each. No db schema change, so no db build. |
+| SDK source pins | No pinned file changed: `packages/shared/src/governance.ts` `13116a39…` and `index.ts` `cb9ea028…` still equal `git hash-object`. |
+| Native suites of touched upstream files | No upstream file touched in this fix round. |
+| `graphify update .` | Exit 0. |
+
+## Committed UI end-to-end test (G4, deliverable 4)
+
+`tests/e2e/governance.spec.ts` is a Playwright spec in the repo's existing e2e lane (`tests/e2e/playwright.config.ts`, `pnpm test:e2e`, CI `e2e.yml` shards; picked up automatically by `scripts/e2e-shard.mjs`, parallel-safe because it only changes its own companies). The config's `webServer` boots `tests/e2e/start-e2e-server.ts`: a throwaway local-trusted instance on port 3199 with a temporary `PAPERCLIP_HOME` and a disposable embedded PostgreSQL, `reuseExistingServer: false`. The live service (3100) and `~/paperclip-live` are never touched. How to run it: [runbook](runbook.md#8-verification-commands-developers).
+
+- **Seeding.** Companies and agents through the public API as the local-trusted Board (the company creator is its active owner). The governance request is filed through the real agent route `POST …/governance/agent-requests` with a minted agent JWT (`createLocalAgentJwt`, the same per-instance secret as the server). Rows without a public creation path on a fresh instance are inserted into the disposable database, as the governance integration tests do: the proposing agent's `running` heartbeat run (closed right after the submit), a provider usage-limit recovery incident (`issue_recovery_actions`, reset one hour ahead so native recovery does not act during the test) and a `proposed` experiment. Before seeding, the spec (`tests/e2e/helpers/governance-disposable-db.ts`) requires the config to be the temporary `<tmpdir>/paperclip-e2e-home-*/instances/playwright-e2e/config.json` written for this run, to describe the local-trusted loopback server on the e2e port, and to point at the embedded loopback cluster (`postgres://paperclip:paperclip@127.0.0.1:<port>/paperclip`); it then checks that this database contains the company it just created through the API at that port. `drizzle-orm` is not resolvable from `tests/`, so reads and updates use the postgres client directly.
+- **Test 1, owner controls (approval mode).** Mode Disabled → Approval through the mode select (revision 1); emergency stop on and off (revisions 2, 3); policy editor: Save disabled before preview, Preview shows "Saving creates revision 4.", the `protectedAgentIds` change and the named protected agent, preview writes nothing, Save creates revision 4; policy revision history lists the field changes; the health panel shows status, mode and the metrics block. The worker files `agent_soft_retire` for itself; the owner list shows "Soft-retire agent / awaiting approval" and Request details show the reason, the scope (`agent <id>`) and the sanitized params, with no apply button. The owner opens the native approval from the row and clicks the native **Approve**; back in governance the row is `authorized`, **Apply approved request** makes it `succeeded` (API agrees). The Organization table shows the retired worker with its reason; **Reinstate** makes it Reinstated (API agrees); a second reinstatement through the API is refused 409 and audited. A seeded automatic incident shows recovery details (attempts "1 of 3") and **Cancel automatic retry**; clicking it removes the control; the API still lists the incident with `automatic: false`, no next retry, outcome `cancelled` / `company_owner_cancelled` and the owner-cancelled next action, and exactly one `governance.recovery_cancelled` activity row by a user exists for it. A seeded proposed experiment shows **Stop experiment**; clicking it shows Stopped (database agrees). History: outcome Applied shows the applied soft retirement and no denial; outcome Denied shows the `governance.request_denied` row for the refused reinstatement; an exact-action filter with no match shows "No entries match these filters"; Clear filters restores the list.
+- **Test 2, governance disabled.** A fresh company's settings show mode Disabled, no requests and no runtime recovery section; the native "Require board approval for new hires" toggle and the General description save both persist (company API), and the governance policy stays at revision 0, Disabled.
+- **UI fix found by the test.** After **Apply approved request** the Organization table still said "No retirements" until a reload: the apply mutation invalidated only the requests and recovery queries. `GovernanceSettingsSection.tsx` now invalidates every `["governance", companyId]` read after an apply (retirements, experiments, history, summary, health included), as the policy editor's save already did, plus the native agent queries (G4 review fix below). Fork-owned file, no upstream file touched, no pin affected.
+
+| Check | Result |
+| --- | --- |
+| `PAPERCLIP_PLAYWRIGHT_CHANNEL=chrome npx playwright test --config tests/e2e/playwright.config.ts tests/e2e/governance.spec.ts` (fresh UI build) | Before the UI fix: test 1 failed at "retirement reinstate control" (Organization table showed "No retirements" after apply). After the fix: **2 passed**. The bundled Chromium revision was not downloaded on this machine (`browserType.launch: Executable doesn't exist`), so the installed Chrome channel was used; `npx playwright install chromium` restores the default. |
+| Same with `PAPERCLIP_E2E_SKIP_UI_BUILD=1` after the final spec edits (G1 panel checks added) | **2 passed** (test 1 7.3 s, test 2 2.8 s). |
+| Same with `--repeat-each=3` (4 workers in parallel) | **6 passed**: stable and parallel-safe. |
+| `node scripts/typecheck-test-projects.mjs tests/e2e` | Exit 0. |
+| `node --test scripts/__tests__/e2e-shard.test.mjs` | 26 passed (the new spec needs no serial-list entry). |
+| `npx vitest run src/__tests__/governance-*.test.ts src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts src/__tests__/recovery-deadline-acceptance.test.ts` (in `server/`) | Exit 0: 26 files, 25 passed, 1 skipped (`recovery-deadline-acceptance`, 19 environment-gated); **244 passed**, 19 skipped. |
+| UI: `npx vitest run` over every `ui/src` test file mentioning governance (in `ui/`) | 11 files, **250 passed**. Full `ui` suite: 632 files, 7,630 passed, 1 skipped (an earlier full run alongside the server suites had 1 unrelated load failure that did not repeat). |
+| `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck` | Exit 0 each. No db schema change, so no db build. |
+| SDK source pins | No pinned file changed (`GovernanceSettingsSection.tsx` and `tests/e2e/` are not pinned). |
+| Native suites of touched upstream files | No upstream file touched. |
+| `graphify update .` | Exit 0. |
+
+### G4 review fixes
+
+Four reviewer nits, all verified against the code. No migration, no shared schema change, no upstream file touched, no pinned file changed.
+
+| Finding | Decision |
+| --- | --- |
+| The disposable-database guard only matched the default embedded connection-string shape, which a developer or live instance also has, and never tied the database to the server at `BASE_URL` (`PAPERCLIP_E2E_SERVER_CONFIG ??=` lets an inherited value win) | Fixed. New `tests/e2e/helpers/governance-disposable-db.ts` requires the real path of the config to be exactly `<realpath(os.tmpdir())>/paperclip-e2e-home-<random>/instances/playwright-e2e/config.json` (the mkdtemp home of `playwright.config.ts`; `PAPERCLIP_HOME` itself is not compared because Playwright workers re-evaluate the config and get a new temporary home), the config to describe a `local_trusted`, `loopback`, `127.0.0.1` server on the spec's port, and the embedded loopback database. Before any insert the spec also checks the database contains the company it just created through the API (`assertSameInstance`). Runbook and comment wording now state exactly these checks. |
+| The recovery-cancel assertion also passed when the incident vanished | Fixed. The spec now requires the incident to stay listed with `automatic: false`, `nextRetryAt: null`, outcome `cancelled` / `company_owner_cancelled`, the owner-cancelled next action, and exactly one `governance.recovery_cancelled` activity row with actor type `user` for that incident. |
+| The apply only refreshed `["governance", companyId]`; model, skills, retirement, reinstatement and hire applies also change native agent data the governance panels read through `queryKeys.agents.list(companyId)` | Fixed. `invalidateAfterGovernanceApply` (exported from `GovernanceSettingsSection.tsx`) also invalidates the company agent list and, for agent targets, `queryKeys.agents.detail(id)` and `queryKeys.agents.skills(id)`. |
+| The reviewer could not finish its own e2e run | Re-run with the default bundled Chromium (`npx playwright install chromium`, as CI) and a fresh UI build: 2 passed (below). |
+
+| Check | Result |
+| --- | --- |
+| `npx playwright install chromium && npx playwright test --config tests/e2e/playwright.config.ts tests/e2e/governance.spec.ts --reporter=line` (repo root; bundled Chromium v1234, fresh UI build, port 3199; live service on 3100 not touched) | **2 passed** (46.6 s), exit 0. `playwright install` removed two older unused browser revisions from the local Playwright cache. |
+| `npx vitest run src/__tests__/governance-e2e-db-guard.test.ts` (in `server/`) | 1 file, **6 passed**: the run config is accepted; a missing config, a default-shaped embedded database under `.paperclip/instances/default`, another instance id, a non-temporary home and a nested path, a home outside the temporary directory, another port, an authenticated or non-loopback server, and external databases are refused. The previous regex-only guard accepts the default-shaped configs, so these cases fail against it. |
+| `npx vitest run src/components/GovernanceSettingsSection.test.tsx` (in `ui/`) | 1 file, **2 passed**: an agent-target apply invalidates governance reads, the company agent list, agent detail and skills, not another company's agents; a routine target or unknown request still invalidates governance reads and the company agent list. |
+| UI: `npx vitest run` over every `ui/src` test file mentioning governance plus `ui/src/components/Governance*.test.tsx` (in `ui/`) | 12 files, **252 passed**. |
+| `npx vitest run src/__tests__/governance-*.test.ts src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts src/__tests__/recovery-deadline-acceptance.test.ts` (in `server/`) | First run, alongside the e2e run and the typechecks: 1 failed (`governance-phase3a` "resumes in the safe order…", `socket hang up`), 249 passed; that file alone: 8 passed. Rerun of the whole set alone: exit 0, 27 files, 26 passed, 1 skipped (`recovery-deadline-acceptance`, 19 environment-gated); **250 passed**, 19 skipped (150.7 s). `governance-import-cycle` passed. |
+| `node scripts/typecheck-test-projects.mjs tests/e2e` | Exit 0. |
+| `node --test scripts/__tests__/e2e-shard.test.mjs` | 26 passed. |
+| `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck` | Exit 0 each (the first server run flagged a missing `.js` extension in the new test import; fixed). No db schema change, so no db build. |
+| SDK source pins | No pinned file changed (`GovernanceSettingsSection.tsx`, `tests/e2e/` and the new tests are not pinned); `packages/shared/src/governance.ts` still `13116a39…`. |
+| Native suites of touched upstream files | No upstream file touched. |
+| `graphify update .` | Exit 0. |
+
+## Spec section 15 acceptance traceability (G3)
+
+Done in a parallel track; merged here in G6. Every criterion of `AI_NATIVE_GOVERNANCE_SPEC.md` section 15 (24 scenarios, with 24 split into cross-company, event spoofing and prompt injection, and the required test categories) is mapped to a test, a justified "not applicable" or a recorded limitation in [acceptance-traceability.md](acceptance-traceability.md). G3 added tests and that map only. No production file, schema, OpenAPI route, upstream file or SDK pin changed (decision D3).
+
+- **New suites.** `governance-recovery-safety.integration.test.ts` (12) covers:
+  - an upgraded company that never enabled governance gains no privileged job, governed mutation or tool effect;
+  - forged identity fields;
+  - unknown and repeatedly delayed resets (fixed bounded waits, at most 3 automatic Retries in a row, resets older than 24 hours are stale, resets more than 8 days away are beyond the wait);
+  - crash reconciliation;
+  - throttled resumption across many agents;
+  - credential, completed or cancelled task, paused agent and budget hard stop refusals;
+  - turns with no proven outcome;
+  - prompt injection in lesson and request text.
+
+  `governance-experiment-guardrails.integration.test.ts` (8) covers:
+  - each quality guardrail (rework, human intervention, provider failure share, success) breached without a cost signal;
+  - strict thresholds and owner thresholds;
+  - an insufficient sample winning over a quality breach;
+  - a provider failure regression that waits for the owner;
+  - automatic rollback under the system identity only when pre-authorized.
+- **Decisions.**
+  - D1: the hard budget stop and a human pause reuse native admission. The saved Retry waits and runs exactly once after the agent is resumed or the budget is raised.
+  - D2: an unknown quota reset is never eligible. An unreported rate limit waits exactly one default cooldown, without polling.
+  - D3: no code change was needed.
+- **Limitations L1–L8** (recorded, not fixed): see the [acceptance traceability](acceptance-traceability.md#4-limitations-recorded-not-fixed), the final report Limitations and Remaining work above. G4 closed L6.
+
+| Check | Command (from `server/`) | Result |
+| --- | --- | --- |
+| New guardrail tests | `npx vitest run src/__tests__/governance-experiment-guardrails.integration.test.ts` | 1 file, 8 tests passed |
+| Pause and budget resume tests | `npx vitest run src/__tests__/governance-recovery-safety.integration.test.ts -t "starts no run"` | 2 passed (10 skipped by the filter) |
+| Governance suites and related native suites | `npx vitest run src/__tests__/governance-*.test.ts src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts src/__tests__/recovery-deadline-acceptance.test.ts` | Exit 0; 24 files passed, 1 skipped; 237 tests passed, 19 skipped (the skipped file is `recovery-deadline-acceptance`, L8). At that time the working tree did not contain the G4 and G5 suites yet. |
+| Server typecheck, including test layers | `pnpm typecheck` | Exit 0 |
+| SDK source pins, db build, shared/ui typecheck | – | Not needed: no schema, shared or pinned file changed |
+| `graphify update .` | repository root | Updated |
+
+## Shared governance skill (G5, deliverable 3)
+
+Done in a parallel track; merged here in G6 from [skill-notes.md](skill-notes.md). Decision record: [ADR 009](adr.md#adr-009--shared-governance-skill-delivered-through-the-native-bundled-skill-mechanism).
+
+- **Skill.** `skills/paperclip-governance/SKILL.md` (new) is a concise agent guide. It covers discovery through `search_api` / `call_api` with run credentials and the six agent routes. It covers what each mode allows and the proposal rules: idempotency, `expected…` fields, 5 per 24 hours, one open request per parameters, 24-hour expiry, response states, and refusal codes with 403/409/422 audited as `governance.request_denied`. It covers every request kind with its parameters and proposer scope, provider recovery, experiment and lesson bodies, and lesson text as untrusted data. It includes the "never" list. It states that a rejected, expired or cancelled request is a decision, not to be re-proposed without new evidence. It also states that agents must not create proposals, lessons, experiments or tasks merely to stay active (spec section 9).
+- **Distribution.** The native repo-root `skills/` bundle: `ensureBundledSkills` imports every folder into each company library as `paperclip_bundled`, key `paperclipai/paperclip/paperclip-governance`, read-only. The native mechanism has no conditional skills, so availability is opt-in per agent instead. The skill is not in `PAPERCLIP_CORE_SKILL_KEYS` or `PAPERCLIP_FEEDBACK_SKILL_KEYS`. An agent receives it only when its `desiredSkills` names it. The owner can select it natively or through a governed `agent_set_skills` / `worker_hire` with the key in `experiments.allowedSkillKeys`. While governance is Disabled, the library lists one more read-only skill, its first call returns 403 and it says to stop.
+- **Drift guard.** `governance-skill.test.ts` (new, 5 tests) generates its expectations from the shared schemas. It checks:
+  - the kinds table equals `GOVERNANCE_REQUEST_ACTIONS` with exactly each strict member's fields;
+  - the enum values (metrics, guardrails, lesson kinds, evidence types, modes, request states, auto-apply kinds) appear;
+  - the route table equals the OpenAPI catalog's `agent-*` paths;
+  - every `governance/agent-*` route is in that catalog;
+  - the decision-honouring, no-busywork and audit-status sentences are present;
+  - the default selection never includes the skill.
+- **Code-truth fix.** One new `governance-phase4b` test pins the actual rule: an agent's own `experiment_rollback` proposal also auto-applies at submit in Policy autonomy when pre-authorized and the candidate is still the latest revision. `docs/api/governance.md` was corrected; it said "system decision only". Making the rule system-only is an open owner decision.
+- **No upstream file changed.** The new folder in the upstream-managed `skills/` directory is recorded in the [patch map](upstream-patch-map.md#deliverable-3-shared-governance-skill-g5).
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Skill drift guard | `cd server && npx vitest run src/__tests__/governance-skill.test.ts` | 5/5 passed. Mutation check: removing `expectedRevision` from the `lesson_promote` row fails the test. |
+| Agent rollback auto-apply and governance suites | Part of the G6 verification set below (the G5 track recorded no separate numbers) | See G6 |
+| SDK source pins | – | No pinned file changed |
+
+## Docs accuracy and baseline comparison (G6)
+
+This round is documentation only (`doc/governance/*`). No code, schema, upstream file or pinned file changed.
+
+- **Merged** the G3 check table ([acceptance-traceability.md](acceptance-traceability.md)) and the G5 notes ([skill-notes.md](skill-notes.md)) into this ledger, the capability matrix (new rows Agent guidance and Resource limits, a pointer to the traceability map, and a Shared governance skill section), README (a shared skill section, links, limits), the runbook (an agent guidance bullet, a limits bullet, verification pointers), the patch map (G3, G4, G5 and G6 sections, and new files in upstream-managed directories), and both final reports. Both source files stay as the detailed records.
+- **Stale docs fixed.**
+  - Runbook upgrade: the range was `0515`–`0521` with six tables. It is now `0515`–`0522` with seven tables, verified against `packages/db/src/migrations` and the `pgTable("governance_…")` schema files. The stray mention of the upstream `0514` is removed.
+  - README: the upgrade table gained the missing `0522_living_nighthawk` row.
+  - Patch map: the consolidated list no longer says "uncommitted Phase 5". It now reads Phases 0–5 and F1–F5 committed through `7e7b37ac1`, with G1–G6 in the working tree.
+  - Final reports: the "not committed yet" wording now names this round's G1–G6.
+  - A grep for "not committed", "uncommitted" and "unrelated" found nothing else stale. The remaining hits are historical ledger entries, or the word "unrelated" used in its ordinary sense.
+- **Limitations stated.** Migrations are forward-only, with downgrade guidance in runbook section 7, the README Rollback procedures and both final reports. Mission (per-objective) cost caps and maximum concurrent runs rely on native admission and budgets: native budget scopes are company, agent and project (`BUDGET_SCOPE_TYPES`), and `maxConcurrentRuns` is the per-agent native heartbeat policy, enforced in `heartbeat/queue.ts`.
+- **Baseline comparison.** The Phase 0 selection named only areas for its first row. That row was reconstructed as the six files below. A static count of the test declarations at `755280811` agrees with it, and so does the arithmetic: the five unchanged files plus the cooldown suite at its Phase 0 size give 147. None of the five non-governance files changed since Phase 0 (`git diff 755280811 HEAD`). The native cooldown suite grew from 6 to 13 tests with governance. `provider-failure.test.ts` carries the owner's uncommitted change and was only run, not touched.
+
+| Phase 0 baseline suite (command from the repository root) | Phase 0 (before) | G6 (after) |
+| --- | --- | --- |
+| `pnpm exec vitest run server/src/__tests__/plugin-lifecycle-delivery.test.ts server/src/__tests__/plugin-scheduled-work.test.ts server/src/__tests__/plugin-tool-dispatcher-pluginDbId.test.ts server/src/__tests__/plugin-tenant-isolation.test.ts server/src/__tests__/issue-scheduled-retry-routes.test.ts server/src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts` | 6 files, 147 passed | 6 files, **154 passed**, exit 0 (147 + the 7 governance tests added to the cooldown suite; 131 s) |
+| `pnpm --filter @paperclipai/paperclip-runner exec vitest run src/drivers/provider-failure.test.ts` | 15 passed | **15 passed** |
+| `pnpm exec vitest run server/src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts` | 6 passed | **13 passed** (6 original + 7 added by governance) |
+| `pnpm --filter @paperclipai/server typecheck` | Passed | **Exit 0** |
+| `pnpm exec vitest run server/src/__tests__/plugin-sdk-testing.test.ts server/src/__tests__/tool-gateway-oauth-and-plugins.test.ts` | 2 files, 22 passed | 2 files, **22 passed** |
+
+No baseline test regressed or disappeared. All differences are tests that governance added.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run src/__tests__/governance-*.test.ts src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts src/__tests__/recovery-deadline-acceptance.test.ts` (in `server/`) | Exit 0: 27 files, 26 passed, 1 skipped (`recovery-deadline-acceptance`, 19 environment-gated, L8); **250 passed**, 19 skipped (157 s). It includes the 23 governance suites (G3 `recovery-safety` and `experiment-guardrails`, G5 `skill`, the G4 db guard). Logged stack traces from native wakes after teardown, as before. |
+| `npx vitest run src/__tests__/governance-skill.test.ts src/__tests__/governance-phase4b.integration.test.ts` (in `server/`, G5 check) | 2 files, **22 passed** |
+| `npx vitest run src/components/Governance` (in `ui/`) | 5 files, **22 passed** |
+| `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck` | Exit 0 each. No schema change, so no db build. |
+| SDK source pins | All 603 entries of `tests/runner-e2e/source-sdk-public-inputs.json` equal `git hash-object` (script over every input). The only pinned files changed against `HEAD` are `packages/shared/src/governance.ts` (`13116a39…`) and `index.ts` (`cb9ea028…`), already refreshed in G2. G3, G5 and G6 changed no pinned file. Run `--check` after commit. |
+| Native suites of touched upstream files | No upstream file touched in G6. |
+| `graphify update .` | Exit 0. |
+
+### G6 review fixes (nits)
+
+- **Limitations parity.** English final report section 8 had the audit-search scope (History filter set, 300-character display cut, batched scan) and the policy-preview scope (`rollback_auto_apply_eligible` reported as eligible, not applied) merged into the owner-notifications bullet. They are now two separate bullets, so section 8 matches the Turkish report bullet for bullet (17 bullets each). No content changed.
+- **Turkish subsection order.** `final-report.tr.md` numbered the G6 subsection 3.4 ahead of 3.3. G6 is now 3.3 and the older commit-`4836e45f2` subsection is 3.4. The cross-reference in 3.1 now points to 3.3.
+
+Docs only. The verification set was rerun after the fix:
+
+| Check | Result |
+| --- | --- |
+| Server governance set (same command as above, in `server/`) | Exit 0: 27 files, 26 passed, 1 skipped (`recovery-deadline-acceptance`, L8); **250 passed**, 19 skipped |
+| `graphify update .` | Exit 0. |
+| `npx vitest run src/components/Governance` (in `ui/`) | 5 files, **22 passed** |
+| shared, server, ui typecheck | Exit 0 each. No schema change, so no db build. |
+| SDK source pins | All 603 `inputs` equal `git hash-object`; no pinned file changed. |
+| Native suites of touched upstream files | None touched. |

@@ -36,6 +36,7 @@ import { governedWorkerBoundsDrift } from "./hire-kinds.js";
 import { getGovernancePolicy } from "./policy.js";
 import { GOVERNANCE_KIND_HANDLERS, type KindHandler } from "./request-kinds.js";
 import { activeOwner } from "./requests.js";
+import { recordGovernanceWorkerSuccess } from "./worker-runs.js";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type ReadActor = Parameters<ReturnType<typeof authorizationService>["decideReads"]>[0];
@@ -340,6 +341,7 @@ export function registerGovernanceNotificationWork(db: Db, coordinator: ReturnTy
     },
     check: async entry => {
       await evaluateGovernanceNotifications(db, entry.companyId);
+      recordGovernanceWorkerSuccess("notifications", entry.companyId);
       return { ...entry, dueAt: Date.now() + GOVERNANCE_NOTIFICATION_INTERVAL_MS };
     },
   }, canRun);

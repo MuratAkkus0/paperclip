@@ -7,14 +7,15 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { agents, companies, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
 import {
-  governanceHireDisabledReason, governancePolicySchema, type GovernancePolicy, type GovernancePolicyPreview,
+  DEFAULT_GOVERNANCE_POLICY, governanceHireDisabledReason, governancePolicySchema, type GovernancePolicy, type GovernancePolicyPreview,
+  type GovernancePolicyRevisionHistoryEntry,
 } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import { notFound } from "../../errors.js";
 import { experimentRollbackOpen } from "./experiment-kinds.js";
 import { experimentPendingDecision } from "./experiments.js";
 import { selectStaleGovernedHires } from "./hire-kinds.js";
-import { assertGovernanceOwner, getGovernancePolicy, governancePolicyReferenceIssues } from "./policy.js";
+import { assertGovernanceOwner, getGovernancePolicy, governancePolicyReferenceIssues, listGovernancePolicies } from "./policy.js";
 import { selectStaleGovernanceRequests } from "./request-invalidation.js";
 
 type Preview = GovernancePolicyPreview;
@@ -32,6 +33,25 @@ export function diffGovernancePolicies(before: unknown, after: unknown, prefix =
   }
   if (canonicalJson(before ?? null) === canonicalJson(after ?? null)) return [];
   return [{ path: prefix, before: before ?? null, after: after ?? null }];
+}
+
+const REVISION_HISTORY_LIMIT = 50;
+
+/**
+ * Up to 50 recent policy revisions, newest first, each with its field-level differences from the revision before it
+ * (the same diff the dry-run preview uses). Revision 1 is compared with the built-in default policy. One extra row is
+ * read so the oldest listed revision also has its predecessor. Read-only.
+ */
+export async function listGovernancePolicyRevisionHistory(db: Db, companyId: string): Promise<GovernancePolicyRevisionHistoryEntry[]> {
+  const rows = await listGovernancePolicies(db, companyId, REVISION_HISTORY_LIMIT + 1);
+  return rows.slice(0, REVISION_HISTORY_LIMIT).map((row, index) => {
+    const previous = rows[index + 1];
+    if (previous && previous.revision === row.revision - 1)
+      return { ...row, previousRevision: previous.revision, changes: diffGovernancePolicies(previous.policy, row.policy) };
+    if (row.revision === 1)
+      return { ...row, previousRevision: 0, changes: diffGovernancePolicies({ ...DEFAULT_GOVERNANCE_POLICY }, row.policy) };
+    return { ...row, previousRevision: null, changes: null };
+  });
 }
 
 function modelKey(entry: { adapterType: string; model: string }) {
@@ -184,7 +204,7 @@ export async function previewGovernancePolicy(db: Db, input: {
     if (!detail) return [];
     return [{
       id: row.id, action: detail.action, origin: detail.origin, targetType: detail.targetType, targetId: detail.targetId,
-      approvalId: row.approvalId, policyRevision: row.policyRevision, reason: row.reason as "policy_changed" | "expired",
+      approvalId: row.approvalId, policyRevision: row.policyRevision, reason: row.reason as "policy_changed" | "expired" | "rejected",
       catalogConflict: requestCatalogConflict(after.experiments, detail.action, detail.params ?? {}),
     }];
   });
