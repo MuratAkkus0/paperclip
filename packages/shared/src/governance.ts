@@ -70,3 +70,25 @@ export const governanceRequestSchema = governanceRequestInputSchema.omit({ idemp
 
 export type GovernanceRequestInput = z.infer<typeof governanceRequestInputSchema>;
 export type GovernanceRequest = z.infer<typeof governanceRequestSchema>;
+
+export const governanceObjectiveInputSchema = z.object({
+  expectedRevision: z.number().int().min(0).max(2_147_483_646),
+  plannerAgentId: z.uuid(),
+  metric: z.string().trim().min(1).max(120),
+  target: z.number().positive(),
+  progress: z.number().min(0),
+  deadline: z.iso.datetime(),
+  holdReason: z.enum(["external_dependency", "awaiting_approval", "budget", "provider", "owner_paused"]).nullable(),
+  cooldownMinutes: z.number().int().min(15).max(1440),
+  maxPlanningTasks: z.number().int().min(1).max(10),
+}).strict();
+
+export const governanceObjectiveSchema = governanceObjectiveInputSchema.omit({ expectedRevision: true }).extend({
+  goalId: z.uuid(),
+  revision: z.number().int(),
+  planningCount: z.number().int(),
+  lastPlanningIssueId: z.uuid().nullable(),
+  lastDecision: z.string().nullable(),
+});
+export type GovernanceObjectiveInput = z.infer<typeof governanceObjectiveInputSchema>;
+export type GovernanceObjective = z.infer<typeof governanceObjectiveSchema>;
