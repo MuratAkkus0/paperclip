@@ -3211,3 +3211,4 @@ export {
   type GovernancePolicyRevision,
   type GovernanceRecoveryIncident,
 } from "./governance.js";
+export { governanceRequestInputSchema, governanceRequestSchema, type GovernanceRequestInput, type GovernanceRequest } from "./governance.js";

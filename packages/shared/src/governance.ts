@@ -6,6 +6,11 @@ export const governancePolicySchema = z.object({
   schemaVersion: z.literal(1),
   mode: governanceModeSchema,
   emergencyStop: z.boolean(),
+  recovery: z.object({
+    graceSeconds: z.number().int().min(0).max(900),
+    dailyLimit: z.number().int().min(1).max(50),
+    minSpacingSeconds: z.number().int().min(0).max(300).optional(),
+  }).strict().optional(),
 }).strict();
 
 export const updateGovernancePolicySchema = z.object({
@@ -46,3 +51,22 @@ export const governanceRecoveryIncidentSchema = z.object({
 
 export type GovernancePolicyRevision = z.infer<typeof governancePolicyRevisionSchema>;
 export type GovernanceRecoveryIncident = z.infer<typeof governanceRecoveryIncidentSchema>;
+
+export const governanceRequestInputSchema = z.object({
+  action: z.literal("cancel_provider_recovery"),
+  incidentId: z.uuid(),
+  idempotencyKey: z.uuid(),
+}).strict();
+
+export const governanceRequestSchema = governanceRequestInputSchema.omit({ idempotencyKey: true }).extend({
+  id: z.uuid(),
+  issueId: z.uuid(),
+  sourceRunId: z.uuid(),
+  approvalId: z.uuid().nullable(),
+  state: z.enum(["awaiting_approval", "authorized", "rejected", "expired", "canceled", "succeeded"]),
+  policyRevision: z.number().int(),
+  expiresAt: z.string().datetime(),
+});
+
+export type GovernanceRequestInput = z.infer<typeof governanceRequestInputSchema>;
+export type GovernanceRequest = z.infer<typeof governanceRequestSchema>;
