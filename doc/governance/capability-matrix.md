@@ -22,3 +22,11 @@ Reviewed at fork revision `7b5e5df1a72cd21460a4de0eeb54e70ee5b4b5ce`, with local
 | Learning and skills | Built-in `reflection-coach` and `summarizer`, managed skill SDK | Company agent and skill lifecycle. | Source. Governance lesson promotion and independent evaluation remain unverified. |
 | Soft retirement | No general agent retirement routing contract confirmed | Pausing alone is insufficient to provide draining and assignment guarantees. | Unsupported until routing and outstanding work handling are verified. |
 | Privileged SDK recovery | No native plugin Retry method identified in `PluginIssuesClient` | No plugin machine identity that can safely substitute for missing accountable-user authority. | Unsupported. Keep the existing manual Retry when native recovery refuses. |
+
+## Phase 1 extension
+
+| Operation | Integration | Authority and verification |
+| --- | --- | --- |
+| Propose cancellation of a pending automatic Retry | Scoped governance API discovered by native Runner `search_api` and called by `call_api`. | Active authenticated agent run and visible task assigned to the caller. Embedded PostgreSQL route proof covers wrong owner, native approval denial for agents, request deduplication and exact approval matching. |
+| Apply a governed recovery cancellation | Native `request_board_approval` and `applyGovernanceRequest`. | The company owner who approved the immutable action also applies it. Native Retry and cancellation share the task lock. Integration covers stale policy, changed payload, and concurrent replay. |
+| Bound automatic recovery | Native deadline owner and `assertProviderRecoveryEnabled` at the Retry intent transaction. | Explicit company owner opt-in in Policy autonomy mode. Tests cover reset grace, daily concurrency and one completed mocked successor through the actual heartbeat service. |

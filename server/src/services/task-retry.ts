@@ -249,6 +249,8 @@ type TaskRetryRequest = {
    * unstarted turn, or once a provider usage limit it waited on has reset. */
   initiatedBy?: "restart_recovery" | "provider_limit_reset";
   providerLimitObservedAt?: Date;
+  providerLimitResetAt?: Date;
+  providerLimitNow?: Date;
   providerLimitHoldId?: string;
   prepareChatRetry?: (tx: Db, scope: { companyId: string; issueId: string; agentId: string;
     failedRunId: string; initiatedByUserId: string; retryIntentId?: string }) => Promise<{ actionId: string }>;
@@ -295,7 +297,7 @@ function admitTaskRetry(input: TaskRetryRequest) {
   return writeExecutionControl(input.db, DELIVERY_QUEUES.workspaceRecovery, async tx => {
     const db = tx as unknown as Db;
     if (input.initiatedBy === "provider_limit_reset") {
-      await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, input.companyId)).for("share");
+      await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, input.companyId)).for("no key update");
     }
     const [issue] = await tx.select().from(issues).where(and(eq(issues.companyId, input.companyId),
       eq(issues.id, input.issueId))).for("update");
@@ -318,7 +320,7 @@ function admitTaskRetry(input: TaskRetryRequest) {
     }
     if (input.initiatedBy === "provider_limit_reset") {
       if (!input.providerLimitObservedAt) throw conflict("Provider reset evidence is required for automatic Retry.");
-      await assertProviderRecoveryEnabled(tx, input.companyId, input.providerLimitObservedAt);
+      await assertProviderRecoveryEnabled(tx, input.companyId, input.providerLimitObservedAt, input.providerLimitResetAt, input.providerLimitNow);
       if (input.providerLimitHoldId) {
         const [hold] = await tx.select({ id: issueRecoveryActions.id }).from(issueRecoveryActions).where(and(
           eq(issueRecoveryActions.companyId, input.companyId), eq(issueRecoveryActions.sourceIssueId, issue.id),
@@ -481,6 +483,7 @@ function admitTaskRetry(input: TaskRetryRequest) {
       source: "on_demand", triggerDetail: "manual", reason: "task_retry", idempotencyKey: key,
       requestedByActorType: "user", requestedByActorId: input.actorId,
       status: active || busy ? "coalesced" : "deferred_issue_execution",
+      ...(input.initiatedBy === "provider_limit_reset" ? { requestedAt: sql`clock_timestamp()` } : {}),
       runId: active?.runId ?? (busy ? latest.id : null),
       payload: { issueId: issue.id, taskRetry: intent }, finishedAt: active || busy ? new Date() : null });
     if (chat && !boardMessageOrigin && !intent.queuedChatRequestId && !active && !busy && !savedBoardTurn) {

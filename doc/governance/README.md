@@ -1,6 +1,6 @@
 # AI governance
 
-This fork extends Paperclip's native provider recovery with company-owner controls. The current increment supports Disabled and Observe, a company-wide stop for new automatic post-failure Retry requests, and cancellation of an individual pending automatic Retry.
+This fork extends Paperclip's native provider recovery with company-owner controls. The MVP supports Disabled, Observe, Approval and Policy autonomy, a company-wide stop for new automatic post-failure Retry requests, and cancellation of an individual pending automatic Retry.
 
 ## Upgrade and setup
 
@@ -14,13 +14,17 @@ Run the normal Paperclip upgrade. Migration `0515_glorious_psynapse.sql` creates
 }
 ```
 
-Sign in as an active company owner and open **Company settings → AI governance**. Choose **Enable Observe** to see native provider-limit incidents for tasks you can access. The controls use the authenticated Board session or Paperclip's local-trusted Board authority. Board API keys and agent credentials cannot change the policy.
+Sign in as an active company owner and open **Company settings → AI governance**. Choose **Observe** to see native provider-limit incidents for tasks you can access. The controls use the authenticated Board session or Paperclip's local-trusted Board authority. Board API keys and agent credentials cannot change the policy.
 
-Approval and Policy autonomy modes remain unavailable until the request and execution contracts are implemented. The runtime control does not require a plugin install or a model credential.
+- **Approval** lets agents propose cancellation of a specific pending automatic Retry for a task assigned to them. Open the linked native Board approval, approve it as a company owner, then return to Company settings and apply the approved cancellation. The applying owner must match the approval actor. The approval binds to the task, run, action, policy revision and 24-hour expiry. Changes to the target, approval payload, or policy require a current request.
+- **Policy autonomy** supports the same approval workflow and an independent **Enable bounded recovery** switch. That switch sets a 120-second post-reset grace period, a five-request daily UTC company limit and a 30-second company-wide spacing interval. Owners can configure narrower or wider values within the API schema. Native run admission and attempt limits remain authoritative. The daily cap sends additional incidents to human review.
+- **Disabled** blocks agent governance requests and hides the dashboard. The emergency stop remains independently configurable.
+
+Agents on standard Runner profiles can discover the governance operations through the existing native `search_api` and `call_api` tools. No plugin install or second tool transport is needed. The HTTP routes enforce the current company, active run binding, task visibility and assignee. Ordinary task operations continue through native routes.
 
 Optional agent instructions
 
-> Use native Paperclip tools for ordinary work. An active run can read the company’s governance mode using the agent-policy endpoint and its existing run credential. Respect pending approvals and recovery holds. Continue authorized independent work while waiting, and create work only for an authorized objective.
+> Use native Paperclip tools for ordinary work. Read your governance policy and assigned recovery incidents before proposing cancellation. Use a fresh UUID as the proposal idempotency key and reuse it for delivery retries. Continue authorized independent work while waiting for the owner's decision.
 
 See the [API reference](../../docs/api/governance.md#agent-policy-read).
 

@@ -4,6 +4,7 @@ import type { GovernancePolicy } from "@paperclipai/shared";
 import { ApiError } from "@/api/client";
 import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
+import { NativeSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
 
@@ -16,19 +17,28 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
     retry: (attempt, error) => !(error instanceof ApiError && error.status === 403) && attempt < 2,
   });
   const current = policyQuery.data;
-  const isObserving = current?.policy.mode === "observe";
+  const enabled = Boolean(current && current.policy.mode !== "disabled");
   const recovery = useQuery({
-    queryKey: recoveryKey, queryFn: () => governanceApi.recovery(companyId), enabled: isObserving,
+    queryKey: recoveryKey, queryFn: () => governanceApi.recovery(companyId), enabled,
   });
   const save = useMutation({
     mutationFn: ({ revision, policy }: { revision: number; policy: GovernancePolicy }) =>
       governanceApi.save(companyId, revision, policy),
-    onSuccess: saved => { client.setQueryData(policyKey, saved); },
+    onSuccess: saved => { client.setQueryData(policyKey, saved); void client.invalidateQueries({ queryKey: ["governance", companyId, "requests"] }); },
     onError: () => client.invalidateQueries({ queryKey: policyKey }),
   });
   const cancel = useMutation({
     mutationFn: (id: string) => governanceApi.cancelRecovery(companyId, id),
     onSettled: () => client.invalidateQueries({ queryKey: recoveryKey }),
+  });
+
+  const requestsKey = ["governance", companyId, "requests"];
+  const requests = useQuery({ queryKey: requestsKey, queryFn: () => governanceApi.requests(companyId), enabled });
+  const apply = useMutation({
+    mutationFn: (id: string) => governanceApi.applyRequest(companyId, id),
+    onSettled: async () => {
+      await Promise.all([client.invalidateQueries({ queryKey: requestsKey }), client.invalidateQueries({ queryKey: recoveryKey })]);
+    },
   });
 
   if (policyQuery.error instanceof ApiError && policyQuery.error.status === 403) return null;
@@ -40,17 +50,20 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
       {policyQuery.error && <p role="alert" className="text-sm text-destructive">{describeError(policyQuery.error).body}</p>}
       {current && (
         <>
-          <p className="text-sm text-muted-foreground">
-            {isObserving ? "Observe mode shows native provider recovery activity." : "Governance is disabled for this company."}
-          </p>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-sm">
+              Mode
+              <NativeSelect aria-label="Governance mode" value={current.policy.mode} disabled={save.isPending}
+                onChange={event => save.mutate({ revision: current.revision, policy: {
+                  ...current.policy, mode: event.target.value as GovernancePolicy["mode"],
+                } })}>
+                <option value="disabled">Disabled</option>
+                <option value="observe">Observe</option>
+                <option value="approval">Approval</option>
+                <option value="policy_autonomy">Policy autonomy</option>
+              </NativeSelect>
+            </label>
             {current.revision > 0 && <span className="font-mono text-xs text-muted-foreground">Revision {current.revision}</span>}
-            <Button className="ml-auto" variant={isObserving ? "outline" : "default"} disabled={save.isPending}
-              onClick={() => save.mutate({ revision: current.revision, policy: {
-                ...current.policy, mode: isObserving ? "disabled" : "observe",
-              } })}>
-              {isObserving ? "Disable governance" : "Enable Observe"}
-            </Button>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-muted-foreground">
@@ -65,11 +78,48 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               {current.policy.emergencyStop ? "Allow future automatic retries" : "Stop automatic provider retries"}
             </Button>
           </div>
+          {current.policy.mode === "policy_autonomy" && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                {current.policy.recovery
+                  ? `Automatic recovery waits ${current.policy.recovery.graceSeconds} seconds after reset and allows ${current.policy.recovery.dailyLimit} requests per UTC day.`
+                  : "Native provider recovery limits apply."}
+              </p>
+              <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => {
+                const { recovery, ...policy } = current.policy;
+                save.mutate({ revision: current.revision, policy: recovery ? policy : {
+                  ...policy, recovery: { graceSeconds: 120, dailyLimit: 5, minSpacingSeconds: 30 },
+                } });
+              }}>
+                {current.policy.recovery ? "Use native recovery limits" : "Enable bounded recovery"}
+              </Button>
+            </div>
+          )}
           {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
         </>
       )}
-      {isObserving && (
+      {enabled && (
         <>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">Governance requests</h3>
+            <Button size="sm" variant="outline" onClick={() => void requests.refetch()}>Refresh requests</Button>
+          </div>
+          {requests.error && <p role="alert" className="text-sm text-destructive">{describeError(requests.error).body}</p>}
+          {apply.error && <p role="alert" className="text-sm text-destructive">{describeError(apply.error).body}</p>}
+          {requests.data?.length === 0 && <p className="text-sm text-muted-foreground">No governance requests.</p>}
+          {requests.data?.map(item => (
+            <div key={item.id} className="flex flex-wrap items-center gap-2 border-b border-border pb-2 text-sm">
+              <span>Cancel automatic retry</span>
+              <span className="text-muted-foreground">{item.state.replaceAll("_", " ")}</span>
+              <Link className="underline" to={`/${companyPrefix}/issues/${item.issueId}`}>View affected task</Link>
+              {item.approvalId && <Link className="underline" to={`/${companyPrefix}/approvals/${item.approvalId}`}>Open approval</Link>}
+              {item.state === "authorized" && !current?.policy.emergencyStop && (
+                <Button size="sm" variant="outline" disabled={apply.isPending} onClick={() => apply.mutate(item.id)}>
+                  Apply approved cancellation
+                </Button>
+              )}
+            </div>
+          ))}
           <h3 className="text-sm font-semibold">Runtime recovery</h3>
           {cancel.error && <p role="alert" className="text-sm text-destructive">{describeError(cancel.error).body}</p>}
           {recovery.isPending && <p role="status" className="text-sm text-muted-foreground">Loading incidents…</p>}

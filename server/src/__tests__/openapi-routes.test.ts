@@ -1392,6 +1392,15 @@ describe("openapi routes", () => {
     expect(operation.description).toContain("save_api_response");
   });
 
+  it("describes governance proposals as agent-run tools and keeps owner apply behind a Board session", () => {
+    const { spec } = loadSpecRoutes();
+    const base = "/api/companies/{companyId}/governance";
+    expect(spec.paths[`${base}/agent-requests`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "agent", heartbeatBound: true });
+    expect(spec.paths[`${base}/requests/{requestId}/apply`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
+  });
+
   it("covers the mounted server routes exactly", () => {
     const {
       routes: actualRoutes,

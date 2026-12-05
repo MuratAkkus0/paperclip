@@ -317,3 +317,4 @@ export { companySchemas } from "./company_schemas.js";
 export { boardEvents, scheduledBoardPosts, issueBatchIdempotencyKeys } from "./headless_board.js";
 
 export { governancePolicyRevisions } from "./governance_policy_revisions.js";
+export { governanceRequests } from "./governance_requests.js";

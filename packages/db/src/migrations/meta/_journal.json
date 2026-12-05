@@ -3599,6 +3599,13 @@
       "when": 1796433021116,
       "tag": "0515_glorious_psynapse",
       "breakpoints": true
+    },
+    {
+      "idx": 516,
+      "version": "7",
+      "when": 1796434419265,
+      "tag": "0516_living_master_chief",
+      "breakpoints": true
     }
   ]
 }

@@ -10,7 +10,7 @@ import { assertGovernanceOwner, getGovernancePolicy } from "./policy.js";
 
 type ReadActor = Parameters<ReturnType<typeof authorizationService>["decideReads"]>[0];
 
-export async function listGovernanceRecovery(db: Db, companyId: string, actor: ReadActor) {
+export async function listGovernanceRecovery(db: Db, companyId: string, actor: ReadActor, agentId?: string) {
   const rows = await db.select({
     id: issueRecoveryActions.id,
     issueId: issues.id,
@@ -35,6 +35,7 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
     ))
     .where(and(eq(issueRecoveryActions.companyId, companyId),
       eq(issueRecoveryActions.kind, "active_run_watchdog"),
+      agentId ? eq(issues.assigneeAgentId, agentId) : undefined,
       eq(issueRecoveryActions.cause, NATIVE_PROVIDER_USAGE_LIMIT)))
     .orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(100);
   if (!rows.length) return [];
@@ -56,51 +57,64 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
 }
 
 export async function cancelGovernanceRecovery(db: Db, input: { companyId: string; userId: string; actionId: string }, actor: ReadActor) {
-  const { companyId, userId, actionId } = input;
+  const { companyId, userId } = input;
   const publication = await db.transaction(async tx => {
     await assertGovernanceOwner(tx, companyId, userId, true);
-    if ((await getGovernancePolicy(tx, companyId)).policy.mode !== "observe")
-      throw forbidden("Enable Observe to manage provider recovery.");
-    const [target] = await tx.select({ issueId: issueRecoveryActions.sourceIssueId }).from(issueRecoveryActions)
-      .where(and(eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.id, actionId),
-        eq(issueRecoveryActions.kind, "active_run_watchdog"), eq(issueRecoveryActions.cause, NATIVE_PROVIDER_USAGE_LIMIT)));
-    if (!target) throw notFound("Recovery incident not found");
-    const [issue] = await tx.select({ id: issues.id, projectId: issues.projectId }).from(issues)
-      .where(and(eq(issues.companyId, companyId), eq(issues.id, target.issueId))).for("update");
-    if (!issue) throw notFound("Recovery incident not found");
-    const [access] = await authorizationService(tx).decideReads(actor, [{
-      type: "issue", companyId, issueId: issue.id, projectId: issue.projectId,
-    }]);
-    if (!access?.allowed) throw notFound("Recovery incident not found");
-
-    const [action] = await tx.select().from(issueRecoveryActions).where(and(
-      eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.id, actionId),
-      eq(issueRecoveryActions.sourceIssueId, issue.id),
-    )).for("update");
-    const runId = action?.evidence.runId;
-    const prior = action?.evidence.providerLimitResume as { state?: unknown } | undefined;
-    if (prior?.state === "cancelled") return null;
-    if (action?.status !== "active" || typeof runId !== "string" || prior)
-      throw conflict("This provider recovery is no longer waiting.");
-
-    const [receipt] = await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
-      eq(agentWakeupRequests.companyId, companyId),
-      eq(agentWakeupRequests.idempotencyKey, `task-retry:${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${runId}`),
-    )).limit(1);
-    if (receipt) throw conflict("The automatic Retry has already been requested.");
-
-    const now = new Date();
-    const outcome = { state: "cancelled", decidedAt: now.toISOString(), reason: "company_owner_cancelled" };
-    await notifyDeliveryWork(tx, DELIVERY_QUEUES.providerLimitResume, JSON.stringify({ companyId }));
-    await tx.update(issueRecoveryActions).set({
-      evidence: { ...action.evidence, providerLimitResume: outcome },
-      nextAction: "The company owner cancelled automatic recovery. Retry the task when provider capacity is available.",
-      updatedAt: now,
-    }).where(and(eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.id, actionId)));
-    return (await persistActivity(tx as unknown as Db, {
-      companyId, actorType: "user", actorId: userId, action: "governance.recovery_cancelled",
-      entityType: "issue", entityId: issue.id, details: { actionId, runId },
-    })).publication;
+    if ((await getGovernancePolicy(tx, companyId)).policy.mode === "disabled")
+      throw forbidden("Enable governance to manage provider recovery.");
+    return cancelRecoveryInTransaction(tx, input, actor);
   });
   if (publication) publishActivity(publication);
+}
+
+type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+export async function cancelRecoveryInTransaction(tx: Transaction, input: {
+  companyId: string; userId: string; actionId: string; sourceRunId?: string; issueId?: string; agentId?: string;
+}, actor: ReadActor) {
+  const { companyId, userId, actionId } = input;
+  const [target] = await tx.select({ issueId: issueRecoveryActions.sourceIssueId }).from(issueRecoveryActions)
+    .where(and(eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.id, actionId),
+      eq(issueRecoveryActions.kind, "active_run_watchdog"), eq(issueRecoveryActions.cause, NATIVE_PROVIDER_USAGE_LIMIT)));
+  if (!target || (input.issueId && input.issueId !== target.issueId)) throw notFound("Recovery incident not found");
+  const [issue] = await tx.select({ id: issues.id, projectId: issues.projectId, agentId: issues.assigneeAgentId, status: issues.status }).from(issues)
+    .where(and(eq(issues.companyId, companyId), eq(issues.id, target.issueId))).for("update");
+  if (!issue) throw notFound("Recovery incident not found");
+  if (input.agentId && (issue.agentId !== input.agentId || ["done", "cancelled"].includes(issue.status)))
+    throw conflict("The approved task changed.");
+  const [access] = await authorizationService(tx).decideReads(actor, [{
+    type: "issue", companyId, issueId: issue.id, projectId: issue.projectId,
+  }]);
+  if (!access?.allowed) throw notFound("Recovery incident not found");
+
+  const [action] = await tx.select().from(issueRecoveryActions).where(and(
+    eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.id, actionId),
+    eq(issueRecoveryActions.sourceIssueId, issue.id),
+  )).for("update");
+  const runId = action?.evidence.runId;
+  const prior = action?.evidence.providerLimitResume as { state?: unknown } | undefined;
+  if (input.sourceRunId && (runId !== input.sourceRunId || prior))
+    throw conflict("The approved recovery incident changed.");
+  if (prior?.state === "cancelled") return null;
+  if (action?.status !== "active" || typeof runId !== "string" || prior)
+    throw conflict("This provider recovery is no longer waiting.");
+
+  const [receipt] = await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, companyId),
+    eq(agentWakeupRequests.idempotencyKey, `task-retry:${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${runId}`),
+  )).limit(1);
+  if (receipt) throw conflict("The automatic Retry has already been requested.");
+
+  const now = new Date();
+  const outcome = { state: "cancelled", decidedAt: now.toISOString(), reason: "company_owner_cancelled" };
+  await notifyDeliveryWork(tx, DELIVERY_QUEUES.providerLimitResume, JSON.stringify({ companyId }));
+  await tx.update(issueRecoveryActions).set({
+    evidence: { ...action.evidence, providerLimitResume: outcome },
+    nextAction: "The company owner cancelled automatic recovery. Retry the task when provider capacity is available.",
+    updatedAt: now,
+  }).where(and(eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.id, actionId)));
+  return (await persistActivity(tx as unknown as Db, {
+    companyId, actorType: "user", actorId: userId, action: "governance.recovery_cancelled",
+    entityType: "issue", entityId: issue.id, details: { actionId, runId },
+  })).publication;
 }

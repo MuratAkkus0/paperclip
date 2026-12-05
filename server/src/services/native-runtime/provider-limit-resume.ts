@@ -106,7 +106,8 @@ export async function readNativeUsageLimitReset(
     if (failure?.phase !== "startup" || !settledAt) return null;
     observedAt = settledAt;
   }
-  if (!failure || !LIMIT_CATEGORIES.includes(failure.category)) return null;
+  if (!failure || !LIMIT_CATEGORIES.includes(failure.category) ||
+      failure.providerCode === "insufficient_quota" || failure.providerCode === "billing_hard_limit_reached") return null;
   const typed = failure.retryAt ? new Date(failure.retryAt) : null;
   const reported = typed && Number.isFinite(typed.getTime()) ? typed : parseProviderQuotaClockReset(failure.message, observedAt);
   // An exhausted allowance without a reset still needs a person; a rate limit passes by itself.
@@ -193,6 +194,7 @@ const NOT_RETRIED = {
   retry_stale: "a newer run exists",
   retry_refused: "Retry was not allowed for the accountable user",
   reset_stale: "the reset passed more than a day ago",
+  governance_recovery_daily_limit: "the company automatic recovery daily limit was reached",
   governance_recovery_stopped: "the company owner stopped automatic provider recovery",
 } as const;
 type NotRetriedReason = keyof typeof NOT_RETRIED;
@@ -275,7 +277,7 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
     const receipt = await requestTaskRetry({ db, companyId: run.companyId, issueId, actorId,
       actorSource: actorId === "local-board" ? "local_implicit" : "session",
       idempotencyKey: `${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${run.id}`, observedRunId: run.id,
-      initiatedBy: "provider_limit_reset", providerLimitObservedAt: reset.observedAt, providerLimitHoldId: action.id,
+      initiatedBy: "provider_limit_reset", providerLimitObservedAt: reset.observedAt, providerLimitHoldId: action.id, providerLimitResetAt: reset.resetAt, providerLimitNow: now,
       prepareChatRetry: input.prepareChatRetry });
     if (!receipt.accepted || !receipt.requestId) return done("retry_stale");
     await settle(db, action.id, { state: "requested", requestId: receipt.requestId, resetAt: reset.resetAt.toISOString(),
@@ -284,9 +286,11 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
   } catch (error) {
     // Authority or conversation checks refused it; the visible Retry remains.
     if (!(error instanceof HttpError)) throw error;
-    const code = (error.details as { code?: string } | undefined)?.code;
-    if (code === "governance_recovery_stopped")
-      return done("governance_recovery_stopped");
+    const detail = error.details as { code?: string; waitUntil?: string } | undefined;
+    const code = detail?.code;
+    if (code === "governance_recovery_stopped" || code === "governance_recovery_daily_limit") return done(code);
+    if (code === "governance_recovery_grace" && detail?.waitUntil)
+      return { requested: false, waitUntil: new Date(detail.waitUntil) };
     if (code === "provider_recovery_hold_changed") return { requested: false, reason: "not_waiting" };
     logger.info({ runId: run.id, status: error.status }, "provider limit reset left for an explicit Retry");
     return done("retry_refused", { status: error.status });

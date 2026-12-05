@@ -1,12 +1,13 @@
-import { and, asc, desc, eq, gt, sql } from "drizzle-orm";
-import { companies, companyMemberships, governancePolicyRevisions, type Db } from "@paperclipai/db";
+import { and, asc, desc, eq, gt, like, sql } from "drizzle-orm";
+import { agentWakeupRequests, companies, companyMemberships, governancePolicyRevisions, type Db } from "@paperclipai/db";
 import {
   DEFAULT_GOVERNANCE_POLICY,
   governancePolicySchema,
   type GovernancePolicy,
   type GovernancePolicyRevision,
 } from "@paperclipai/shared";
-import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
+import { conflict, forbidden, notFound } from "../../errors.js";
+import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
 
 export async function assertGovernanceOwner(db: Pick<Db, "select">, companyId: string, userId: string, lock = false) {
@@ -50,7 +51,8 @@ export async function listGovernancePolicies(db: Db, companyId: string) {
 }
 
 /** Called under the same company lock as policy writes and before a new Retry is committed. */
-export async function assertProviderRecoveryEnabled(db: Pick<Db, "select">, companyId: string, observedAt: Date) {
+export async function assertProviderRecoveryEnabled(db: Pick<Db, "select">, companyId: string, observedAt: Date,
+  resetAt?: Date, now = new Date()) {
   const current = await getGovernancePolicy(db, companyId);
   if (current.revision === 0) return;
   if (current.policy.emergencyStop)
@@ -59,21 +61,37 @@ export async function assertProviderRecoveryEnabled(db: Pick<Db, "select">, comp
     .from(governancePolicyRevisions).where(and(eq(governancePolicyRevisions.companyId, companyId),
       sql`${governancePolicyRevisions.policy}->'emergencyStop' = 'true'::jsonb`))
     .orderBy(desc(governancePolicyRevisions.revision)).limit(1);
-  if (!stop) return;
-  const [resume] = await db.select({ authorizedAt: governancePolicyRevisions.authorizedAt })
+  const [resume] = stop ? await db.select({ authorizedAt: governancePolicyRevisions.authorizedAt })
     .from(governancePolicyRevisions).where(and(eq(governancePolicyRevisions.companyId, companyId),
       gt(governancePolicyRevisions.revision, stop.revision)))
-    .orderBy(asc(governancePolicyRevisions.revision)).limit(1);
-  if (!resume || observedAt < resume.authorizedAt)
+    .orderBy(asc(governancePolicyRevisions.revision)).limit(1) : [];
+  if (stop && (!resume || observedAt < resume.authorizedAt))
     throw conflict("Automatic provider recovery was stopped by the company owner.", { code: "governance_recovery_stopped" });
+  const recovery = current.policy.mode === "policy_autonomy" ? current.policy.recovery : undefined;
+  if (!recovery || !resetAt) return;
+  const waitUntil = new Date(resetAt.getTime() + recovery.graceSeconds * 1000);
+  if (now < waitUntil)
+    throw conflict("The company recovery grace period has not ended.", { code: "governance_recovery_grace", waitUntil: waitUntil.toISOString() });
+  const windowStart = new Date(now);
+  windowStart.setUTCHours(0, 0, 0, 0);
+  const receipts = await db.select({ requestedAt: agentWakeupRequests.requestedAt }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, companyId), gt(agentWakeupRequests.requestedAt, windowStart),
+    like(agentWakeupRequests.idempotencyKey, "task-retry:provider-limit-reset:%"),
+  )).orderBy(desc(agentWakeupRequests.requestedAt)).limit(recovery.dailyLimit);
+  if (receipts.length >= recovery.dailyLimit)
+    throw conflict("The company automatic recovery daily limit is reached.", { code: "governance_recovery_daily_limit" });
+  if (recovery.minSpacingSeconds && receipts[0]) {
+    const next = new Date(receipts[0].requestedAt.getTime() + recovery.minSpacingSeconds * 1000);
+    if (now < next)
+      throw conflict("Another company recovery recently started.", { code: "governance_recovery_grace", waitUntil: next.toISOString() });
+  }
+
 }
 
 export async function saveGovernancePolicy(db: Db, input: {
   companyId: string; userId: string; expectedRevision: number; policy: GovernancePolicy;
 }) {
   const policy = governancePolicySchema.parse(input.policy);
-  if (policy.mode === "approval" || policy.mode === "policy_autonomy")
-    throw unprocessable("This installation currently supports Disabled and Observe.");
 
   const result = await db.transaction(async tx => {
     await assertGovernanceOwner(tx, input.companyId, input.userId, true);
@@ -83,6 +101,7 @@ export async function saveGovernancePolicy(db: Db, input: {
     const previous = await getGovernancePolicy(tx, input.companyId);
     if (previous.revision !== input.expectedRevision)
       throw conflict("Governance policy changed. Reload the latest revision and retry.");
+    await notifyDeliveryWork(tx, DELIVERY_QUEUES.providerLimitResume, JSON.stringify({ companyId: input.companyId }));
     const [revision] = await tx.insert(governancePolicyRevisions).values({
       companyId: input.companyId,
       revision: previous.revision + 1,

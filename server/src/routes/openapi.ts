@@ -1,5 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
-import { governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, updateGovernancePolicySchema } from "@paperclipai/shared";
+import { governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -1920,7 +1920,7 @@ function applyDocumentFixups(document: any): any {
         operation.security = [{[BOARD_SESSION_AUTH_SCHEME]: []}];
         operation["x-paperclip-authorization"] = {actor: "board", sessionBound: true};
       }
-      if (path === `${governancePath}/agent-policy`) {
+      if (path.startsWith(`${governancePath}/agent-`)) {
         operation.security = [securityRequirement(AGENT_RUN_AUTH_SCHEME)];
         operation["x-paperclip-authorization"] = { actor: "agent", heartbeatBound: true };
       } else if (path === governancePath || path.startsWith(`${governancePath}/`)) {
@@ -14426,7 +14426,7 @@ const governanceParams = z.object({ companyId: z.string().uuid() });
 for (const [suffix, summary, result] of [
   ["", "Get the current company governance policy", governancePolicyRevisionSchema],
   ["/revisions", "List recent governance policy revisions", z.array(governancePolicyRevisionSchema)],
-  ["/recovery", "List visible native provider recovery incidents in Observe mode", z.array(governanceRecoveryIncidentSchema)],
+  ["/recovery", "List visible native provider recovery incidents", z.array(governanceRecoveryIncidentSchema)],
 ] as const) {
   registry.registerPath({ method: "get", path: governancePath + suffix, tags: ["companies"],
     summary, description: "Requires an authenticated company owner session.", request: { params: governanceParams },
@@ -14447,6 +14447,23 @@ registry.registerPath({ method: "get", path: governancePath + "/agent-policy", t
   request: { params: governanceParams },
   responses: { 200: r.ok(z.object({ revision: z.number().int(), mode: governanceModeSchema, emergencyStop: z.boolean() })),
     400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+
+for (const [suffix, description, item] of [
+  ["agent-recovery", "List provider-recovery incidents for tasks assigned to this active agent run's agent.", governanceRecoveryIncidentSchema],
+  ["agent-requests", "Read governance requests submitted by this active agent run's agent.", governanceRequestSchema],
+  ["requests", "List visible governance requests for a company owner.", governanceRequestSchema],
+] as const) {
+  registry.registerPath({ method: "get", path: `${governancePath}/${suffix}`, tags: ["companies"], summary: description,
+    request: { params: governanceParams }, responses: { 200: r.ok(z.array(item)), 403: r.forbidden } });
+}
+registry.registerPath({ method: "post", path: governancePath + "/agent-requests", tags: ["companies"],
+  summary: "Submit an exact provider recovery cancellation proposal for native Board approval",
+  request: { params: governanceParams, body: jsonBody(governanceRequestInputSchema) },
+  responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+registry.registerPath({ method: "post", path: governancePath + "/requests/{requestId}/apply", tags: ["companies"],
+  summary: "Apply a current governance request approved by the authenticated company owner",
+  request: { params: governanceParams.extend({ requestId: z.string().uuid() }) },
+  responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
 
 export function buildOpenApiDocument(): any {
   return applyPluginSettingsVisibility(applyDocumentFixups({
