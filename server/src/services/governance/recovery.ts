@@ -6,8 +6,12 @@ import { conflict, forbidden, notFound } from "../../errors.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
 import { authorizationService } from "../authorization.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
-import { NATIVE_PROVIDER_USAGE_LIMIT, PROVIDER_LIMIT_RESUME_KEY_PREFIX } from "../native-runtime/provider-limit-resume.js";
+import {
+  countRecentAutomaticResumes, holdStartupLimit, NATIVE_PROVIDER_USAGE_LIMIT, PROVIDER_LIMIT_RESUME_KEY_PREFIX,
+  readNativeUsageLimitReset,
+} from "../native-runtime/provider-limit-resume.js";
 import { assertGovernanceOwner, getGovernancePolicy } from "./policy.js";
+import { hasRecoveryConfiguration, recoveryDelaySeconds, recoveryRefusal } from "./recovery-policy.js";
 
 type ReadActor = Parameters<ReturnType<typeof authorizationService>["decideReads"]>[0];
 
@@ -31,10 +35,13 @@ const retryRuns = alias(heartbeatRuns, "governance_recovery_retry_runs");
 export async function listGovernanceRecovery(db: Db, companyId: string, actor: ReadActor, agentId?: string) {
   const { policy } = await getGovernancePolicy(db, companyId);
   const graceSeconds = policy.mode === "policy_autonomy" && policy.recovery ? policy.recovery.graceSeconds : null;
+  // Recovery configuration (spec 9.5): only when the owner set an optional field, so the view is unchanged otherwise.
+  const configured = policy.mode === "policy_autonomy" && hasRecoveryConfiguration(policy.recovery) ? policy.recovery : null;
   const rows = await db.select({
     id: issueRecoveryActions.id,
     issueId: issues.id,
     projectId: issues.projectId,
+    assigneeAgentId: issues.assigneeAgentId,
     state: issueRecoveryActions.status,
     runId: sql<string | null>`${issueRecoveryActions.evidence}->>'runId'`,
     resetAt: sql<string | null>`${issueRecoveryActions.evidence}->>'providerLimitResetAt'`,
@@ -44,6 +51,11 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
     resultReason: sql<string | null>`${issueRecoveryActions.evidence}#>>'{providerLimitResume,reason}'`,
     resultDecidedAt: sql<string | null>`coalesce(${issueRecoveryActions.evidence}#>>'{providerLimitResume,decidedAt}', ${issueRecoveryActions.evidence}#>>'{providerLimitResume,requestedAt}')`,
     errorCode: sourceRuns.errorCode,
+    evidence: issueRecoveryActions.evidence,
+    sourceRunId: sourceRuns.id,
+    sourceRunResult: sourceRuns.resultJson,
+    sourceRunFinishedAt: sourceRuns.finishedAt,
+    sourceRunUpdatedAt: sourceRuns.updatedAt,
     attemptCount: issueRecoveryActions.attemptCount,
     maxAttempts: issueRecoveryActions.maxAttempts,
     lastAttemptAt: issueRecoveryActions.lastAttemptAt,
@@ -75,10 +87,35 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
   const decisions = await authorizationService(db).decideReads(actor, rows.map(row => ({
     type: "issue", companyId, issueId: row.issueId, projectId: row.projectId,
   })));
+  // The pending attempt's number (earlier automatic Retries in a row + 1), read the same way native recovery counts it.
+  const policyView = new Map<string, { delaySeconds: number; refusal: string | null }>();
+  if (configured) {
+    for (const [index, row] of rows.entries()) {
+      if (!decisions[index]?.allowed || !row.automatic || row.result || row.state !== "active" || row.retryRequestId) continue;
+      const priorAttempts = row.assigneeAgentId
+        ? await countRecentAutomaticResumes(db, { companyId, agentId: row.assigneeAgentId, issueId: row.issueId }) : 0;
+      const delaySeconds = recoveryDelaySeconds(configured, row.id, priorAttempts + 1);
+      // The same evidence and rules admission uses (assertProviderRecoveryEnabled): the failed run's provider failure
+      // class and time, judged at the earliest moment the Retry can be admitted (reset + delay, or now if later).
+      const reset = row.sourceRunId ? await readNativeUsageLimitReset(db, {
+        id: row.sourceRunId, companyId, resultJson: row.sourceRunResult, finishedAt: row.sourceRunFinishedAt,
+        updatedAt: row.sourceRunUpdatedAt ?? undefined,
+      }, holdStartupLimit(row.evidence)) : null;
+      // Without readable reset evidence native recovery settles reset_unknown before governance decides; predict nothing.
+      const refusal = reset ? recoveryRefusal(configured, {
+        agentId: row.assigneeAgentId, failureClass: reset.failureClass, priorAttempts, observedAt: reset.observedAt,
+        now: new Date(Math.max(Date.now(), reset.resetAt.getTime() + delaySeconds * 1000)),
+      }) : null;
+      policyView.set(row.id, { delaySeconds, refusal });
+    }
+  }
   return rows.flatMap((row, index): GovernanceRecoveryIncident[] => {
     if (!decisions[index]?.allowed) return [];
     const automatic = row.automatic && !row.result;
-    const next = nextAutomaticRetry({ automatic, state: row.state, resetAt: row.resetAt, retryRequestId: row.retryRequestId }, graceSeconds);
+    const view = policyView.get(row.id);
+    const next = view?.refusal ? { at: null, basis: null }
+      : nextAutomaticRetry({ automatic, state: row.state, resetAt: row.resetAt, retryRequestId: row.retryRequestId },
+        view ? view.delaySeconds : graceSeconds);
     return [{
       id: row.id, issueId: row.issueId, kind: NATIVE_PROVIDER_USAGE_LIMIT,
       runId: row.runId, state: row.state, errorCode: row.errorCode ?? null,
@@ -91,6 +128,7 @@ export async function listGovernanceRecovery(db: Db, companyId: string, actor: R
       retryRunStatus: row.retryRunStatus ?? null,
       outcome: row.result ? { state: row.result, reason: row.resultReason, decidedAt: row.resultDecidedAt } : null,
       nextAction: row.nextAction, updatedAt: row.updatedAt.toISOString(),
+      ...(configured ? { policyDelaySeconds: view && !view.refusal ? view.delaySeconds : null, policyRefusal: view?.refusal ?? null } : {}),
     }];
   });
 }

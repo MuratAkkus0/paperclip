@@ -10,6 +10,7 @@ import {
   governanceHireDisabledReason, type GovernanceCoverage, type GovernanceCoverageAction, type GovernancePolicy,
 } from "@paperclipai/shared";
 import { governedWorkerBoundsDrift } from "./hire-kinds.js";
+import { requiredCoverageStatus } from "./retirement-state.js";
 
 export async function governanceCoverage(db: Pick<Db, "select">, companyId: string, policy: GovernancePolicy): Promise<GovernanceCoverage> {
   const [company] = await db.select({ requireBoardApprovalForNewAgents: companies.requireBoardApprovalForNewAgents })
@@ -89,5 +90,8 @@ export async function governanceCoverage(db: Pick<Db, "select">, companyId: stri
       bypasses: [],
     },
   ];
-  return { workerCreationGoverned, assignmentsEnforced, actions };
+  // Absent policy.requiredCoverage: the report is unchanged (no requiredCoverage key).
+  if (!policy.requiredCoverage) return { workerCreationGoverned, assignmentsEnforced, actions };
+  const requiredCoverage = await requiredCoverageStatus(db, companyId, policy.requiredCoverage);
+  return { workerCreationGoverned, assignmentsEnforced, actions, requiredCoverage };
 }

@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, inArray, isNull, like, sql } from "drizzle-orm"
 import { agents, agentWakeupRequests, companies, companyMemberships, companySkills, governanceNotifications, governancePolicyRevisions, type Db } from "@paperclipai/db";
 import {
   DEFAULT_GOVERNANCE_POLICY,
+  GOVERNANCE_REQUEST_ACTIONS,
   governancePolicySchema,
   type GovernancePolicy,
   type GovernancePolicyRevision,
@@ -11,6 +12,7 @@ import { notifyGovernanceObjectives } from "./objective-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
 import { invalidateStaleGovernanceRequests } from "./request-invalidation.js";
+import { GOVERNANCE_RECOVERY_REFUSALS, recoveryDelaySeconds, recoveryRefusal } from "./recovery-policy.js";
 
 export async function assertGovernanceOwner(db: Pick<Db, "select">, companyId: string, userId: string, lock = false) {
   const membership = db.select({ id: companyMemberships.id }).from(companyMemberships).where(and(
@@ -52,9 +54,15 @@ export async function listGovernancePolicies(db: Db, companyId: string, limit = 
   return rows.map(projectPolicy);
 }
 
+/** The automatic Retry's incident facts the recovery configuration (spec 9.5) decides on. All optional. */
+export type ProviderRecoveryContext = {
+  /** The native usage-limit hold (incident) id: the stable jitter key. */
+  holdId?: string; agentId?: string | null; failureClass?: string; priorAttempts?: number;
+};
+
 /** Called under the same company lock as policy writes and before a new Retry is committed. */
 export async function assertProviderRecoveryEnabled(db: Pick<Db, "select">, companyId: string, observedAt: Date,
-  resetAt?: Date, now = new Date()) {
+  resetAt?: Date, now = new Date(), context: ProviderRecoveryContext = {}) {
   const current = await getGovernancePolicy(db, companyId);
   if (current.revision === 0) return;
   if (current.policy.emergencyStop)
@@ -71,7 +79,11 @@ export async function assertProviderRecoveryEnabled(db: Pick<Db, "select">, comp
     throw conflict("Automatic provider recovery was stopped by the company owner.", { code: "governance_recovery_stopped" });
   const recovery = current.policy.mode === "policy_autonomy" ? current.policy.recovery : undefined;
   if (!recovery || !resetAt) return;
-  const waitUntil = new Date(resetAt.getTime() + recovery.graceSeconds * 1000);
+  // Recovery configuration: absent fields refuse nothing and add no wait beyond graceSeconds.
+  const refusal = recoveryRefusal(recovery, { ...context, observedAt, now });
+  if (refusal) throw conflict(GOVERNANCE_RECOVERY_REFUSALS[refusal], { code: refusal });
+  const delaySeconds = recoveryDelaySeconds(recovery, context.holdId, (context.priorAttempts ?? 0) + 1);
+  const waitUntil = new Date(resetAt.getTime() + delaySeconds * 1000);
   if (now < waitUntil)
     throw conflict("The company recovery grace period has not ended.", { code: "governance_recovery_grace", waitUntil: waitUntil.toISOString() });
   const windowStart = new Date(now);
@@ -91,7 +103,7 @@ export async function assertProviderRecoveryEnabled(db: Pick<Db, "select">, comp
 }
 
 export type GovernancePolicyReferenceIssue = {
-  code: "unknown_protected_agents" | "unknown_skill_keys"; path: string; message: string; details: Record<string, unknown>;
+  code: "unknown_protected_agents" | "unknown_skill_keys" | "unknown_recovery_excluded_agents" | "unknown_coverage_agents" | "unknown_request_kinds"; path: string; message: string; details: Record<string, unknown>;
 };
 
 /**
@@ -124,7 +136,41 @@ export async function governancePolicyReferenceIssues(db: Pick<Db, "select">, co
     if (unknown.length) issues.push({ code: "unknown_skill_keys", path: "experiments.allowedSkillKeys",
       message: "Experiment skills must be company skills.", details: { unknownSkillKeys: unknown } });
   }
+  // Newly added recovery exclusions must be agents of this company (kept ids are carried as-is).
+  const previouslyExcluded = new Set(previous.recovery?.excludedAgentIds ?? []);
+  const addedExcluded = (policy.recovery?.excludedAgentIds ?? []).filter(id => !previouslyExcluded.has(id));
+  if (addedExcluded.length) {
+    const found = await db.select({ id: agents.id }).from(agents)
+      .where(and(eq(agents.companyId, companyId), inArray(agents.id, addedExcluded)));
+    const unknown = addedExcluded.filter(id => !found.some(row => row.id === id));
+    if (unknown.length) issues.push({ code: "unknown_recovery_excluded_agents", path: "recovery.excludedAgentIds",
+      message: "Agents excluded from automatic recovery must belong to this company.", details: { unknownAgentIds: unknown } });
+  }
+  // Newly added required coverage agents must be agents of this company (kept ids are carried as-is).
+  const previousCoverage = new Set((previous.requiredCoverage ?? []).flatMap(entry => entry.agentIds ?? []));
+  const addedCoverage = [...new Set((policy.requiredCoverage ?? []).flatMap(entry => entry.agentIds ?? []))]
+    .filter(id => !previousCoverage.has(id));
+  if (addedCoverage.length) {
+    const found = await db.select({ id: agents.id }).from(agents)
+      .where(and(eq(agents.companyId, companyId), inArray(agents.id, addedCoverage)));
+    const unknown = addedCoverage.filter(id => !found.some(row => row.id === id));
+    if (unknown.length) issues.push({ code: "unknown_coverage_agents", path: "requiredCoverage",
+      message: "Required coverage agents must belong to this company.", details: { unknownAgentIds: unknown } });
+  }
+  // Newly added request kind rules must name registered request kinds (kept keys are carried as-is).
+  const previousKinds = new Set(Object.keys(previous.requestKinds ?? {}));
+  const registered = new Set<string>(GOVERNANCE_REQUEST_ACTIONS);
+  const unknownKinds = Object.keys(policy.requestKinds ?? {}).filter(kind => !previousKinds.has(kind) && !registered.has(kind));
+  if (unknownKinds.length) issues.push({ code: "unknown_request_kinds", path: "requestKinds",
+    message: "Request kind rules must name registered governance request kinds.", details: { unknownKinds } });
   return issues;
+}
+
+/** Non-identifying audit summary of policy.requestKinds: per kind, whether it is allowed and how many roles it lists. */
+function requestKindsSummary(policy: GovernancePolicy) {
+  return Object.keys(policy.requestKinds ?? {}).sort().map(kind => ({
+    kind, allowed: policy.requestKinds![kind]!.allowed !== false, requesterRoleCount: policy.requestKinds![kind]!.requesterRoles?.length ?? 0,
+  }));
 }
 
 export async function saveGovernancePolicy(db: Db, input: {
@@ -172,7 +218,19 @@ export async function saveGovernancePolicy(db: Db, input: {
       details: { beforeRevision: previous.revision, afterRevision: revision.revision,
         mode: policy.mode, emergencyStop: policy.emergencyStop, autoApplyKinds: policy.autoApply?.kinds ?? [],
         protectedAgentIds: policy.protectedAgentIds ?? [], experiments: policy.experiments ?? null, hire: policy.hire ?? null,
-        evolution: policy.evolution ?? null },
+        evolution: policy.evolution ?? null,
+        // Bounded summary of the optional required-coverage rule (it can block agent_soft_retire): labels and counts.
+        requiredCoverage: (policy.requiredCoverage ?? []).map(entry => ({
+          label: entry.label, agentCount: entry.agentIds?.length ?? 0, roleCount: entry.roles?.length ?? 0,
+        })),
+        requiredCoverageChanged: JSON.stringify(previous.policy.requiredCoverage ?? [])
+          !== JSON.stringify(policy.requiredCoverage ?? []),
+        // Bounded summary of the optional per-kind rules (spec 5.1), only when either revision has them: kinds and
+        // role counts, never the role names.
+        ...(policy.requestKinds || previous.policy.requestKinds ? {
+          requestKinds: requestKindsSummary(policy),
+          requestKindsChanged: JSON.stringify(previous.policy.requestKinds ?? {}) !== JSON.stringify(policy.requestKinds ?? {}),
+        } : {}) },
     });
     return { policy: projectPolicy(revision), publication: audit.publication };
   });

@@ -126,3 +126,55 @@ Add `skills/paperclip-governance/SKILL.md` to the repo-root `skills/` bundle. Th
 ## Consequences
 
 With governance Disabled, every company library lists one more read-only bundled skill that no agent receives unless someone selects it. If an agent keeps the skill after governance is turned off, the skill tells it to stop and the routes return 403. A fully conditional skill would need a native patch to the bundled import, which this ADR does not make. Changing a request kind or an agent route breaks the test until the skill is updated.
+
+# ADR 010 — Agent tool surface: spec section 6 tool names and section 5.1 outcomes mapped to HTTP routes
+
+## Context
+
+Spec section 6 suggests typed agent tools (`governance_get_policies`, `governance_check_action`, …) and section 5.1 names six decision outcomes (`allowed`, `requires_human_approval`, `requires_verification`, `denied`, `disabled`, `unsupported`) as proposed contracts, not existing Paperclip enums. Paperclip agents already discover HTTP routes through the native `search_api` / `call_api` tools (OpenAPI catalog) with their run token; there is no separate governance MCP transport whose caller identity the server can verify, so no new tool transport is added.
+
+## Decision
+
+Each tool name is an agent route under `/api/companies/{companyId}/governance` (agent run token, live `running` run of the caller in that company; another company is refused natively with 403):
+
+| Spec tool | Route | Notes |
+| --- | --- | --- |
+| `governance_get_policies` | `GET agent-policy` | Caller-visible effective policy: mode, emergency stop, each kind with availability, `unavailableReason`, proposer scope, auto-apply and risk; auto-apply kinds in effect and the company cap; the caller's daily proposals used/left; schedule floor; catalog models for the caller's adapter type and catalog skill keys; hire caps when hiring is enabled; Policy autonomy recovery bounds; whether the caller itself is protected. Never the protected list, other agents' data or secrets. 403 while Disabled (unchanged). |
+| `governance_check_action` | `POST agent-requests/check` | Same body as submit. Runs the one shared admission (`admitGovernanceRequest` in `requests.ts`) inside a transaction that always rolls back: nothing is written, audited or published. Returns `outcome`, `reasons[]` (`code`, `message`, `details`), `kind`, `wouldAutoApply`, `policyRevision`, `submitStatus` (what a submit returns now), `replayOfRequestId`, `nextStep`. Not a grant. 200 for every outcome, including `disabled`; 400 for a body that fails the schema of a known kind. |
+| `governance_request_action` | `POST agent-requests` | Unchanged contract; now `prepareSubmission` + `admitGovernanceRequest` + `executeAdmission`, so check and submit cannot diverge. |
+| `governance_get_request_status` | `GET agent-requests` | Unchanged. |
+| `governance_list_capabilities` | `GET agent-capabilities` | The caller's own capability row and those of agents below it in the native reportsTo chain (`relation` `self`/`report`); no coverage report; 403 while Disabled. |
+| `governance_propose_experiment` | `POST agent-requests` with `experiment_start` | No separate route. |
+| `governance_get_metrics` | `GET agent-metrics` | The caller's own performance cohorts only (`agentId` cannot be named); task-derived metrics follow the caller's native issue read rule; 403 while Disabled. |
+| `governance_get_recovery_status` | `GET agent-recovery` | Unchanged. |
+
+Outcome mapping (check result → what the submit does):
+
+| Outcome | When | Submit |
+| --- | --- | --- |
+| `allowed` | Policy autonomy pre-authorization applies now (`wouldAutoApply: true`), or an idempotent replay of an applied request | 200, applied without a card (or the stored request) |
+| `requires_human_approval` | Admitted; a native Board card is created (or a replay of an open request) | 200 |
+| `requires_verification` | `lesson_promote` refused for `governance_lesson_unverified`, `governance_lesson_unbacked`, or a `candidate` lesson (`governance_lesson_state` with `details.state`) | 409 |
+| `denied` | Any other refusal: observe (`governance_observe`), emergency stop (`governance_emergency_stop`), daily cap (`governance_daily_proposal_limit`), out of scope or missing target (404, `target_not_found`), duplicate open request, drift, catalog and schedule refusals (409/422 with their `details.code`), or a replay of a closed request | 403/404/409/422 (closed replay: 200 with the closed request) |
+| `disabled` | Mode Disabled (`governance_disabled`); also for an `action` that is not a kind (with a second reason `governance_kind_unsupported`) | 403 for a known kind; 400 for an action that is not a kind (submit validates the body before it reads the mode) |
+| `unsupported` | `action` is a string that is not a governance kind (the action is not echoed); Disabled takes precedence for the outcome, not for `submitStatus` | 400 |
+
+The proposal gate refusals now carry `details.code` (`governance_disabled`, `governance_emergency_stop`, `governance_observe`, `governance_daily_proposal_limit`); status and message are unchanged, and the denial audit records the code instead of null. Submit also applies the gate before the slow native model discovery (`prepare`), with the same 403.
+
+## Consequences
+
+No upstream file changes beyond the governance router, OpenAPI registration and the governance services. A check takes the company lock briefly, like a submit. Checks are not audited and do not count against the daily proposal cap; this is accepted because a check only runs for the caller's own live run and reveals nothing a submit of the same body would not (the submit writes the `governance.request_denied` row). `lesson_promote` decides evidence readability before revision, state and backing, so a lesson whose evidence the caller cannot read is 404 from both routes. A check result can be stale by the time of submit (state, caps, approvals change); apply re-checks everything. Agents now see the catalog entries relevant to them, so the skill no longer says the catalog is unreadable. Disabled behaviour of existing routes is unchanged; the check answers `disabled` with 200 because the outcome is the contract.
+
+# ADR 011 — Per-kind request rules apply to agent proposals only and narrow native roles
+
+## Context
+
+Spec section 5.1 lists "allowed action kinds" and "authorized requester roles" as policy rules. Governance requests have two origins: agent proposals and system requests filed by deterministic governance code (experiment evaluator decisions, owner stop rollbacks). There are no owner-origin governance requests; owners act through native routes. Native agents already carry a `role` profile field.
+
+## Decision
+
+Add the optional strict policy field `requestKinds`, keyed by registered request kind, each `{ allowed?, requesterRoles? }`. `allowed: false` refuses agent proposals of the kind (403 `governance_kind_not_allowed`) and wins over roles; a non-empty `requesterRoles` admits only agents whose native `agents.role` equals an entry exactly (403 `governance_requester_role_not_allowed`), and only narrows the kind handler's proposer scope. The rule is checked at submit and check after the proposal gate (so Disabled, Observe and the emergency stop keep their codes), again under the company lock, and at apply for agent-origin requests (a kind switched off closes the request as `policy_changed`; a role mismatch refuses without closing, because the native role may change back). System-origin requests are not subject to the rules, at creation or apply, so a rollback can never be stranded. Without the field, or for an unlisted kind, nothing changes and the agent row is not read. Unknown kind keys newly added on save are refused (422); keys carried from the previous revision stay, as for protected agents.
+
+## Consequences
+
+Owners can close a kind or restrict it to roles without touching native permissions. A role rule is only as strong as native role changes: an agent with an `agent_config:update` grant over a subordinate can give it a listed role, which is existing native authority. A system request of a kind switched off for agents can still be applied, automatically too when the kind is in `autoApply.kinds`; save and preview do not warn (a warning needs a new public preview issue code). A submit retried with the same idempotency key after a role change answers 403 rather than replaying, matching the proposal gate order. The policy audit gains a role-free summary only when a revision has the field, so audit details for existing policies are byte-for-byte unchanged.

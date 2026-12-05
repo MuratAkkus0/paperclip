@@ -340,15 +340,83 @@ No native (upstream) file changed. [ADR 009](adr.md#adr-009--shared-governance-s
 
 Documentation only (`doc/governance/*`). No code, schema, upstream file or pinned file changed. Phase 0 baseline suites rerun (results in [progress.md](progress.md#docs-accuracy-and-baseline-comparison-g6)).
 
+## Spec 5.1 and 6: agent tool surface (H1)
+
+Native (upstream) files touched only for registration (already in the consolidated list): `server/src/routes/openapi.ts` (three new `registerPath` entries: `agent-requests/check`, `agent-capabilities`, `agent-metrics`; the `agent-policy` response now uses `governanceAgentPolicySchema`; H2–H4 response shapes flow through the shared schemas already registered) and `packages/shared/src/index.ts` (exports). [ADR 010](adr.md#adr-010--agent-tool-surface-spec-section-6-tool-names-and-section-51-outcomes-mapped-to-http-routes).
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/requests.ts` | Submit split into `prepareSubmission`, `admitGovernanceRequest` (shared with the check) and `executeAdmission`; the check runs the admission in a transaction that always rolls back; gate refusals carry `details.code`. | `governance-agent-surface` (8) and every governance suite. |
+| `server/src/services/governance/caller-views.ts` (new) | Caller-scoped effective policy, capabilities and metrics views. | `governance-agent-surface`. |
+| `server/src/services/governance/lesson-kinds.ts` | Evidence readability first (404), `details.state` on a state refusal. | `governance-agent-surface`, `governance-phase4c`. |
+| `server/src/routes/governance.ts` | Three agent routes. | `openapi-routes`, `governance-skill` (route table equals the catalog). |
+| `skills/paperclip-governance/SKILL.md`, `server/src/__tests__/governance-skill.test.ts` | New routes and outcomes; drift regex accepts a nested agent path. | `governance-skill`. |
+| `server/src/services/native-runtime/native-provider-limit-cooldown.integration.test.ts` (native test) | The exact agent-policy body assertion became `toMatchObject` with the original fields plus `proposalsOpen`. | The suite itself. |
+
+## Spec 9.3–9.5: recovery configuration (H2)
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/native-runtime/provider-limit-resume.ts` (native) | Exports `PROVIDER_LIMIT_RESUME_STALE_RESET_MS`, `PROVIDER_LIMIT_MAX_AUTOMATIC_RESUMES` and `holdStartupLimit`; the "in a row" count moved unchanged into the exported `countRecentAutomaticResumes`; `ProviderLimitReset.failureClass` (optional); passes `providerLimitFailureClass` and `providerLimitPriorAttempts` to Retry; the four new governance codes are terminal `not_requested` reasons with NOT_RETRIED texts. Disabled or without the fields: same decisions, same query. On rebase, recheck `LIMIT_CATEGORIES`, the stale and maximum-wait constants and the NOT_RETRIED map. | `governance-recovery-configuration` (15), `native-provider-limit-cooldown`, `task-retry`, native suites importing the file (H5 verification). |
+| `server/src/services/task-retry.ts` (native) | Two optional request fields passed to `assertProviderRecoveryEnabled` as `context` (holdId, assignee agent, failure class, prior attempts). Manual Retry unchanged. | Same. |
+| `server/src/services/governance/recovery-policy.ts` (new), `policy.ts`, `recovery.ts` | Pure refusal and delay rules; admission context; view prediction (`policyDelaySeconds`, `policyRefusal`). | `governance-recovery-configuration`, `governance-import-cycle`. |
+| `packages/shared/src/governance.ts` | Optional recovery fields, refusal codes, failure classes. | Shared typecheck. |
+| UI `GovernancePolicyEditor.tsx`, `GovernanceOwnerPanels.tsx`, `GovernanceSettingsSection.tsx` | Help text, summary sentence, incident policy delay and decision. | `GovernanceRecoveryConfiguration.test.tsx`. |
+
+## Spec 7 and 8: objective fields and required coverage (H3)
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `packages/db/src/schema/governance_objectives.ts`, migration `0523_thankful_millenium_guard.sql`, `meta/0523_snapshot.json`, `_journal.json`; `meta/0518_snapshot.json` removed by `prune:snapshots` (keeps the latest five) | Four nullable columns; additive. | `pnpm --filter @paperclipai/db build`; `governance-objective-coverage`. |
+| `server/src/services/governance/objectives.ts` | Priority rank, budget wait, quoted criteria, grouped known-spend query, progress fields in the audit row. | `governance-objective-coverage`, `governance-objectives`, `governance-h4-metrics`. |
+| `server/src/services/governance/retirement-state.ts`, `retirement-kinds.ts`, `coverage.ts`, `policy.ts` | `requiredCoverage` matching, refusal and report; audit summary. No import into modules native services load. | `governance-objective-coverage`, `governance-import-cycle`. |
+| UI `GovernanceObjectivesSection.tsx`, `GovernanceOrganizationSection.tsx` | Fields and the Required coverage list. | UI typecheck. |
+
+## Spec 4, 12.1 and 14: onboarding and remaining metrics (H4)
+
+No native (upstream) file changed. Governance-owned files only: `server/src/services/governance/{performance,objectives,experiments}.ts`, `packages/shared/src/{governance,index}.ts`, `ui/src/components/GovernanceOnboarding.tsx` (new), `GovernancePerformanceSection.tsx`, `GovernancePolicyEditor.tsx` (optional `prefill` prop), `GovernanceSettingsSection.tsx`, `docs/api/governance.md`. Verification: `governance-h4-metrics` (4), `GovernanceOnboarding.test.tsx` (9), `GovernancePerformanceSection.test.tsx` (2).
+
+## Docs and verification pass (H5)
+
+Documentation and source pins only: the H1–H4 notes merged into the docs set and deleted; `tests/runner-e2e/source-sdk-public-inputs.json` pins for `packages/shared/src/governance.ts` and `index.ts` refreshed to `git hash-object`. Results in [progress.md](progress.md#docs-and-verification-pass-h5).
+
+## Spec 5.1: per-kind request rules (I1)
+
+Native (upstream) file touched only for exports (already in the consolidated list): `packages/shared/src/index.ts` (`governanceRequestKindRuleSchema`, `governanceRequestKindRefusal`, the two refusal codes and the two limits). No other upstream file, no schema change, no migration.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `packages/shared/src/governance.ts` | Optional strict `requestKinds` field, rule schema, refusal helper and codes, preview issue code `unknown_request_kinds`. | Shared typecheck; `governance-policy-example` (the example now carries `requestKinds`). |
+| `server/src/services/governance/requests.ts` | Rule check at submit and check (after the proposal gate, again under the company lock) and at apply for agent-origin requests (`governanceRequestKindPolicyRefusal`). | `governance-request-kinds` (8). |
+| `server/src/services/governance/caller-views.ts` | `agent-policy` kind annotation, rule before the daily cap. | `governance-request-kinds`. |
+| `server/src/services/governance/policy.ts` | Unknown-kind reference issue (422 on save, preview issue); audit summary only when a revision has the field. | `governance-request-kinds`, `governance-policy-preview`. |
+| UI `GovernancePolicyEditor.tsx` | Collapsible "Request kinds" table editing the JSON draft. | `GovernancePolicyEditor.test.tsx`. |
+| `skills/paperclip-governance/SKILL.md` | One proposal-rules bullet naming both codes. | `governance-skill`. |
+
+## Spec 10: limit notifications (I2)
+
+No native (upstream) file changed, no migration (`governance_notifications.condition` is text). Governance-owned files only.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `packages/shared/src/governance.ts` | Four new `GOVERNANCE_NOTIFICATION_CONDITIONS`. | Shared typecheck. |
+| `server/src/services/governance/notifications.ts` | Four conditions with live re-checks (known spend, read-only native `getInvocationBlock` at the evaluator's `now`), goal gate, 25-hour refusal lookback. Reads the native `goals` table; no new static import of heavy governance modules. | `governance-limit-notifications` (7), `governance-notifications`, `governance-import-cycle`. |
+| `server/src/services/governance/hire-kinds.ts` | `governance.hire_cap_refused` row after a cap refusal, deduplicated per hour under `pg_advisory_xact_lock(hashtextextended(...))`; `GOVERNANCE_HIRE_CAP_REFUSAL_DEDUPE_MS`, `GOVERNANCE_HIRE_CAP_REFUSAL_LOOKBACK_MS`. | `governance-limit-notifications`. |
+| UI `GovernancePhase2Sections.tsx` | Short label per condition in the owner summary. | `GovernanceSummaryNotifications.test.tsx`. |
+
+## Docs and verification pass (I3)
+
+Documentation, the policy example and source pins only: the I1 and I2 notes merged into the docs set and deleted; critic findings corrected (agent catalog visibility, spec 7/8/10 limitations, spec 5.3 state mapping, architecture update); `doc/governance/policy-example.json` extended to every policy section; pins of changed pinned files refreshed to `git hash-object`. Results in [progress.md](progress.md#docs-and-verification-pass-i3).
+
 ## Consolidated list of native (upstream) files touched
 
-For a rebase, these are the files outside fork-owned governance modules that differ from the upstream merge `7b5e5df1a` (Phases 0–5 and F1–F5 committed through `7e7b37ac1`; G1–G6 are in the working tree, not committed yet). Everything under `server/src/services/governance/`, `server/src/routes/governance.ts`, `packages/shared/src/governance.ts`, `packages/db/src/schema/governance_*.ts`, `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `server/src/__tests__/governance-*.test.ts` and `doc/governance/` is fork-owned.
+For a rebase, these are the files outside fork-owned governance modules that differ from the upstream merge `7b5e5df1a` (Phases 0–5, F1–F5 and G1–G6 committed through `dfb7e7748`; H1–H5 and I1–I3 are in the working tree, not committed yet, and are to be committed together as one commit). Everything under `server/src/services/governance/`, `server/src/routes/governance.ts`, `packages/shared/src/governance.ts`, `packages/db/src/schema/governance_*.ts`, `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `server/src/__tests__/governance-*.test.ts` and `doc/governance/` is fork-owned.
 
 | Group | Files | Behaviour when governance is Disabled |
 | --- | --- | --- |
 | Registration and exports | `server/src/app.ts`, `server/src/index.ts`, `server/src/routes/openapi.ts`, `server/src/services/delivery-work-notifications.ts`, `packages/shared/src/index.ts`, `packages/db/src/schema/index.ts`, `ui/src/pages/CompanySettings.tsx` | Routes and queues exist; owner reads and agent proposals refuse; queues find nothing to do. |
-| Migrations | `packages/db/src/migrations/0515`–`0522` and snapshots `0518`–`0522`, `_journal.json` | Additive governance tables and columns only. |
-| Provider recovery (Phase 1) | `server/src/services/task-retry.ts`, `server/src/services/native-runtime/provider-limit-resume.ts` | One policy read at the Retry commit boundary; no stop, no grace, native behaviour. |
+| Migrations | `packages/db/src/migrations/0515`–`0523` and snapshots `0519`–`0523` (`prune:snapshots` keeps five), `_journal.json` | Additive governance tables and columns only. |
+| Provider recovery (Phase 1, H2) | `server/src/services/task-retry.ts`, `server/src/services/native-runtime/provider-limit-resume.ts` | One policy read at the Retry commit boundary; no stop, no grace, no H2 refusal or delay; native behaviour. The H2 count extraction runs the same query as before. |
 | Objective notifications (Phase 2) | `server/src/services/issues.ts`, `server/src/services/goals.ts` | Notification only; the evaluator returns `policy_disabled`. |
 | Model helper export (Phase 2) | `server/src/services/company-skills.ts` | Same behaviour. |
 | Soft retirement enforcement and continuity (Phase 3B) | `server/src/services/agent-assignability.ts`, `issues.ts`, `routines.ts`, `headless-task-queue.ts`, `headless-task-workflows.ts`, `headless-labels-batch.ts`, `headless-post-group-commit.ts`, `headless-managed-pool.ts`, `server/src/routes/headless-channels-schemas.ts`, `recovery/service.ts`, `task-watchdogs.ts`, `issue-execution-policy.ts`, `server/src/routes/issues.ts`, `native-runtime/status-decision-committer.ts`, `execution-workspaces.ts`, `issue-thread-interactions.ts`, `heartbeat/scheduling.ts`, `email-channels.ts`, `chat-channels.ts` | `agentAssignmentsClosed` returns false; every native check and call shape unchanged. |

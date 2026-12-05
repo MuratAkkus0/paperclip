@@ -40,7 +40,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import {
-  agents, approvals, companyMemberships, companySkills, governancePolicyRevisions, governanceRequests, type Db,
+  activityLog, agents, approvals, companyMemberships, companySkills, governancePolicyRevisions, governanceRequests, type Db,
 } from "@paperclipai/db";
 import {
   GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES, governanceHireDisabledReason,
@@ -48,7 +48,7 @@ import {
 } from "@paperclipai/shared";
 import { readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
 import { normalizeAgentPermissions } from "../../lib/agent-permissions.js";
-import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
+import { conflict, forbidden, HttpError, notFound, unprocessable } from "../../errors.js";
 import { findActiveServerAdapter } from "../../adapters/registry.js";
 import { logger } from "../../middleware/logger.js";
 import { persistActivity, publishActivity, type ActivityPublication } from "../activity-log.js";
@@ -111,13 +111,78 @@ export async function activeGovernedWorkerIds(tx: Pick<Db, "select">, companyId:
   return rows.map(row => row.id);
 }
 
-/** Still-applicable worker_hire requests other than the one for this target (the worker it would create). */
-async function openOtherHireRequests(tx: Transaction, companyId: string, newAgentId: string) {
+/** Still-applicable worker_hire requests other than the one for this target (the worker it would create); all when null. */
+async function openOtherHireRequests(tx: Pick<Db, "select">, companyId: string, newAgentId: string | null) {
   const rows = await tx.select({ request: governanceRequests, approvalStatus: approvals.status }).from(governanceRequests)
     .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
     .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.action, "worker_hire"),
-      isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt), ne(governanceRequests.targetId, newAgentId)));
+      isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt),
+      newAgentId ? ne(governanceRequests.targetId, newAgentId) : undefined));
   return rows.filter(row => governanceRequestStillOpen(row.request, row.approvalStatus ?? null)).length;
+}
+
+/** Audit action of a governed hire proposal refused by an owner cap; owner notifications read it (spec 10). */
+export const GOVERNANCE_HIRE_CAP_REFUSED_ACTION = "governance.hire_cap_refused";
+export const GOVERNANCE_HIRE_DAILY_LIMIT_CODE = "governance_hire_daily_limit";
+export const GOVERNANCE_HIRE_WORKER_CAP_CODE = "governance_hire_worker_cap";
+const HIRE_CAP_CODES = new Set([GOVERNANCE_HIRE_DAILY_LIMIT_CODE, GOVERNANCE_HIRE_WORKER_CAP_CODE]);
+/**
+ * A repeated refusal for the same agent and cap writes a new row once the last one is this old. Owner notifications
+ * look back 24 hours plus this window, so every refusal of the last 24 hours keeps its notice open (at most this much
+ * longer, never shorter).
+ */
+export const GOVERNANCE_HIRE_CAP_REFUSAL_DEDUPE_MS = 60 * 60 * 1000;
+export const GOVERNANCE_HIRE_CAP_REFUSAL_LOOKBACK_MS = DAY_MS + GOVERNANCE_HIRE_CAP_REFUSAL_DEDUPE_MS;
+
+/**
+ * Current use of the owner's governed hire caps, counted by the same rules as assertHireAdmissible (applied hires in
+ * the last 24 hours; active governed workers plus open hire requests). Null when governed hiring is not enabled.
+ */
+export async function governedHireCapUsage(tx: Pick<Db, "select">, companyId: string, policy: GovernancePolicy, now: Date) {
+  if (governanceHireDisabledReason(policy) || !policy.hire) return null;
+  const dailyLimit = policy.hire.maxHiresPerDay ?? GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT;
+  const recent = await tx.select({ id: governanceRequests.id }).from(governanceRequests).where(and(
+    eq(governanceRequests.companyId, companyId), eq(governanceRequests.action, "worker_hire"),
+    gt(governanceRequests.appliedAt, new Date(now.getTime() - DAY_MS)))).limit(dailyLimit);
+  return {
+    dailyLimit, hiredLastDay: recent.length, maxActive: policy.hire.maxActiveGovernedWorkers,
+    active: (await activeGovernedWorkerIds(tx, companyId)).length, open: await openOtherHireRequests(tx, companyId, null),
+  };
+}
+
+/**
+ * Records a worker_hire submission refused by the daily or active-worker cap, so the owner can be told (the refusal
+ * itself rolls back). At most one row per company, agent and cap per GOVERNANCE_HIRE_CAP_REFUSAL_DEDUPE_MS, serialized
+ * by a transaction advisory lock so concurrent refusals cannot both write. Best effort: a failure to record never
+ * replaces the refusal the agent receives. Only reached when proposals are open (governance enabled).
+ */
+export async function recordGovernedHireCapRefusal(db: Db, input: { companyId: string; agentId: string; action: string },
+  error: unknown) {
+  if (input.action !== "worker_hire" || !(error instanceof HttpError)) return;
+  const details = error.details && typeof error.details === "object" ? error.details as Record<string, unknown> : {};
+  const code = typeof details.code === "string" ? details.code : "";
+  if (!HIRE_CAP_CODES.has(code)) return;
+  try {
+    const publication = await db.transaction(async tx => {
+      const lockKey = `${GOVERNANCE_HIRE_CAP_REFUSED_ACTION}:${input.companyId}:${input.agentId}:${code}`;
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+      const [recorded] = await tx.select({ id: activityLog.id }).from(activityLog).where(and(
+        eq(activityLog.companyId, input.companyId), eq(activityLog.agentId, input.agentId),
+        gt(activityLog.createdAt, new Date(Date.now() - GOVERNANCE_HIRE_CAP_REFUSAL_DEDUPE_MS)),
+        eq(activityLog.action, GOVERNANCE_HIRE_CAP_REFUSED_ACTION),
+        sql`${activityLog.details}->>'code' = ${code}`)).limit(1);
+      if (recorded) return null;
+      const limit = code === GOVERNANCE_HIRE_DAILY_LIMIT_CODE
+        ? { maxHiresPerDay: details.maxHiresPerDay ?? null } : { maxActiveGovernedWorkers: details.maxActiveGovernedWorkers ?? null };
+      return (await persistActivity(tx as unknown as Db, {
+        companyId: input.companyId, actorType: "agent", actorId: input.agentId, agentId: input.agentId,
+        action: GOVERNANCE_HIRE_CAP_REFUSED_ACTION, entityType: "agent", entityId: input.agentId, details: { code, ...limit },
+      })).publication;
+    });
+    if (publication) publishActivity(publication);
+  } catch (recordError) {
+    logger.warn({ err: recordError, companyId: input.companyId }, "governance hire cap refusal was not recorded");
+  }
 }
 
 async function assertHireAdmissible(tx: Transaction, companyId: string, proposerId: string, params: Record<string, unknown>,
@@ -165,13 +230,13 @@ async function assertHireAdmissible(tx: Transaction, companyId: string, proposer
   const pending = await openOtherHireRequests(tx, companyId, newAgentId);
   if (active + pending >= hire.maxActiveGovernedWorkers)
     throw conflict("The owner's cap on active governed workers is reached (open hire requests count too).",
-      { code: "governance_hire_worker_cap", maxActiveGovernedWorkers: hire.maxActiveGovernedWorkers, active, pending });
+      { code: GOVERNANCE_HIRE_WORKER_CAP_CODE, maxActiveGovernedWorkers: hire.maxActiveGovernedWorkers, active, pending });
   const dailyLimit = hire.maxHiresPerDay ?? GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT;
   const recent = await tx.select({ id: governanceRequests.id }).from(governanceRequests).where(and(
     eq(governanceRequests.companyId, companyId), eq(governanceRequests.action, "worker_hire"),
     gt(governanceRequests.appliedAt, new Date(Date.now() - DAY_MS)))).limit(dailyLimit);
   if (recent.length >= dailyLimit)
-    throw conflict("The owner's daily cap on governed hires is reached.", { code: "governance_hire_daily_limit", maxHiresPerDay: dailyLimit });
+    throw conflict("The owner's daily cap on governed hires is reached.", { code: GOVERNANCE_HIRE_DAILY_LIMIT_CODE, maxHiresPerDay: dailyLimit });
 }
 
 /** Native route check assertCanCreateAgentsForCompany (agents:create), re-run because the lifecycle service skips it. */

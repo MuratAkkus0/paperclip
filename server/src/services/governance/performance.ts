@@ -1,12 +1,12 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import {
-  activityLog, agentConfigRevisions, agents, approvals, costEvents, heartbeatRuns, issueApprovals, issueComments,
+  activityLog, agentConfigRevisions, agents, approvals, costEvents, governanceObjectives, heartbeatRuns, issueApprovals, issueComments,
   issueExecutionDecisions, issues, type Db,
 } from "@paperclipai/db";
 import {
   GOVERNANCE_PERFORMANCE_DEFAULT_MIN_SAMPLE, GOVERNANCE_PERFORMANCE_DEFAULT_WINDOW_DAYS,
-  type GovernancePerformance, type GovernancePerformanceCohort, type GovernancePerformanceRate,
-  type GovernancePerformanceTaskClass,
+  type GovernancePerformance, type GovernancePerformanceCohort, type GovernancePerformanceObjectiveProgress,
+  type GovernancePerformanceRate, type GovernancePerformanceTaskClass,
 } from "@paperclipai/shared";
 import { issueReadSqlCondition, type AuthorizationActor } from "../authorization.js";
 import { agentRunFailureCause } from "../agent-task-run-telemetry.js";
@@ -20,6 +20,14 @@ export const GOVERNANCE_PERFORMANCE_RUN_LIMIT = 5000;
 const Z95 = 1.959963984540054;
 const TERMINAL = new Set(["succeeded", "failed", "timed_out", "interrupted", "cancelled"]);
 const FAILED = new Set(["failed", "timed_out", "interrupted"]);
+/** Task classes whose runs coordinate work rather than deliver it (coordination overhead). */
+const COORDINATION_TASK_CLASSES = new Set<GovernancePerformanceTaskClass>(["governance_planning", "system_recovery"]);
+/**
+ * Activity a run records while only reading, claiming or commenting on its task. A run that wrote a comment and
+ * recorded no activity outside this set is comment-only.
+ */
+const COMMENT_ONLY_NEUTRAL_ACTIONS = ["issue.read_marked", "issue.checked_out", "issue.checkout_lock_adopted", "issue.released",
+  "issue.conversation_opened"];
 /** Native approval types that count as Board sign-off on a task's work; budget, hire and strategy approvals do not. */
 const COMPLETION_APPROVAL_TYPES = ["request_board_approval"];
 
@@ -96,6 +104,7 @@ type CohortAcc = {
   runsWithUsage: number; input: number; cached: number; output: number;
   pricedEvents: number; pricedCents: number; unpriced: number; estimated: number; unknownBilling: number; subscription: number;
   runsWithoutCost: number;
+  commentOnlyRuns: number;
 };
 
 export const GOVERNANCE_PERFORMANCE_RULES: Record<string, string> = {
@@ -130,6 +139,19 @@ export const GOVERNANCE_PERFORMANCE_RULES: Record<string, string> = {
     + "cost is unknown and counted separately. No priced event means null, never zero. No money is derived from tokens. When completeness "
     + "is not complete, known cost and cost per verified outcome are lower bounds.",
   sample: "Cohorts with fewer runs than minSample are flagged insufficient_sample. Every rate carries a Wilson 95% interval.",
+  timeToOutcome: "For the cohort's verified issues (rule verified): issue createdAt -> completedAt (the verified done), nearest-rank p50 and "
+    + "p90 in milliseconds. A duration, so no Wilson interval. Null percentiles when no issue was verified in the window.",
+  coordinationOverhead: "Runs of the cohort that coordinate rather than deliver / runs of the cohort. Coordinating: runs on "
+    + "governance_planning or system_recovery tasks, or comment-only runs: a run on a task that wrote at least one non-deleted "
+    + "comment (issue_comments.createdByRunId) and whose own agent activity (actorType agent) has no action other than "
+    + "issue.comment* actions, read marks, checkout, release or conversation opening; system rows tied to the run are ignored. Work outside Paperclip activity (for example repository commits) is not visible, so a run "
+    + "that only commented here may still have delivered elsewhere. Wilson 95% interval.",
+  verifiedObjectiveProgress: "Per governance objective (company-wide, or the objectives the agent plans when agentId is given): the sum of "
+    + "progress - previousProgress over the owner's objective saves in the window (governance.objective_configured activity by a "
+    + "user; only the company owner can save objectives). A save without recorded progress or previousProgress (the first save, "
+    + "or saves made before progress was recorded) is not counted. delta null when no counted save is in the window.",
+  revenueProfit: "Revenue and profit are not recorded natively, so both are always null (missingReason not_available_natively). "
+    + "No value is estimated from cost or tokens.",
 };
 
 type PerformanceOptions = { windowDays?: number; agentId?: string; minSample?: number; now?: Date; from?: Date; to?: Date };
@@ -244,7 +266,7 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
     runIds.length ? db.select({ runId: activityLog.runId, count: sql<number>`count(*)::int` }).from(activityLog).where(and(
       eq(activityLog.companyId, companyId), eq(activityLog.action, "issue.retry_requested"), inArray(activityLog.runId, runIds),
     )).groupBy(activityLog.runId) : none,
-    issueIds.length ? db.select({ id: issues.id, status: issues.status, completedAt: issues.completedAt }).from(issues)
+    issueIds.length ? db.select({ id: issues.id, status: issues.status, completedAt: issues.completedAt, createdAt: issues.createdAt }).from(issues)
       .where(and(eq(issues.companyId, companyId), inArray(issues.id, issueIds))) : none,
     // Every decision (any outcome): only the latest one per stage counts as the stage's verdict.
     issueIds.length ? db.select({ id: issueExecutionDecisions.id, issueId: issueExecutionDecisions.issueId,
@@ -273,6 +295,29 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
     issueIds.length ? db.select({ issueId: activityLog.entityId, at: sql<string>`max(${activityLog.createdAt})` }).from(activityLog)
       .where(and(issueEntity, eq(activityLog.action, "issue.updated"), reopenCondition)).groupBy(activityLog.entityId) : none,
   ]);
+
+  const [commentRunRows, workRunRows, objectiveRows, objectiveSaves] = await Promise.all([
+    runIds.length ? db.selectDistinct({ runId: issueComments.createdByRunId }).from(issueComments).where(and(
+      eq(issueComments.companyId, companyId), inArray(issueComments.createdByRunId, runIds), isNull(issueComments.deletedAt))) : none,
+    runIds.length ? db.selectDistinct({ runId: activityLog.runId }).from(activityLog).where(and(
+      // Only the run's own actions (actorType agent): system rows tied to a run (deferred comment wakes, trace capture
+      // requests) are not delivery work by the run.
+      eq(activityLog.companyId, companyId), inArray(activityLog.runId, runIds), eq(activityLog.actorType, "agent"),
+      sql`${activityLog.action} not like 'issue.comment%'`,
+      sql`${activityLog.action} not in (${sql.join(COMMENT_ONLY_NEUTRAL_ACTIONS.map(action => sql`${action}`), sql`, `)})`)) : none,
+    db.select({ goalId: governanceObjectives.goalId, metric: governanceObjectives.metric, target: governanceObjectives.target,
+      progress: governanceObjectives.progress }).from(governanceObjectives).where(and(
+      eq(governanceObjectives.companyId, companyId),
+      options.agentId ? eq(governanceObjectives.plannerAgentId, options.agentId) : undefined,
+    )).orderBy(asc(governanceObjectives.goalId)).limit(100),
+    db.select({ goalId: activityLog.entityId, createdAt: activityLog.createdAt,
+      progress: sql<unknown>`${activityLog.details} -> 'progress'`, previousProgress: sql<unknown>`${activityLog.details} -> 'previousProgress'` })
+      .from(activityLog).where(and(eq(activityLog.companyId, companyId), eq(activityLog.action, "governance.objective_configured"),
+        eq(activityLog.actorType, "user"), eq(activityLog.entityType, "goal"), inWindow(activityLog.createdAt)))
+      .orderBy(asc(activityLog.createdAt), asc(activityLog.id)),
+  ]);
+  const commentRuns = new Set(commentRunRows.flatMap(row => row.runId ? [row.runId] : []));
+  const workRuns = new Set(workRunRows.flatMap(row => row.runId ? [row.runId] : []));
 
   const costByRun = new Map(costRows.map(row => [row.runId, row]));
   const manualByRun = new Map(manualRetries.map(row => [row.runId, row.count]));
@@ -324,7 +369,7 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
         recorded: 0, inferred: 0, total: 0, byStatus: {}, succeeded: 0, taskFailures: 0, providerFailures: 0, otherFailures: 0,
         nonTerminal: 0, retryRuns: 0, manualRetryRequests: 0, wallTimes: [], issueIds: new Set(), reportedModels: new Map(),
         runsWithUsage: 0, input: 0, cached: 0, output: 0, pricedEvents: 0, pricedCents: 0, unpriced: 0, estimated: 0,
-        unknownBilling: 0, subscription: 0, runsWithoutCost: 0,
+        unknownBilling: 0, subscription: 0, runsWithoutCost: 0, commentOnlyRuns: 0,
       };
       cohorts.set(key, acc);
     }
@@ -347,6 +392,7 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
     if (TERMINAL.has(run.status) && run.startedAt && run.finishedAt)
       acc.wallTimes.push(Math.max(0, run.finishedAt.getTime() - run.startedAt.getTime()));
     if (run.issueId) acc.issueIds.add(run.issueId);
+    if (run.issueId && commentRuns.has(run.id) && !workRuns.has(run.id)) acc.commentOnlyRuns += 1;
     const cost = costByRun.get(run.id);
     if (cost) {
       const observed = observedModels[key] ??= {};
@@ -378,11 +424,16 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
   const result: GovernancePerformanceCohort[] = [...cohorts.entries()].map(([key, acc]): GovernancePerformanceCohort => {
     const missing: Array<{ metric: string; reason: string }> = [];
     let completed = 0, verified = 0, reworked = 0, everDone = 0, humanIntervened = 0;
+    const outcomeTimes: number[] = [];
     cohortIssues[key] = [...acc.issueIds];
     for (const issueId of acc.issueIds) {
       const outcome = issueOutcome(acc.agentId, issueId);
       if (outcome.completed) completed += 1;
-      if (outcome.verified) verified += 1;
+      if (outcome.verified) {
+        verified += 1;
+        const issue = issueById.get(issueId);
+        if (issue?.completedAt) outcomeTimes.push(Math.max(0, issue.completedAt.getTime() - issue.createdAt.getTime()));
+      }
       if (outcome.reworked) reworked += 1;
       if (outcome.completed || outcome.reworked) everDone += 1;
       if (outcome.humanIntervened) humanIntervened += 1;
@@ -419,6 +470,12 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
       missing.push({ metric: "cost.costPerVerifiedOutcomeCents", reason: knownCostCents === null ? "cost_unknown" : "no_verified_outcomes" });
     if (!acc.configuredModel) missing.push({ metric: "configuredModel", reason: "model_unknown" });
     if (!acc.configRevisionId) missing.push({ metric: "configRevisionId", reason: "no_revision_recorded_before_run" });
+    const sortedOutcome = outcomeTimes.sort((a, b) => a - b);
+    if (sortedOutcome.length === 0) missing.push({ metric: "timeToOutcomeMs", reason: "no_verified_outcomes" });
+    const planningOrRecoveryRuns = COORDINATION_TASK_CLASSES.has(acc.taskClass) ? acc.total : 0;
+    // Planning and recovery runs already count whole; comment-only runs are added only for other task classes.
+    const coordinating = planningOrRecoveryRuns > 0 ? acc.total : acc.commentOnlyRuns;
+    const coordinationOverhead = { ...wilsonRate(coordinating, acc.total), planningOrRecoveryRuns, commentOnlyRuns: acc.commentOnlyRuns };
     const sources = [...acc.modelSources];
     const modelSource = !acc.configuredModel ? null : sources.includes("run_reported") ? "run_reported"
       : sources.includes("revision_snapshot") ? "revision_snapshot" : "recorded";
@@ -446,10 +503,33 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
           : acc.unpriced > 0 || acc.unknownBilling > 0 || acc.subscription > 0 || acc.runsWithoutCost > 0 ? "partial" : "complete",
         costPerVerifiedOutcomeCents,
       },
+      timeToOutcomeMs: { sampleSize: sortedOutcome.length, p50: nearestRankPercentile(sortedOutcome, 50),
+        p90: nearestRankPercentile(sortedOutcome, 90) },
+      coordinationOverhead,
       missing,
     };
   }).sort((a, b) => (a.agentName ?? "").localeCompare(b.agentName ?? "") || a.agentId.localeCompare(b.agentId)
     || b.runs.total - a.runs.total || a.key.localeCompare(b.key));
+
+  const savesByGoal = new Map<string, { saves: number; delta: number; lastSavedAt: Date }>();
+  for (const row of objectiveSaves) {
+    if (typeof row.progress !== "number" || typeof row.previousProgress !== "number") continue;
+    const entry = savesByGoal.get(row.goalId) ?? { saves: 0, delta: 0, lastSavedAt: row.createdAt };
+    entry.saves += 1;
+    entry.delta += row.progress - row.previousProgress;
+    entry.lastSavedAt = row.createdAt;
+    savesByGoal.set(row.goalId, entry);
+  }
+  const verifiedObjectiveProgress = objectiveRows.map((row): GovernancePerformanceObjectiveProgress => {
+    const entry = savesByGoal.get(row.goalId);
+    const delta = entry ? Math.round(entry.delta * 1e9) / 1e9 : null;
+    return {
+      goalId: row.goalId, metric: row.metric, target: row.target, currentProgress: row.progress, delta,
+      deltaShareOfTarget: delta === null || row.target <= 0 ? null : delta / row.target,
+      saves: entry?.saves ?? 0, lastSavedAt: entry ? entry.lastSavedAt.toISOString() : null,
+      missingReason: entry ? null : "no_owner_progress_saves_in_window",
+    };
+  });
 
   const performance: GovernancePerformance = {
     generatedAt: now.toISOString(),
@@ -457,9 +537,11 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
     agentId: options.agentId ?? null,
     minSample,
     cohorts: result,
+    verifiedObjectiveProgress,
+    revenueProfit: { revenueCents: null, profitCents: null, missingReason: "not_available_natively" },
     provenance: {
       sources: ["heartbeat_runs", "agent_config_revisions", "issues", "cost_events", "activity_log", "issue_comments",
-        "issue_execution_decisions", "issue_approvals", "approvals"],
+        "issue_execution_decisions", "issue_approvals", "approvals", "governance_objectives"],
       rules: GOVERNANCE_PERFORMANCE_RULES,
       runsConsidered: runRows.length,
       runLimit: GOVERNANCE_PERFORMANCE_RUN_LIMIT,

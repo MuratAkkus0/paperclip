@@ -303,6 +303,29 @@ export function GovernanceOrganizationSection({ companyId, companyPrefix, curren
           </table>
         </div>
       )}
+      {coverage?.requiredCoverage && (
+        <>
+          <h4 className="text-sm font-medium">Required coverage</h4>
+          <p className="text-sm text-muted-foreground">
+            From the policy&apos;s requiredCoverage. Governance refuses to retire an agent when no other available agent would still cover an entry.
+          </p>
+          <ul className="flex flex-col gap-1 text-sm" aria-label="Required coverage status">
+            {coverage.requiredCoverage.map(entry => (
+              <li key={entry.label} className={entry.status === "uncovered" ? "text-destructive" : ""}>
+                {entry.label}: {requiredCoverageLabels[entry.status]}
+                {entry.coveringAgentIds.length > 0 && (
+                  <span className="text-muted-foreground"> ({entry.coveringAgentIds
+                    .map(id => agents.data?.find(agent => agent.id === id)?.name ?? id.slice(0, 8)).join(", ")})</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }
+
+const requiredCoverageLabels = {
+  covered: "covered", single: "one agent (cannot be retired)", uncovered: "not covered",
+} as const;

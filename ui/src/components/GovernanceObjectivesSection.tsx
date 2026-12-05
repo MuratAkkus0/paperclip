@@ -1,7 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { type Agent, type GovernanceObjective, type GovernanceObjectiveInput } from "@paperclipai/shared";
+import {
+  GOVERNANCE_OBJECTIVE_CRITERIA_MAX, GOVERNANCE_OBJECTIVE_MAX_BUDGET_CENTS, GOVERNANCE_OBJECTIVE_PRIORITIES,
+  type Agent, type GovernanceObjective, type GovernanceObjectiveInput,
+} from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
 import { goalsApi } from "@/api/goals";
 import { governanceApi } from "@/api/governance";
@@ -9,6 +12,7 @@ import { describeError } from "@/api/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { queryKeys } from "@/lib/queryKeys";
 
 const decisions: Record<string, string> = {
@@ -31,7 +35,18 @@ const decisions: Record<string, string> = {
   no_new_progress: "Waiting for new objective evidence.",
   planning_cooldown: "Waiting for the planning cooldown.",
   native_budget_block: "Native budget controls are holding planning.",
+  objective_budget_reached: "Known spend on this goal's tasks reached the objective budget.",
 };
+
+const priorityLabels: Record<(typeof GOVERNANCE_OBJECTIVE_PRIORITIES)[number], string> = {
+  low: "Low", medium: "Medium", high: "High", critical: "Critical",
+};
+
+/** Blank form text clears an optional objective field (null). */
+function optionalText(value: FormDataEntryValue | null) {
+  const text = String(value ?? "").trim();
+  return text ? text : null;
+}
 
 function localDeadline(iso?: string) {
   if (!iso) return "";
@@ -59,6 +74,10 @@ function ObjectiveForm({ objective, planners, pending, save }: {
       holdReason: (holdReason || null) as GovernanceObjectiveInput["holdReason"],
       cooldownMinutes: Number(data.get("cooldownMinutes")),
       maxPlanningTasks: Number(data.get("maxPlanningTasks")),
+      priority: optionalText(data.get("priority")) as GovernanceObjectiveInput["priority"],
+      successCriteria: optionalText(data.get("successCriteria")),
+      stopCriteria: optionalText(data.get("stopCriteria")),
+      budgetCents: optionalText(data.get("budgetCents")) === null ? null : Number(data.get("budgetCents")),
     });
   }
 
@@ -107,7 +126,31 @@ function ObjectiveForm({ objective, planners, pending, save }: {
           Planning tasks per 24 hours
           <Input name="maxPlanningTasks" required type="number" min={1} max={10} defaultValue={objective?.maxPlanningTasks ?? 1} />
         </label>
+        <label className="flex flex-col gap-1 text-sm">
+          Priority
+          <NativeSelect name="priority" defaultValue={objective?.priority ?? ""}>
+            <option value="">Not set</option>
+            {GOVERNANCE_OBJECTIVE_PRIORITIES.map(priority => <option key={priority} value={priority}>{priorityLabels[priority]}</option>)}
+          </NativeSelect>
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          Budget in cents (optional)
+          <Input name="budgetCents" type="number" step={1} min={1} max={GOVERNANCE_OBJECTIVE_MAX_BUDGET_CENTS}
+            defaultValue={objective?.budgetCents ?? ""} />
+        </label>
       </div>
+      <label className="flex flex-col gap-1 text-sm">
+        Success criteria (optional)
+        <Textarea name="successCriteria" rows={2} maxLength={GOVERNANCE_OBJECTIVE_CRITERIA_MAX} defaultValue={objective?.successCriteria ?? ""} />
+      </label>
+      <label className="flex flex-col gap-1 text-sm">
+        Stop criteria (optional)
+        <Textarea name="stopCriteria" rows={2} maxLength={GOVERNANCE_OBJECTIVE_CRITERIA_MAX} defaultValue={objective?.stopCriteria ?? ""} />
+      </label>
+      <p className="text-xs text-muted-foreground">
+        Higher priority objectives are planned first when several are due. Planning waits when known spend on this goal&apos;s tasks
+        reaches the budget; unpriced cost is not counted. The criteria are shown to the planner as quoted text in its planning task.
+      </p>
       <div className="flex justify-end">
         <Button type="submit" size="sm" disabled={pending}>Save objective</Button>
       </div>
@@ -148,7 +191,8 @@ export function GovernanceObjectivesSection({ companyId, companyPrefix }: { comp
       {objective && (
         <div className="flex flex-wrap gap-2 text-sm text-muted-foreground">
           <span>{objective.planningCount} planning tasks created, at most {objective.maxPlanningTasks} per 24 hours</span>
-          {objective.lastDecision && <span>{decisions[objective.lastDecision]}</span>}
+          {objective.lastDecision && <span>{decisions[objective.lastDecision] ?? objective.lastDecision}</span>}
+          {objective.budgetCents !== null && <span>Known spend {objective.spentCents ?? 0} of {objective.budgetCents} cents</span>}
           {objective.lastPlanningIssueId && <Link className="underline" to={`/${companyPrefix}/issues/${objective.lastPlanningIssueId}`}>View planning task</Link>}
         </div>
       )}

@@ -221,7 +221,7 @@ describe("native provider limit cooldown", () => {
     await db.update(heartbeatRuns).set({ status: "running", finishedAt: null }).where(eq(heartbeatRuns.id, hidden.run.id));
     const activeAgent = { type: "agent", companyId, agentId: hidden.agentId, runId: hidden.run.id, source: "agent_jwt" } as const;
     expect((await api(activeAgent).get(`${path}/agent-policy`).expect(200)).body)
-      .toEqual({ revision: 1, mode: "observe", emergencyStop: false });
+      .toMatchObject({ revision: 1, mode: "observe", emergencyStop: false, proposalsOpen: false });
     await api({ ...activeAgent, runId: visible.run.id }).get(`${path}/agent-policy`).expect(403);
     await api(activeAgent).get(`/companies/${randomUUID()}/governance/agent-policy`).expect(403);
     await api(activeAgent).get(`${path}/recovery`).expect(403);

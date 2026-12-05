@@ -21,10 +21,13 @@ Use the native Paperclip tools for ordinary work (tasks, comments, routines, doc
 
 | Method and path | Use |
 | --- | --- |
-| `GET …/agent-policy` | First call. Returns `revision`, `mode`, `emergencyStop`. 403 means governance is disabled (or your run is not valid): stop and use native tools only. |
+| `GET …/agent-policy` | First call. Your effective policy: `revision`, `mode`, `emergencyStop`, `proposalsOpen`, `kinds` (each with `available`, `unavailableReason`, `proposerScope`, `autoApply`, `risk`), `autoApply`, `caps` (`dailyProposalsLeft`, schedule floor), `catalog` (models for your adapter type, skill keys), `hire` caps, `recovery` bounds (with `callerExcluded`: your tasks get no automatic Retry; plus any configured failure classes, attempts per task, maximum age, backoff and jitter), `callerProtected`. 403 means governance is disabled (or your run is not valid): stop and use native tools only. |
+| `GET …/agent-capabilities` | Your own capability row and those of agents below you in the reportsTo chain (`relation` `self` or `report`). |
+| `GET …/agent-metrics?windowDays=&minSample=` | Your own performance cohorts, over tasks you can read. `verifiedObjectiveProgress` is always empty here (objective progress comes from your planning task); `revenueProfit` is always null. |
 | `GET …/agent-recovery` | Native provider-limit recovery incidents for visible tasks assigned to you. |
 | `GET …/agent-requests` | Your recent proposals and their `state`. |
 | `POST …/agent-requests` | Submit one exact proposal (body below). |
+| `POST …/agent-requests/check` | Dry-run the same body: nothing is written. Returns `outcome`, `reasons`, `wouldAutoApply`, `submitStatus`, `nextStep`. Not a grant. |
 | `GET …/agent-lessons?state=&agentId=` | Lessons whose evidence tasks you can read. |
 | `POST …/agent-lessons` | Record a lesson draft. |
 
@@ -32,7 +35,7 @@ Use the native Paperclip tools for ordinary work (tasks, comments, routines, doc
 
 | `mode` | You may |
 | --- | --- |
-| `disabled` | Nothing. Agent routes return 403. Native behaviour only. |
+| `disabled` | Nothing. Agent routes return 403 (the dry-run `check` answers outcome `disabled`). Native behaviour only. |
 | `observe` | Read the policy and record lessons. No proposals. |
 | `approval` | Propose any kind below; the owner approves each one. |
 | `policy_autonomy` | As `approval`. The owner may pre-authorize `routine_pause` (your own routine) and `experiment_rollback`, so those can apply without a card, within a daily company limit. An `experiment_rollback` you propose then applies immediately at submit while the candidate is still the agent's latest revision; otherwise it waits for the owner. |
@@ -48,7 +51,9 @@ With `emergencyStop: true` no proposal is accepted and lesson recording returns 
 - Refusals return 400 (body does not match the schema), 403 (identity, mode, emergency stop, daily limit), 404 (target outside your scope or company), 409 or 422 with `details.code`. 403, 409 and 422 refusals are audited as `governance.request_denied`. Read the code, fix the input if it is your mistake, otherwise report it on your task. Never retry the same refused change through another route or identity.
 - A request that is `rejected`, or that `expired` or was `canceled`, is a decision. Do not propose the same change again unless you have new evidence, and then say what is new in `reason` or on your task.
 - Do not create proposals, lessons, experiments or tasks merely to stay active. Propose only what your assigned work actually needs.
-- You cannot read the owner's catalog (allowed models, skills, hire limits). Propose only values you were told are allowed; a value outside it is refused (`governance_agent_change_catalog`, `governance_experiment_catalog`, `governance_hire_catalog`).
+- `agent-policy` shows the owner catalog only as far as it concerns you (models for your own adapter type, skill keys, hire caps). Propose only listed values; a value outside it is refused (`governance_agent_change_catalog`, `governance_experiment_catalog`, `governance_hire_catalog`).
+- The owner may switch individual kinds off or limit them to certain native roles. `agent-policy` then lists the kind with `available: false` and `unavailableReason` `governance_kind_not_allowed` or `governance_requester_role_not_allowed`; a submit or check of it is refused with 403 and that code, and an approved request is not applied if its kind was switched off or your role no longer matches. Do not ask another agent to propose it for you; report the need on your task instead.
+- Before an uncertain proposal, `POST …/agent-requests/check` it. `outcome` is one of `allowed` (would apply without a card), `requires_human_approval`, `requires_verification` (a lesson must pass verification first), `denied`, `disabled`, `unsupported`; honor it exactly like the submit result. A check never reserves anything: the state can change before you submit, and the owner still decides.
 
 ## Proposal kinds
 
@@ -61,7 +66,7 @@ Every body also carries `action` and `idempotencyKey`. A trailing `?` marks an o
 | `routine_resume` | `routineId`, `expectedRevisionId` | Same | Schedules are recomputed from now on apply. |
 | `routine_set_schedule` | `routineId`, `triggerId`, `cronExpression`, `timezone?`, `expectedRevisionId` | Same | Policy schedule floor applies (default 15 minutes between runs). |
 | `issue_transfer` | `issueId`, `toAgentId`, `expectedStatusVersion` | A task you are assigned to or created | Refused for conversations, Case work, queued or running runs and execution locks, and tasks outside `todo`, `backlog`, `blocked` (or `in_progress` without any run). Governance never cancels runs. |
-| `agent_soft_retire` | `targetAgentId`, `expectedLifecycleVersion`, `reason` | You, or a manager above the target | Closes new assignments and pauses its routines; nothing is deleted. Protected, planner and last agents are refused. |
+| `agent_soft_retire` | `targetAgentId`, `expectedLifecycleVersion`, `reason` | You, or a manager above the target | Closes new assignments and pauses its routines; nothing is deleted. Protected, planner and last agents, and agents whose retirement would leave an owner `requiredCoverage` entry without an available agent (`governance_required_coverage`), are refused. |
 | `agent_reinstate` | `targetAgentId`, `retirementId` | Same | Reopens assignments and resumes untouched routines. |
 | `experiment_start` | `targetAgentId`, `expectedBaselineRevisionId`, `hypothesis`, `candidate`, `primaryMetric`, `guardrails?`, `minSample`, `maxDurationHours`, `maxCostCents`, `rollbackPlan`, `acknowledgeSessionReset?` | You, or a manager above the target | See [Experiments](#experiments-and-lessons). |
 | `experiment_rollback` | `experimentId` | Same | Restores the recorded baseline. |
@@ -73,7 +78,7 @@ Every body also carries `action` and `idempotencyKey`. A trailing `?` marks an o
 
 ## Provider recovery
 
-When a provider refuses work at a usage limit, native Paperclip records a recovery incident, waits for the provider-reported reset, and requests one automatic Retry. In `policy_autonomy` the owner may bound that recovery (grace period, daily company limit, spacing); incidents past a limit go to human review. You may only read incidents for your own tasks and propose `cancel_provider_recovery` for one that still awaits Retry (for example when the work is no longer needed). Once a durable Retry exists, it cannot be cancelled through governance. Never change provider accounts, credentials or models to work around a limit; continue other independent work instead.
+When a provider refuses work at a usage limit, native Paperclip records a recovery incident, waits for the provider-reported reset, and requests one automatic Retry. In `policy_autonomy` the owner may bound that recovery (grace period, daily company limit, spacing, and optionally excluded agents, allowed failure classes, attempts per task, maximum age, backoff ceiling and stable jitter); incidents past a limit or refused by that configuration go to human review with the reason in the incident outcome. You may only read incidents for your own tasks and propose `cancel_provider_recovery` for one that still awaits Retry (for example when the work is no longer needed). Once a durable Retry exists, it cannot be cancelled through governance. Never change provider accounts, credentials or models to work around a limit; continue other independent work instead.
 
 ## Experiments and lessons
 

@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import {
-  activityLog, approvals, companies, companyMemberships, governanceRequests, heartbeatRuns, issueRecoveryActions, issues, type Db,
+  activityLog, agents, approvals, companies, companyMemberships, governanceRequests, heartbeatRuns, issueRecoveryActions, issues, type Db,
 } from "@paperclipai/db";
 import {
-  GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, type GovernancePolicy, type GovernanceRequest, type GovernanceRequestInput,
+  GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_KIND_NOT_ALLOWED_CODE,
+  governanceRequestKindRefusal, type GovernanceDecisionOutcome, type GovernancePolicy,
+  type GovernanceRequest, type GovernanceRequestCheck, type GovernanceRequestInput,
 } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
-import { conflict, forbidden, notFound } from "../../errors.js";
+import { conflict, forbidden, HttpError, notFound, unprocessable } from "../../errors.js";
 import { persistActivity, publishActivity, type ActivityPublication } from "../activity-log.js";
 import { approvalRecords } from "../approvals.js";
 import { authorizationService } from "../authorization.js";
@@ -22,12 +24,13 @@ import {
 } from "./request-kinds.js";
 import { invalidateGovernanceRequest, invalidateStaleGovernanceRequests, type GovernanceInvalidationReason } from "./request-invalidation.js";
 import { summarizeForHistory } from "./display-sanitize.js";
+import { recordGovernedHireCapRefusal } from "./hire-kinds.js";
 
 type Row = typeof governanceRequests.$inferSelect;
 type Approval = typeof approvals.$inferSelect;
 type Actor = ReadActor;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const AGENT_DAILY_LIMIT = 5;
+const AGENT_DAILY_LIMIT = GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT;
 const SYSTEM_ACTOR_ID = "governance-requests";
 
 export async function lockCompany(tx: Transaction, companyId: string) {
@@ -295,7 +298,7 @@ export async function autoApplyAllowed(tx: Transaction, companyId: string, polic
  * The agent's own proposals in the last 24 hours. System-origin requests (evaluator decisions, owner stops and
  * their re-files) carry the subject agent's id but are not the agent's proposals, so they never use its cap.
  */
-function agentProposalsSince(tx: Transaction, companyId: string, agentId: string, now: Date) {
+export function agentProposalsSince(tx: Pick<Db, "select">, companyId: string, agentId: string, now: Date) {
   return tx.select({ id: governanceRequests.id }).from(governanceRequests).where(and(
     eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId), eq(governanceRequests.origin, "agent"),
     gt(governanceRequests.createdAt, new Date(now.getTime() - DAY_MS)),
@@ -325,57 +328,255 @@ async function replayAudit(tx: Transaction, row: Row, runId: string): Promise<Ac
   })).publication];
 }
 
-export async function submitGovernanceRequest(db: Db, input: GovernanceRequestInput & {
-  companyId: string; agentId: string; runId: string;
-}, actor: Actor) {
+type SubmitInput = GovernanceRequestInput & { companyId: string; agentId: string; runId: string };
+type Pending = { request: Row; approval: Approval | null };
+
+/**
+ * What a submit would do, decided by the one admission shared by submit and the dry-run check. Admission performs
+ * every validation of a submit (policy and mode, live run, idempotency, kind resolution with proposer scope and
+ * catalog, duplicates, daily cap, automatic-apply eligibility) and throws the same refusals. Its only writes close
+ * matching requests that can no longer be applied; the check runs it in a transaction that always rolls back.
+ */
+type Admission =
+  | { type: "replay"; revision: number; existing: Pending }
+  | { type: "recovery"; revision: number; incident: { issueId: string; sourceRunId: string }; now: Date }
+  | {
+    type: "new"; revision: number; policy: GovernancePolicy; authorizedBy: string | null; handler: KindHandler;
+    target: ResolvedTarget; paramsHash: string; autoApply: boolean; now: Date;
+  };
+
+/** Refusal codes of the proposal gate (403). */
+export const GOVERNANCE_PROPOSAL_GATE_CODES = ["governance_disabled", "governance_emergency_stop", "governance_observe"] as const;
+const PROPOSAL_GATE_MESSAGE = "Governance proposals require enabled Approval or Policy autonomy mode.";
+/** Code of the 403 returned when the agent's rolling 24-hour proposal cap is used up. */
+export const GOVERNANCE_DAILY_PROPOSAL_LIMIT_CODE = "governance_daily_proposal_limit";
+/** Code of the refusal for a request kind without a server handler. */
+export const GOVERNANCE_KIND_UNSUPPORTED_CODE = "governance_kind_unsupported";
+
+/** The one proposal gate: proposals need Approval or Policy autonomy and no emergency stop. Null when open. */
+export function governanceProposalRefusal(policy: Pick<GovernancePolicy, "mode" | "emergencyStop">) {
+  const code: (typeof GOVERNANCE_PROPOSAL_GATE_CODES)[number] | null = policy.mode === "disabled" ? "governance_disabled"
+    : policy.emergencyStop ? "governance_emergency_stop" : policy.mode === "observe" ? "governance_observe" : null;
+  return code ? { code, message: PROPOSAL_GATE_MESSAGE } : null;
+}
+
+function assertProposalsOpen(policy: GovernancePolicy) {
+  const refusal = governanceProposalRefusal(policy);
+  if (refusal) throw forbidden(refusal.message, { code: refusal.code });
+}
+
+const REQUEST_KIND_REFUSAL_MESSAGES: Record<string, string> = {
+  governance_kind_not_allowed: "The company owner does not allow agents to propose this governance request kind.",
+  governance_requester_role_not_allowed: "The company owner limits this governance request kind to agents with other roles.",
+};
+
+/**
+ * policy.requestKinds (spec 5.1) for an agent proposal: null when no rule refuses it. Without a rule for the kind
+ * nothing is read, so the field absent (or the kind absent from it) keeps the exact previous behaviour. Only
+ * narrows: the per-target proposer scope of the kind handlers still applies.
+ */
+export async function governanceRequestKindPolicyRefusal(db: Pick<Db, "select">, policy: GovernancePolicy, companyId: string,
+  agentId: string, action: string) {
+  const rule = policy.requestKinds && Object.prototype.hasOwnProperty.call(policy.requestKinds, action) ? policy.requestKinds[action] : undefined;
+  if (!rule) return null;
+  const role = rule.allowed !== false && rule.requesterRoles?.length
+    ? (await db.select({ role: agents.role }).from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, agentId))))[0]?.role ?? null
+    : null;
+  const code = governanceRequestKindRefusal(policy, action, role);
+  return code ? { code, message: REQUEST_KIND_REFUSAL_MESSAGES[code]! } : null;
+}
+
+async function assertRequestKindAllowed(db: Pick<Db, "select">, policy: GovernancePolicy, input: SubmitInput) {
+  const refusal = await governanceRequestKindPolicyRefusal(db, policy, input.companyId, input.agentId, input.action);
+  if (refusal) throw forbidden(refusal.message, { code: refusal.code });
+}
+
+/**
+ * Before the transaction: the proposal gate (fail fast, re-checked under the company lock) and the slow native reads
+ * (adapter model discovery), which never run while the company lock is held.
+ */
+async function prepareSubmission(db: Db, input: SubmitInput, observed: { revision?: number }) {
+  const { policy, revision } = await getGovernancePolicy(db, input.companyId);
+  observed.revision = revision;
+  assertProposalsOpen(policy);
+  await assertRequestKindAllowed(db, policy, input);
+  return input.action === "cancel_provider_recovery" ? undefined
+    : await GOVERNANCE_KIND_HANDLERS[input.action]?.prepare?.(db, { companyId: input.companyId, agentId: input.agentId }, requestParams(input));
+}
+
+async function admitGovernanceRequest(tx: Transaction, input: SubmitInput, actor: Actor,
+  prepared: Awaited<ReturnType<typeof prepareSubmission>>, observed: { revision?: number }): Promise<Admission> {
   const { companyId, agentId } = input;
-  // Slow native reads (adapter model discovery) happen here, before the transaction and the company lock.
-  const prepared = input.action === "cancel_provider_recovery" ? undefined
-    : await GOVERNANCE_KIND_HANDLERS[input.action]?.prepare?.(db, { companyId, agentId }, requestParams(input));
-  const result = await db.transaction(async tx => {
-    await lockCompany(tx, companyId);
-    const { policy, revision, authorizedBy } = await getGovernancePolicy(tx, companyId);
-    if (policy.emergencyStop || !["approval", "policy_autonomy"].includes(policy.mode))
-      throw forbidden("Governance proposals require enabled Approval or Policy autonomy mode.");
-    const [run] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
-      eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
-      eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.status, "running"),
-    )).for("share");
-    if (!run) throw forbidden("Authenticated agent run required");
-    const [existing] = await tx.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
-      .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
-      .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
-        eq(governanceRequests.idempotencyKey, input.idempotencyKey)));
-    if (input.action === "cancel_provider_recovery") return submitRecovery(tx, input, actor, revision, existing);
-    if (existing) {
-      if (!sameParams(existing.request, input))
-        throw conflict("Idempotency key already belongs to a different governance request.");
-      return { result: view(existing.request, existing.approval, revision), publications: await replayAudit(tx, existing.request, input.runId) };
-    }
+  await lockCompany(tx, companyId);
+  const { policy, revision, authorizedBy } = await getGovernancePolicy(tx, companyId);
+  observed.revision = revision;
+  assertProposalsOpen(policy);
+  await assertRequestKindAllowed(tx, policy, input);
+  const [run] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
+    eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.status, "running"),
+  )).for("share");
+  if (!run) throw forbidden("Authenticated agent run required");
+  const [existing] = await tx.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
+    .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
+    .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
+      eq(governanceRequests.idempotencyKey, input.idempotencyKey)));
+  if (input.action === "cancel_provider_recovery") return admitRecovery(tx, input, actor, revision, existing);
+  if (existing) {
+    if (!sameParams(existing.request, input))
+      throw conflict("Idempotency key already belongs to a different governance request.");
+    return { type: "replay", revision, existing };
+  }
 
-    const handler = GOVERNANCE_KIND_HANDLERS[input.action]!;
-    const target = await handler.resolveTarget(tx, { companyId, agentId, actor, prepared }, requestParams(input), policy);
-    const targetRef = { type: target.type, id: target.id };
-    const paramsHash = governanceParamsHash(input.action, targetRef, target.params);
-    const open = await tx.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
-      .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
-      .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
-        eq(governanceRequests.action, input.action), eq(governanceRequests.paramsHash, paramsHash),
-        isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt)))
-      .for("update", { of: governanceRequests });
-    for (const row of open) {
-      const state = stateOf(row.request, row.approval, revision);
-      // Any still-applicable request covers the action, including a system request awaiting the owner's own
-      // apply: an agent submission never closes it.
-      if (OPEN_REQUEST_STATES.has(state))
-        throw conflict("This exact action already has an open request.",
-          { requestId: row.request.id, code: GOVERNANCE_DUPLICATE_OPEN_CODE });
-      await invalidateGovernanceRequest(tx, row.request, invalidationFor(state, row.request, revision));
-    }
-    const now = new Date();
-    const recent = await agentProposalsSince(tx, companyId, agentId, now);
-    if (recent.length >= AGENT_DAILY_LIMIT) throw forbidden("Daily governance proposal limit reached.");
+  const handler = GOVERNANCE_KIND_HANDLERS[input.action];
+  if (!handler) throw unprocessable("This governance request kind is not supported.", { code: GOVERNANCE_KIND_UNSUPPORTED_CODE });
+  const target = await handler.resolveTarget(tx, { companyId, agentId, actor, prepared }, requestParams(input), policy);
+  const targetRef = { type: target.type, id: target.id };
+  const paramsHash = governanceParamsHash(input.action, targetRef, target.params);
+  const open = await tx.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
+    .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
+    .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
+      eq(governanceRequests.action, input.action), eq(governanceRequests.paramsHash, paramsHash),
+      isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt)))
+    .for("update", { of: governanceRequests });
+  for (const row of open) {
+    const state = stateOf(row.request, row.approval, revision);
+    // Any still-applicable request covers the action, including a system request awaiting the owner's own
+    // apply: an agent submission never closes it.
+    if (OPEN_REQUEST_STATES.has(state))
+      throw conflict("This exact action already has an open request.",
+        { requestId: row.request.id, code: GOVERNANCE_DUPLICATE_OPEN_CODE });
+    await invalidateGovernanceRequest(tx, row.request, invalidationFor(state, row.request, revision));
+  }
+  const now = new Date();
+  const recent = await agentProposalsSince(tx, companyId, agentId, now);
+  if (recent.length >= AGENT_DAILY_LIMIT)
+    throw forbidden("Daily governance proposal limit reached.", { code: GOVERNANCE_DAILY_PROPOSAL_LIMIT_CODE });
+  const autoApply = await autoApplyAllowed(tx, companyId, policy, authorizedBy, handler, target, now);
+  return { type: "new", revision, policy, authorizedBy, handler, target, paramsHash, autoApply, now };
+}
 
+export async function submitGovernanceRequest(db: Db, input: SubmitInput, actor: Actor) {
+  const observed: { revision?: number } = {};
+  const prepared = await prepareSubmission(db, input, observed);
+  let result: Awaited<ReturnType<typeof executeAdmission>>;
+  try {
+    result = await db.transaction(async tx =>
+      executeAdmission(tx, db, input, await admitGovernanceRequest(tx, input, actor, prepared, observed)));
+  } catch (error) {
+    // A governed hire refused by an owner cap is recorded so the owner is told (spec 10); the refusal is unchanged.
+    await recordGovernedHireCapRefusal(db, input, error);
+    throw error;
+  }
+  for (const publication of result.publications) publishActivity(publication);
+  if ("lifecycleAgentId" in result && result.lifecycleAgentId) scheduleAgentLifecycle(db, result.lifecycleAgentId);
+  return forAgent(result.result);
+}
+
+/** Carries the admission out of the always-rolled-back check transaction. */
+class CheckRollback extends Error {
+  constructor(readonly admission: Admission) { super("governance check rollback"); }
+}
+
+const CHECK_NEXT_STEPS: Record<GovernanceDecisionOutcome, string> = {
+  allowed: "Submit the same body to POST …/agent-requests. It applies without a native approval card under the owner's policy.",
+  requires_human_approval: "Submit the same body to POST …/agent-requests. The company owner decides on a native approval card; continue other work while waiting.",
+  requires_verification: "Do not submit yet. The lesson must pass verification first (verified state, readable evidence, an independent signal).",
+  denied: "Do not submit this unchanged. Fix the input if it is your mistake (re-read expected… values), otherwise report it on your task.",
+  disabled: "Governance does not accept proposals now. Continue with native workflows.",
+  unsupported: "This is not a governance request kind. Use native workflows, or ask the company owner.",
+};
+
+/** Refusal codes that mean the target first needs verification (lesson_promote), not that the proposal is wrong. */
+const VERIFICATION_CODES = new Set(["governance_lesson_unverified", "governance_lesson_unbacked"]);
+const STATUS_CODES: Record<number, string> = {
+  400: "invalid_input", 403: "forbidden", 404: "target_not_found", 409: "conflict", 422: "unprocessable",
+};
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/** Maps a refusal the submit would return to a decision outcome (spec 5.1). */
+function refusalCheck(kind: GovernanceRequestCheck["kind"], error: HttpError, policyRevision: number | null): GovernanceRequestCheck {
+  const details = recordOf(error.details);
+  const code = typeof details?.code === "string" ? details.code : STATUS_CODES[error.status] ?? "refused";
+  const outcome: GovernanceDecisionOutcome = code === "governance_disabled" ? "disabled"
+    : code === GOVERNANCE_KIND_UNSUPPORTED_CODE ? "unsupported"
+    : VERIFICATION_CODES.has(code) || (code === "governance_lesson_state" && details?.state === "candidate") ? "requires_verification"
+    : "denied";
+  return {
+    outcome, kind, wouldAutoApply: false, policyRevision, submitStatus: error.status, replayOfRequestId: null,
+    reasons: [{ code, message: error.message, ...(details ? { details } : {}) }], nextStep: CHECK_NEXT_STEPS[outcome],
+  };
+}
+
+function admissionCheck(kind: GovernanceRequestCheck["kind"], admission: Admission): GovernanceRequestCheck {
+  const base = { kind, policyRevision: admission.revision, submitStatus: 200, replayOfRequestId: null, wouldAutoApply: false };
+  if (admission.type === "replay") {
+    const { state, id } = view(admission.existing.request, admission.existing.approval, admission.revision);
+    const outcome: GovernanceDecisionOutcome = state === "succeeded" ? "allowed" : OPEN_REQUEST_STATES.has(state)
+      ? "requires_human_approval" : "denied";
+    return {
+      ...base, outcome, replayOfRequestId: id,
+      reasons: [{ code: "idempotent_replay", message: `This idempotency key already belongs to request ${id} (state ${state}); a submit returns it unchanged.` }],
+      nextStep: outcome === "denied"
+        ? "That request is closed: a decision. Propose again only with new evidence, under a new idempotency key."
+        : "Read the existing request with GET …/agent-requests instead of resubmitting.",
+    };
+  }
+  if (admission.type === "new" && admission.autoApply) {
+    return { ...base, outcome: "allowed", wouldAutoApply: true,
+      reasons: [{ code: "policy_auto_apply", message: "The owner pre-authorized this kind under Policy autonomy; the company daily limit allows it now." }],
+      nextStep: CHECK_NEXT_STEPS.allowed };
+  }
+  return { ...base, outcome: "requires_human_approval",
+    reasons: [{ code: "approval_required", message: "A native Board approval card is created; only the company owner approves and applies." }],
+    nextStep: CHECK_NEXT_STEPS.requires_human_approval };
+}
+
+/**
+ * Dry-run of POST …/agent-requests (spec 6 governance_check_action): the same admission, in a transaction that is
+ * always rolled back, so nothing is written, audited or published. Not a grant.
+ */
+export async function checkGovernanceRequest(db: Db, input: SubmitInput, actor: Actor): Promise<GovernanceRequestCheck> {
+  const observed: { revision?: number } = {};
+  try {
+    const prepared = await prepareSubmission(db, input, observed);
+    await db.transaction(async tx => { throw new CheckRollback(await admitGovernanceRequest(tx, input, actor, prepared, observed)); });
+  } catch (error) {
+    if (error instanceof CheckRollback) return admissionCheck(input.action, error.admission);
+    if (error instanceof HttpError && error.status < 500) return refusalCheck(input.action, error, observed.revision ?? null);
+    throw error;
+  }
+  throw new Error("Governance check transaction did not roll back");
+}
+
+/**
+ * Check result for an action that is not a governance kind. The disabled mode takes precedence for the outcome, but
+ * `submitStatus` stays 400: submit validates the body before it reads the mode, so it answers 400 in every mode.
+ */
+export async function checkUnsupportedGovernanceKind(db: Db, companyId: string): Promise<GovernanceRequestCheck> {
+  const { policy, revision } = await getGovernancePolicy(db, companyId);
+  if (policy.mode === "disabled") {
+    const check = refusalCheck(null, forbidden(PROPOSAL_GATE_MESSAGE, { code: "governance_disabled" }), revision);
+    return { ...check, submitStatus: 400, reasons: [...check.reasons,
+      { code: GOVERNANCE_KIND_UNSUPPORTED_CODE, message: "The action is not a governance request kind; a submit is refused with 400." }] };
+  }
+  return refusalCheck(null, new HttpError(400, "The action is not a governance request kind.", { code: GOVERNANCE_KIND_UNSUPPORTED_CODE }),
+    revision);
+}
+
+async function executeAdmission(tx: Transaction, db: Db, input: SubmitInput, admission: Admission) {
+  const { companyId, agentId } = input;
+  if (admission.type === "replay") {
+    const { existing, revision } = admission;
+    return { result: view(existing.request, existing.approval, revision), publications: await replayAudit(tx, existing.request, input.runId) };
+  }
+  if (admission.type === "recovery")
+    return writeRecovery(tx, input as RecoveryInput, admission.revision, admission.incident, admission.now);
+  const { revision, policy, authorizedBy, handler, target, paramsHash, now } = admission;
+  {
     const id = randomUUID();
     const expiresAt = new Date(now.getTime() + DAY_MS);
     const actionHash = sha256(canonicalJson([
@@ -388,7 +589,7 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
     };
     const txDb = tx as unknown as Db;
 
-    if (await autoApplyAllowed(tx, companyId, policy, authorizedBy, handler, target, now)) {
+    if (admission.autoApply) {
       // Policy autonomy: no native approval is created or decided. The change is
       // applied in this transaction as a system action on behalf of the owner
       // who authorized the policy revision.
@@ -421,10 +622,7 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
       details: { requestId: id, policyRevision: revision, action: input.action, paramsHash, targetType: target.type, targetId: target.id },
     });
     return { result: view(request, approval, revision), publications: [audit.publication] };
-  });
-  for (const publication of result.publications) publishActivity(publication);
-  if ("lifecycleAgentId" in result && result.lifecycleAgentId) scheduleAgentLifecycle(db, result.lifecycleAgentId);
-  return forAgent(result.result);
+  }
 }
 
 /**
@@ -504,10 +702,13 @@ export async function createSystemGovernanceRequest(tx: Transaction, input: {
   return { request, publications: [audit.publication], lifecycleAgentId: undefined as string | undefined };
 }
 
-/** Phase 1 provider recovery submission, unchanged apart from the generic columns. */
-async function submitRecovery(tx: Transaction, input: Extract<GovernanceRequestInput, { action: "cancel_provider_recovery" }> & {
+type RecoveryInput = Extract<GovernanceRequestInput, { action: "cancel_provider_recovery" }> & {
   companyId: string; agentId: string; runId: string;
-}, actor: Actor, revision: number, existing: { request: Row; approval: Approval | null } | undefined) {
+};
+
+/** Phase 1 provider recovery admission, unchanged apart from the generic columns. */
+async function admitRecovery(tx: Transaction, input: RecoveryInput, actor: Actor, revision: number,
+  existing: Pending | undefined): Promise<Admission> {
   const { companyId, agentId } = input;
   const [incident] = await tx.select({
     issueId: issues.id, projectId: issues.projectId,
@@ -524,16 +725,14 @@ async function submitRecovery(tx: Transaction, input: Extract<GovernanceRequestI
     if (existing.request.action !== input.action || existing.request.incidentId !== input.incidentId ||
         existing.request.sourceRunId !== incident.sourceRunId)
       throw conflict("Idempotency key already belongs to a different recovery target.");
-    return { result: view(existing.request, existing.approval, revision), publications: await replayAudit(tx, existing.request, input.runId) };
+    return { type: "replay", revision, existing };
   }
   const [sameAction] = await tx.select({ id: governanceRequests.id }).from(governanceRequests)
     .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
       eq(governanceRequests.incidentId, input.incidentId), eq(governanceRequests.sourceRunId, incident.sourceRunId),
       eq(governanceRequests.policyRevision, revision))).limit(1);
   if (sameAction) throw conflict("This action already has a request for the current policy and failed run.", { requestId: sameAction.id });
-  const params = { incidentId: input.incidentId };
-  const targetRef = { type: "recovery_incident", id: input.incidentId };
-  const paramsHash = governanceParamsHash(input.action, targetRef, params);
+  const paramsHash = recoveryParamsHash(input);
   // An older open request for the same incident (earlier policy revision) no
   // longer applies; close it so the open-request index admits this one.
   const open = await tx.select().from(governanceRequests).where(and(
@@ -543,8 +742,21 @@ async function submitRecovery(tx: Transaction, input: Extract<GovernanceRequestI
   for (const row of open) await invalidateGovernanceRequest(tx, row, row.policyRevision !== revision ? "policy_changed" : "superseded");
   const now = new Date();
   const recent = await agentProposalsSince(tx, companyId, agentId, now);
-  if (recent.length >= AGENT_DAILY_LIMIT) throw forbidden("Daily governance proposal limit reached.");
+  if (recent.length >= AGENT_DAILY_LIMIT)
+    throw forbidden("Daily governance proposal limit reached.", { code: GOVERNANCE_DAILY_PROPOSAL_LIMIT_CODE });
+  return { type: "recovery", revision, incident: { issueId: incident.issueId, sourceRunId: incident.sourceRunId }, now };
+}
 
+function recoveryParamsHash(input: RecoveryInput) {
+  return governanceParamsHash(input.action, { type: "recovery_incident", id: input.incidentId }, { incidentId: input.incidentId });
+}
+
+/** Phase 1 provider recovery submission writes: the native approval card, the request row and its audit. */
+async function writeRecovery(tx: Transaction, input: RecoveryInput, revision: number,
+  incident: { issueId: string; sourceRunId: string }, now: Date) {
+  const { companyId, agentId } = input;
+  const params = { incidentId: input.incidentId };
+  const paramsHash = recoveryParamsHash(input);
   const id = randomUUID();
   const expiresAt = new Date(now.getTime() + DAY_MS);
   const actionHash = createHash("sha256").update(JSON.stringify([
@@ -610,6 +822,16 @@ export async function applyGovernanceRequest(db: Db, input: { companyId: string;
     } else if (policy.emergencyStop || !["approval", "policy_autonomy"].includes(policy.mode) ||
         current.state !== "authorized" || !approval || approval.decidedByUserId !== userId)
       throw conflict("This action requires current approval by the applying company owner.");
+    // Owner per-kind rules (policy.requestKinds) re-checked for agent-origin requests. A disabled kind closes the
+    // request (like drift); a requester-role mismatch is refused without closing it (the native role may change back).
+    if (!system) {
+      const refusal = await governanceRequestKindPolicyRefusal(tx, policy, companyId, request.agentId, request.action);
+      if (refusal?.code === GOVERNANCE_KIND_NOT_ALLOWED_CODE) {
+        await invalidateGovernanceRequest(tx, request, "policy_changed");
+        return { refused: refusal.message, refusedCode: refusal.code };
+      }
+      if (refusal) throw forbidden(refusal.message, { code: refusal.code });
+    }
 
     if (request.action === "cancel_provider_recovery" && approval) {
       const publication = await cancelRecoveryInTransaction(tx, {
@@ -650,7 +872,10 @@ export async function applyGovernanceRequest(db: Db, input: { companyId: string;
     return { result: view(applied, approval ?? null, revision), publications: [...outcome.publications, audit.publication],
       wake: outcome.wake, lifecycleAgentId: outcome.lifecycleAgentId };
   });
-  if ("refused" in result) throw conflict(result.refused ?? "This request can no longer be applied.");
+  if ("refused" in result) {
+    if ("refusedCode" in result && result.refusedCode) throw forbidden(result.refused, { code: result.refusedCode });
+    throw conflict(result.refused ?? "This request can no longer be applied.");
+  }
   for (const publication of result.publications) publishActivity(publication);
   if ("lifecycleAgentId" in result && result.lifecycleAgentId) scheduleAgentLifecycle(db, result.lifecycleAgentId);
   if ("wake" in result && result.wake && options.heartbeat) {

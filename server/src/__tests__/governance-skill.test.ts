@@ -68,7 +68,7 @@ describe("paperclip-governance skill", () => {
   });
 
   it("names exactly the agent governance routes of the API catalog agents discover through search_api", () => {
-    const tableRoutes = [...skill.matchAll(/^\| `([A-Z]+) …\/([a-z-]+)(?:\?[^`]*)?` \|/gm)]
+    const tableRoutes = [...skill.matchAll(/^\| `([A-Z]+) …\/([a-z/-]+)(?:\?[^`]*)?` \|/gm)]
       .map(match => `${match[1]!.toLowerCase()} ${match[2]}`);
     const prefix = "/api/companies/{companyId}/governance/";
     const paths = buildOpenApiDocument().paths as Record<string, Record<string, unknown>>;

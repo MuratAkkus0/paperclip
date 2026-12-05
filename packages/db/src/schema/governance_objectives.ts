@@ -13,6 +13,11 @@ export const governanceObjectives = pgTable("governance_objectives", {
   holdReason: text("hold_reason"),
   cooldownMinutes: integer("cooldown_minutes").notNull(),
   maxPlanningTasks: integer("max_planning_tasks").notNull(),
+  /** Optional objective fields (spec 8). Null when unset. */
+  priority: text("priority"),
+  successCriteria: text("success_criteria"),
+  stopCriteria: text("stop_criteria"),
+  budgetCents: integer("budget_cents"),
   ownerUserId: text("owner_user_id").notNull(),
   revision: integer("revision").notNull(),
   planningCount: integer("planning_count").notNull().default(0),

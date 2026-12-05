@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { GovernancePolicy, GovernanceRequest } from "@paperclipai/shared";
@@ -10,6 +11,7 @@ import { queryKeys } from "@/lib/queryKeys";
 import { formatDateTime } from "@/lib/utils";
 import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
 import { GovernancePolicyEditor } from "./GovernancePolicyEditor";
+import { GovernanceOnboarding } from "./GovernanceOnboarding";
 import {
   GovernanceAgentChange, GovernanceOrganizationSection, GovernanceRetirementResult, GovernanceWorkerHire,
 } from "./GovernanceOrganizationSection";
@@ -46,6 +48,18 @@ function withoutAutoApply(policy: GovernancePolicy, mode: GovernancePolicy["mode
   return rest;
 }
 
+/** The optional recovery configuration fields (spec 9.5) the owner set, as one sentence; empty when none is set. */
+export function describeRecoveryConfiguration(recovery: NonNullable<GovernancePolicy["recovery"]>): string {
+  const parts: string[] = [];
+  if (recovery.excludedAgentIds?.length) parts.push(`${recovery.excludedAgentIds.length} excluded agent(s)`);
+  if (recovery.allowedFailureClasses) parts.push(`only ${recovery.allowedFailureClasses.map(name => name.replaceAll("_", " ")).join(" and ")}`);
+  if (recovery.maxAttemptsPerIncident !== undefined) parts.push(`at most ${recovery.maxAttemptsPerIncident} attempt(s) in a row per task`);
+  if (recovery.maxRecoveryAgeHours !== undefined) parts.push(`no retry ${recovery.maxRecoveryAgeHours} hours after the failure`);
+  if (recovery.backoffCeilingSeconds !== undefined) parts.push(`backoff doubles the grace per attempt up to ${recovery.backoffCeilingSeconds} seconds`);
+  if (recovery.jitterSeconds) parts.push(`up to ${recovery.jitterSeconds} seconds of stable jitter`);
+  return parts.length ? ` Recovery policy: ${parts.join("; ")}.` : "";
+}
+
 /**
  * An apply can open a retirement, start or close an experiment, change history, health and the summary, so every
  * governance read for the company is refreshed. Model, skills, retirement, reinstatement and hires also change native
@@ -69,6 +83,7 @@ export function invalidateAfterGovernanceApply(
 
 export function GovernanceSettingsSection({ companyId, companyPrefix }: { companyId: string; companyPrefix: string }) {
   const client = useQueryClient();
+  const [prefill, setPrefill] = useState<{ policy: GovernancePolicy; nonce: number } | null>(null);
   const policyKey = ["governance", companyId, "policy"];
   const recoveryKey = ["governance", companyId, "recovery"];
   const policyQuery = useQuery({
@@ -145,7 +160,7 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm text-muted-foreground">
                 {current.policy.recovery
-                  ? `Automatic recovery waits ${current.policy.recovery.graceSeconds} seconds after reset and allows ${current.policy.recovery.dailyLimit} requests per UTC day.`
+                  ? `Automatic recovery waits ${current.policy.recovery.graceSeconds} seconds after reset and allows ${current.policy.recovery.dailyLimit} requests per UTC day.${describeRecoveryConfiguration(current.policy.recovery)}`
                   : "Native provider recovery limits apply."}
               </p>
               <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => {
@@ -176,8 +191,10 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
             </div>
           )}
           {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
+          <GovernanceOnboarding companyId={companyId} current={current}
+            onPrepare={policy => setPrefill(previous => ({ policy, nonce: (previous?.nonce ?? 0) + 1 }))} />
           <GovernancePolicyEditor companyId={companyId} companyPrefix={companyPrefix} current={current}
-            requestLabels={REQUEST_LABELS} />
+            requestLabels={REQUEST_LABELS} prefill={prefill} />
           <GovernancePolicyRevisionsSection companyId={companyId} />
           <GovernanceStarterRoutinesSection companyId={companyId} companyPrefix={companyPrefix} />
         </>

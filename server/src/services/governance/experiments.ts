@@ -282,7 +282,8 @@ async function accountableReader(db: Db, companyId: string, startedByUserId: str
 
 /** An empty registry result: used when no accountable reader exists, so no issue data is read. */
 function noReaderPerformance(agentId: string, from: Date, to: Date, minSample: number): GovernancePerformance {
-  return { generatedAt: new Date().toISOString(), agentId, minSample, cohorts: [],
+  return { generatedAt: new Date().toISOString(), agentId, minSample, cohorts: [], verifiedObjectiveProgress: [],
+    revenueProfit: { revenueCents: null, profitCents: null, missingReason: "not_available_natively" },
     window: { from: from.toISOString(), to: to.toISOString(), days: Math.max(1, Math.ceil((to.getTime() - from.getTime()) / (24 * HOUR_MS))) },
     provenance: { sources: [], rules: {}, runsConsidered: 0, runLimit: 1, truncated: false,
       notes: ["No active accountable owner: no issue data was read."] } };

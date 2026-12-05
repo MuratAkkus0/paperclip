@@ -71,6 +71,8 @@ function performanceData(pairs: Array<[number, number]>): GovernancePerformance 
     generatedAt: "2026-12-05T00:00:00.000Z", window: { from: "2026-11-05T00:00:00.000Z", to: "2026-12-05T00:00:00.000Z", days: 30 },
     agentId: null, minSample: 10,
     cohorts: pairs.map(([n, d]) => ({ rates: { humanIntervention: rate(n, d) } }) as unknown as GovernancePerformance["cohorts"][number]),
+    verifiedObjectiveProgress: [],
+    revenueProfit: { revenueCents: null, profitCents: null, missingReason: "not_available_natively" },
     provenance: { sources: [], rules: {}, runsConsidered: 0, runLimit: 1000, truncated: false, notes: [] },
   };
 }

@@ -31,7 +31,13 @@ function RateCell({ rate }: { rate: GovernancePerformanceRate }) {
 function duration(ms: number | null) {
   if (ms === null) return null;
   if (ms < 60_000) return `${Math.round(ms / 1000)} s`;
-  return `${Math.round(ms / 60_000)} min`;
+  if (ms < 2 * 60 * 60_000) return `${Math.round(ms / 60_000)} min`;
+  if (ms < 2 * 24 * 60 * 60_000) return `${Math.round(ms / (60 * 60_000))} h`;
+  return `${Math.round(ms / (24 * 60 * 60_000))} d`;
+}
+
+function signed(value: number) {
+  return `${value > 0 ? "+" : ""}${value}`;
 }
 
 function costLabel(cost: GovernancePerformanceCohort["cost"]) {
@@ -91,6 +97,8 @@ export function GovernancePerformanceSection({ companyId, companyPrefix }: { com
                 <th scope="col" className="py-1 pr-3 font-medium">Provider failures</th>
                 <th scope="col" className="py-1 pr-3 font-medium">Tasks</th>
                 <th scope="col" className="py-1 pr-3 font-medium">Wall time</th>
+                <th scope="col" className="py-1 pr-3 font-medium">Time to outcome</th>
+                <th scope="col" className="py-1 pr-3 font-medium">Coordination</th>
                 <th scope="col" className="py-1 font-medium">Cost</th>
               </tr>
             </thead>
@@ -147,6 +155,22 @@ export function GovernancePerformanceSection({ companyId, companyPrefix }: { com
                         </>
                       )}
                     </td>
+                    <td className="py-2 pr-3">
+                      {cohort.timeToOutcomeMs.p50 === null ? unknown : (
+                        <>
+                          {duration(cohort.timeToOutcomeMs.p50)} median
+                          <div className="text-xs text-muted-foreground">
+                            p90 {duration(cohort.timeToOutcomeMs.p90)} (n={cohort.timeToOutcomeMs.sampleSize} verified)
+                          </div>
+                        </>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <RateCell rate={cohort.coordinationOverhead} />
+                      {cohort.coordinationOverhead.commentOnlyRuns > 0 && (
+                        <div className="text-xs text-muted-foreground">{cohort.coordinationOverhead.commentOnlyRuns} comment-only</div>
+                      )}
+                    </td>
                     <td className="py-2">
                       {cost.known}
                       <div className="text-xs text-muted-foreground">{cost.detail}</div>
@@ -161,6 +185,28 @@ export function GovernancePerformanceSection({ companyId, companyPrefix }: { com
             </tbody>
           </table>
         </div>
+      )}
+      {data && data.verifiedObjectiveProgress.length > 0 && (
+        <div className="flex flex-col gap-1" aria-label="Objective progress">
+          <h4 className="text-sm font-medium">Objective progress you recorded</h4>
+          <ul className="flex flex-col gap-1 text-sm">
+            {data.verifiedObjectiveProgress.map(objective => (
+              <li key={objective.goalId} data-goal={objective.goalId}>
+                <Link className="underline underline-offset-2" to={`/${companyPrefix}/goals/${objective.goalId}`}>{objective.metric}</Link>
+                {": "}
+                {objective.delta === null
+                  ? <span className="text-muted-foreground">no progress saved in this window</span>
+                  : <span>{signed(objective.delta)} in {objective.saves} {objective.saves === 1 ? "save" : "saves"}</span>}
+                <span className="text-xs text-muted-foreground"> (now {objective.currentProgress} of {objective.target})</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {data && (
+        <p className="text-xs text-muted-foreground">
+          Revenue and profit: unknown (not recorded natively).
+        </p>
       )}
       {data && (
         <p className="text-xs text-muted-foreground">

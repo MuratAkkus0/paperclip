@@ -77,5 +77,30 @@ describe("GovernanceSummarySection owner notifications", () => {
     expect(list.textContent).toContain("Automatic provider recovery stopped (automatic retry budget used).");
     expect(list.textContent).toContain("Notified 2 times");
     expect(list.querySelector(`a[href="/CO/issues/${ISSUE_ID}"]`)).not.toBeNull();
+    expect(list.textContent).toContain("Provider recovery needs a manual retry");
+  });
+
+  it("labels the budget and hire cap conditions", async () => {
+    const base = {
+      severity: "medium" as const, issueId: null, agentId: null, observedSince: "2026-12-04T00:00:00.000Z",
+      firstNotifiedAt: "2026-12-04T00:00:00.000Z", lastNotifiedAt: "2026-12-05T00:00:00.000Z", notifyCount: 1,
+      resendAfter: "2026-12-06T00:00:00.000Z",
+    };
+    const goal = "66666666-6666-4666-8666-666666666666";
+    summary.mockResolvedValue(data({ notifications: [
+      { ...base, id: "44444444-4444-4444-8444-444444444441", condition: "objective_budget_reached", goalId: goal,
+        message: "Objective budget message.", subject: { type: "goal", id: goal } },
+      { ...base, id: "44444444-4444-4444-8444-444444444442", condition: "objective_native_budget_block", goalId: goal,
+        message: "Native budget message.", subject: { type: "goal", id: goal } },
+      { ...base, id: "44444444-4444-4444-8444-444444444443", condition: "governed_hire_daily_cap", goalId: null,
+        message: "Daily hire cap message.", subject: { type: "company", id: "co" } },
+      { ...base, id: "44444444-4444-4444-8444-444444444444", condition: "governed_hire_worker_cap", goalId: null,
+        message: "Worker cap message.", subject: { type: "company", id: "co" } },
+    ] }));
+    await render();
+    const list = container.querySelector('[aria-label="Owner notifications"]')!;
+    for (const text of ["Objective budget reached", "Objective planner blocked by a native budget", "Daily governed hire cap reached",
+      "Governed worker cap reached", "Objective budget message.", "Worker cap message."]) expect(list.textContent).toContain(text);
+    expect(list.querySelectorAll(`a[href="/CO/goals/${goal}"]`)).toHaveLength(2);
   });
 });

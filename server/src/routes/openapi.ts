@@ -1,4 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
+import { governanceAgentCapabilitiesSchema, governanceAgentMetricsQuerySchema, governanceAgentPolicySchema, governanceRequestCheckSchema } from "@paperclipai/shared";
 import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHealthMetricsSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema, governancePolicyRevisionSchema, governancePolicyRevisionHistoryEntrySchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
@@ -14450,10 +14451,33 @@ registry.registerPath({ method: "post", path: governancePath + "/recovery/{actio
   responses: { 204: { description: "Automatic provider recovery cancelled" }, 400: r.badRequest,
     401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
 registry.registerPath({ method: "get", path: governancePath + "/agent-policy", tags: ["companies"],
-  summary: "Read effective governance mode for the active agent run", description: "Requires an authenticated agent run token for this company.",
+  summary: "Read the caller-visible effective governance policy for the active agent run",
+  description: "Requires an authenticated agent run token for this company; 403 while governance is disabled. Returns the mode, emergency stop, "
+    + "each request kind with its availability for the caller and proposer scope, pre-authorized kinds in effect, the caller's remaining daily "
+    + "proposals, the owner catalog models for the caller's adapter type and the catalog skill keys, hire caps when hiring is enabled, and the "
+    + "Policy autonomy recovery bounds. Never other agents' data, the protected-agent list or secrets.",
   request: { params: governanceParams },
-  responses: { 200: r.ok(z.object({ revision: z.number().int(), mode: governanceModeSchema, emergencyStop: z.boolean() })),
-    400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+  responses: { 200: r.ok(governanceAgentPolicySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/agent-capabilities", tags: ["companies"],
+  summary: "Read the calling agent's own governance capability row and those of agents below it in the reportsTo chain",
+  description: "Requires an authenticated agent run token for this company; 403 while governance is disabled. Assignment counts follow the caller's "
+    + "native task read rules. Never returns adapter or runtime configuration.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(governanceAgentCapabilitiesSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/agent-metrics", tags: ["companies"],
+  summary: "Read the calling agent's own performance cohorts",
+  description: "Requires an authenticated agent run token for this company; 403 while governance is disabled. Only the caller's runs; task-derived "
+    + "metrics use only tasks the caller may read natively.",
+  request: { params: governanceParams, query: governanceAgentMetricsQuerySchema },
+  responses: { 200: r.ok(governancePerformanceSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/agent-requests/check", tags: ["companies"],
+  summary: "Dry-run a governance proposal: the exact submit admission without writing anything",
+  description: "Same body and the same validation as POST …/agent-requests (policy and mode, live run, idempotency, proposer scope, kind target, "
+    + "catalog, duplicates, daily cap, automatic-apply eligibility), evaluated in a transaction that is always rolled back: nothing is written, "
+    + "audited or published. Returns outcome allowed (would apply automatically), requires_human_approval, requires_verification, denied, disabled "
+    + "or unsupported (action is not a governance kind), the reasons, and submitStatus (what a submit would return now). Not a grant.",
+  request: { params: governanceParams, body: jsonBody(governanceRequestInputSchema) },
+  responses: { 200: r.ok(governanceRequestCheckSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
 
 for (const [suffix, description, item] of [
   ["agent-recovery", "List provider-recovery incidents for tasks assigned to the calling agent.", governanceRecoveryIncidentSchema],

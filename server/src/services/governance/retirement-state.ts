@@ -9,7 +9,7 @@
  */
 import { and, desc, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import { agents, governanceAgentRetirements, issues, routines, type Db } from "@paperclipai/db";
-import type { GovernanceRetirement } from "@paperclipai/shared";
+import { isAgentStatusInvokable, type GovernanceCoverage, type GovernanceRequiredCoverageEntry, type GovernanceRetirement } from "@paperclipai/shared";
 import { persistActivity, publishActivity, type ActivityPublication } from "../activity-log.js";
 
 type Reader = Pick<Db, "select">;
@@ -28,6 +28,35 @@ export async function findOpenRetirement(db: Reader, companyId: string, agentId:
     inArray(governanceAgentRetirements.state, [...OPEN_RETIREMENT_STATES]),
   )).limit(1);
   return row ?? null;
+}
+
+type RequiredCoverageStatus = NonNullable<GovernanceCoverage["requiredCoverage"]>[number];
+
+/** Whether an agent matches a required coverage entry (listed id or listed native role), whatever its status. */
+export function matchesRequiredCoverage(entry: GovernanceRequiredCoverageEntry, agent: { id: string; role: string }) {
+  return (entry.agentIds?.includes(agent.id) ?? false) || (entry.roles?.includes(agent.role) ?? false);
+}
+
+/**
+ * Status of each required coverage entry (spec 7): the company agents that match it, can run work (invokable
+ * status) and are not in an open retirement, sorted by id. excludeAgentId leaves one agent out, to ask what
+ * retiring it would leave.
+ */
+export async function requiredCoverageStatus(db: Reader, companyId: string, entries: GovernanceRequiredCoverageEntry[],
+  excludeAgentId?: string): Promise<RequiredCoverageStatus[]> {
+  if (!entries.length) return [];
+  const companyAgents = await db.select({ id: agents.id, role: agents.role, status: agents.status }).from(agents)
+    .where(eq(agents.companyId, companyId));
+  const retiring = new Set((await db.select({ agentId: governanceAgentRetirements.agentId }).from(governanceAgentRetirements)
+    .where(and(eq(governanceAgentRetirements.companyId, companyId),
+      inArray(governanceAgentRetirements.state, [...OPEN_RETIREMENT_STATES])))).map(row => row.agentId));
+  const available = companyAgents.filter(agent => agent.id !== excludeAgentId && isAgentStatusInvokable(agent.status)
+    && !retiring.has(agent.id));
+  return entries.map(entry => {
+    const coveringAgentIds = available.filter(agent => matchesRequiredCoverage(entry, agent)).map(agent => agent.id).sort();
+    const status = coveringAgentIds.length >= 2 ? "covered" : coveringAgentIds.length === 1 ? "single" : "uncovered";
+    return { label: entry.label, status, coveringAgentIds };
+  });
 }
 
 /** Open (not done or cancelled, not hidden) tasks assigned to the agent, by status. Hidden ones: hiddenOpenWorkCounts. */

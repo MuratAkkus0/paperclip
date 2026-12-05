@@ -256,6 +256,14 @@ export function GovernanceRequestDetails({ item, currentRevision, companyPrefix 
   );
 }
 
+/** Recovery configuration refusals (spec 9.5); the same codes appear as outcome reasons once the Retry was due. */
+const RECOVERY_REFUSAL_LABELS: Record<string, string> = {
+  governance_recovery_agent_excluded: "Agent excluded from automatic recovery",
+  governance_recovery_class_excluded: "Failure class not allowed for automatic recovery",
+  governance_recovery_attempts_exhausted: "Company attempt limit for this task reached",
+  governance_recovery_expired: "Older than the company maximum recovery age",
+};
+
 const OUTCOME_LABELS: Record<string, string> = {
   requested: "Automatic Retry requested",
   not_requested: "Automatic Retry not requested",
@@ -274,9 +282,18 @@ export function GovernanceRecoveryIncidentDetails({ incident, companyPrefix }: {
       <dt className="font-medium">Next retry</dt>
       <dd>
         {incident.nextRetryAt
-          ? `${when(incident.nextRetryAt)} (${incident.nextRetryBasis === "reset_plus_grace" ? "reset plus company grace" : "provider reset"}; the daily limit can defer it)`
-          : muted(incident.retryRequestId ? "Already requested" : incident.automatic ? "Unknown: no reset time" : "No automatic retry pending")}
+          ? `${when(incident.nextRetryAt)} (${incident.policyDelaySeconds != null
+            ? `reset plus ${incident.policyDelaySeconds}s company grace, backoff and jitter`
+            : incident.nextRetryBasis === "reset_plus_grace" ? "reset plus company grace" : "provider reset"}; the daily limit can defer it)`
+          : muted(incident.policyRefusal ? "Not retried automatically under the company recovery policy"
+            : incident.retryRequestId ? "Already requested" : incident.automatic ? "Unknown: no reset time" : "No automatic retry pending")}
       </dd>
+      {incident.policyRefusal && (
+        <>
+          <dt className="font-medium">Policy decision</dt>
+          <dd>{RECOVERY_REFUSAL_LABELS[incident.policyRefusal] ?? incident.policyRefusal.replaceAll("_", " ")}</dd>
+        </>
+      )}
       <dt className="font-medium">Native queue</dt>
       <dd>
         {incident.retryState ? `Retry request ${incident.retryState.replaceAll("_", " ")}` : muted("No Retry request queued")}
@@ -286,7 +303,7 @@ export function GovernanceRecoveryIncidentDetails({ incident, companyPrefix }: {
       <dd>
         {incident.outcome
           ? <>{OUTCOME_LABELS[incident.outcome.state] ?? incident.outcome.state.replaceAll("_", " ")}
-            {incident.outcome.reason ? ` (${incident.outcome.reason.replaceAll("_", " ")})` : ""}
+            {incident.outcome.reason ? ` (${RECOVERY_REFUSAL_LABELS[incident.outcome.reason] ?? incident.outcome.reason.replaceAll("_", " ")})` : ""}
             {incident.outcome.decidedAt ? ` · ${when(incident.outcome.decidedAt)}` : ""}</>
           : muted(`Pending · incident ${incident.state}`)}
       </dd>

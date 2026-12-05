@@ -4,6 +4,7 @@ import {
   governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSupersedeSchema,
   governanceHistoryQuerySchema, governanceObjectiveInputSchema, governancePerformanceQuerySchema, governanceRequestInputSchema, governanceStarterRoutineInstallSchema,
   governanceStarterRoutineKeySchema, governanceSummaryQuerySchema, governancePolicyPreviewInputSchema, updateGovernancePolicySchema,
+  GOVERNANCE_REQUEST_ACTIONS, governanceAgentMetricsQuerySchema,
 } from "@paperclipai/shared";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -14,7 +15,12 @@ import { assertGovernanceOwner, getGovernancePolicy, saveGovernancePolicy } from
 import { listGovernancePolicyRevisionHistory, previewGovernancePolicy } from "../services/governance/policy-preview.js";
 import { cancelGovernanceRecovery, listGovernanceRecovery } from "../services/governance/recovery.js";
 import { listGovernanceObjectives, saveGovernanceObjective } from "../services/governance/objectives.js";
-import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest } from "../services/governance/requests.js";
+import {
+  applyGovernanceRequest, checkGovernanceRequest, checkUnsupportedGovernanceKind, listGovernanceRequests, submitGovernanceRequest,
+} from "../services/governance/requests.js";
+import {
+  getGovernanceAgentMetrics, getGovernanceAgentPolicy, listGovernanceAgentCapabilities,
+} from "../services/governance/caller-views.js";
 import { withdrawStaleGovernedHiresSafely } from "../services/governance/hire-kinds.js";
 import { listGovernanceCapabilities } from "../services/governance/capabilities.js";
 import { getGovernancePerformance } from "../services/governance/performance.js";
@@ -119,10 +125,25 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
   }
 
   router.get("/companies/:companyId/governance/agent-policy", async (req, res) => {
-    const { companyId } = await agentContext(req);
-    const { policy, revision } = await getGovernancePolicy(db, companyId);
+    const { companyId, agentId } = await agentContext(req);
+    const { policy } = await getGovernancePolicy(db, companyId);
     if (policy.mode === "disabled") throw forbidden("Governance is disabled for this company");
-    res.json({ revision, mode: policy.mode, emergencyStop: policy.emergencyStop });
+    res.json(await getGovernanceAgentPolicy(db, companyId, agentId));
+  });
+
+  // Caller-scoped registry and metrics reads (spec 6: governance_list_capabilities, governance_get_metrics). Refused while disabled.
+  router.get("/companies/:companyId/governance/agent-capabilities", async (req, res) => {
+    const { companyId, agentId } = await agentContext(req);
+    if ((await getGovernancePolicy(db, companyId)).policy.mode === "disabled") throw forbidden("Governance is disabled");
+    res.json(await listGovernanceAgentCapabilities(db, companyId, agentId, req.actor as AuthorizationActor));
+  });
+
+  router.get("/companies/:companyId/governance/agent-metrics", async (req, res) => {
+    const { companyId, agentId } = await agentContext(req);
+    if ((await getGovernancePolicy(db, companyId)).policy.mode === "disabled") throw forbidden("Governance is disabled");
+    const query = governanceAgentMetricsQuerySchema.safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid metrics query");
+    res.json(await getGovernanceAgentMetrics(db, companyId, agentId, req.actor as AuthorizationActor, query.data));
   });
 
   router.get("/companies/:companyId/governance/recovery", async (req, res) => {
@@ -156,6 +177,19 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     const agent = await agentContext(req);
     res.json(await submitGovernanceRequest(db, { ...req.body, ...agent }, req.actor));
   }));
+
+  // Dry-run of the submit above (spec 6 governance_check_action): the same admission without writes, audit or publication.
+  // An action that is not a governance kind is answered as `unsupported`; any other body that fails the schema is a 400.
+  router.post("/companies/:companyId/governance/agent-requests/check", async (req, res, next) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    const action = body && typeof body === "object" && !Array.isArray(body) ? body.action : undefined;
+    if (typeof action !== "string" || (GOVERNANCE_REQUEST_ACTIONS as readonly string[]).includes(action)) return next();
+    const { companyId } = await agentContext(req);
+    res.json(await checkUnsupportedGovernanceKind(db, companyId));
+  }, validate(governanceRequestInputSchema), async (req, res) => {
+    const agent = await agentContext(req);
+    res.json(await checkGovernanceRequest(db, { ...req.body, ...agent }, req.actor));
+  });
 
   router.get("/companies/:companyId/governance/requests", async (req, res) => {
     const { companyId, userId } = ownerContext(req);

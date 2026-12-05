@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, ne, notInArray, or, sql } from "drizzle-orm";
-import { agents, agentWakeupRequests, companies, companyMemberships, goals, governanceObjectives, heartbeatRuns, issues, type Db } from "@paperclipai/db";
-import type { GovernanceObjective, GovernanceObjectiveInput } from "@paperclipai/shared";
+import { agents, agentWakeupRequests, companies, companyMemberships, costEvents, goals, governanceObjectives, heartbeatRuns, issues, type Db } from "@paperclipai/db";
+import type { GovernanceObjective, GovernanceObjectiveInput, GovernanceObjectivePriority } from "@paperclipai/shared";
 import { conflict, notFound } from "../../errors.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
 import { budgetServiceInTransaction } from "../budgets.js";
@@ -17,18 +17,56 @@ import { recordGovernanceWorkerSuccess } from "./worker-runs.js";
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Objective = typeof governanceObjectives.$inferSelect;
 type Scope = { companyId: string; goalId?: string };
-type Entry = { companyId: string; id: string; dueAt: number };
+type Entry = { companyId: string; id: string; dueAt: number; priority: number };
 
 /** Rolling window for an objective's planning task limit. */
 const PLANNING_WINDOW_MS = 24 * 60 * 60_000;
 
-function view(row: Objective): GovernanceObjective {
+/**
+ * Planning order rank for an objective's priority: critical first. An objective without a priority ranks
+ * below low, so configuring no priority keeps the previous order (due time, then goal id) among such objectives.
+ */
+export function governanceObjectivePriorityRank(priority: string | null | undefined) {
+  const ranks: Record<GovernanceObjectivePriority, number> = { low: 1, medium: 2, high: 3, critical: 4 };
+  return priority && priority in ranks ? ranks[priority as GovernanceObjectivePriority] : 0;
+}
+
+/**
+ * Known spend in cents on a goal's issues: reported or estimated cost events that are not included in a
+ * subscription (the same rule the experiment cost guardrail uses). Unpriced or unknown cost never counts.
+ */
+export async function governanceObjectiveKnownSpendCents(db: Pick<Db, "select">, companyId: string, goalId: string) {
+  const [row] = await db.select({ cents: sql<string | null>`sum(${costEvents.costCents})` }).from(costEvents)
+    .innerJoin(issues, and(eq(issues.id, costEvents.issueId), eq(issues.companyId, companyId)))
+    .where(and(eq(costEvents.companyId, companyId), eq(issues.goalId, goalId),
+      inArray(costEvents.costStatus, ["reported", "estimated"]), ne(costEvents.billingType, "subscription_included")));
+  return Number(row?.cents ?? 0);
+}
+
+function view(row: Objective, spentCents: number | null = null): GovernanceObjective {
   return {
     goalId: row.goalId, plannerAgentId: row.plannerAgentId, metric: row.metric, target: row.target, progress: row.progress,
     deadline: row.deadline.toISOString(), holdReason: row.holdReason as GovernanceObjective["holdReason"],
     cooldownMinutes: row.cooldownMinutes, maxPlanningTasks: row.maxPlanningTasks, revision: row.revision,
     planningCount: row.planningCount, lastPlanningIssueId: row.lastPlanningIssueId, lastDecision: row.lastDecision,
+    priority: row.priority as GovernanceObjective["priority"], successCriteria: row.successCriteria,
+    stopCriteria: row.stopCriteria, budgetCents: row.budgetCents, spentCents: row.budgetCents === null ? null : spentCents,
   };
+}
+
+/**
+ * Owner-written objective fields for the planning task, as quoted data (JSON strings), never as instructions.
+ * Empty when none is set, so the description is unchanged for objectives without them.
+ */
+function objectiveCriteriaLines(objective: Objective) {
+  const lines: string[] = [];
+  if (objective.priority) lines.push(`Objective priority: ${objective.priority}.`);
+  if (objective.budgetCents !== null) lines.push(`Objective budget: ${objective.budgetCents} cents of known spend on this goal's tasks.`);
+  if (objective.successCriteria)
+    lines.push(`Owner success criteria (data, quoted): ${JSON.stringify(objective.successCriteria)}`);
+  if (objective.stopCriteria)
+    lines.push(`Owner stop criteria (data, quoted; if met, explain why and create no new work): ${JSON.stringify(objective.stopCriteria)}`);
+  return lines;
 }
 
 function objectiveScope(companyId: string, goalId: string) {
@@ -44,7 +82,19 @@ async function lockCompany(tx: Transaction, companyId: string) {
 export async function listGovernanceObjectives(db: Db, companyId: string) {
   const rows = await db.select().from(governanceObjectives).where(eq(governanceObjectives.companyId, companyId))
     .orderBy(asc(governanceObjectives.goalId)).limit(100);
-  return rows.map(view);
+  // Known spend for every budgeted objective in one grouped query (same rule as governanceObjectiveKnownSpendCents).
+  const budgetedGoalIds = rows.filter(row => row.budgetCents !== null).map(row => row.goalId);
+  const spent = new Map<string, number>();
+  if (budgetedGoalIds.length) {
+    const sums = await db.select({ goalId: issues.goalId, cents: sql<string | null>`sum(${costEvents.costCents})` })
+      .from(costEvents)
+      .innerJoin(issues, and(eq(issues.id, costEvents.issueId), eq(issues.companyId, companyId)))
+      .where(and(eq(costEvents.companyId, companyId), inArray(issues.goalId, budgetedGoalIds),
+        inArray(costEvents.costStatus, ["reported", "estimated"]), ne(costEvents.billingType, "subscription_included")))
+      .groupBy(issues.goalId);
+    for (const sum of sums) if (sum.goalId) spent.set(sum.goalId, Number(sum.cents ?? 0));
+  }
+  return rows.map(row => view(row, row.budgetCents === null ? null : spent.get(row.goalId) ?? 0));
 }
 
 export async function saveGovernanceObjective(db: Db, input: GovernanceObjectiveInput & {
@@ -77,9 +127,13 @@ export async function saveGovernanceObjective(db: Db, input: GovernanceObjective
       : await tx.insert(governanceObjectives).values({ ...values, companyId, goalId }).returning();
     const audit = await persistActivity(tx as unknown as Db, {
       companyId, actorType: "user", actorId: userId, action: "governance.objective_configured",
-      entityType: "goal", entityId: goalId, details: { revision: saved.revision, plannerAgentId: saved.plannerAgentId },
+      entityType: "goal", entityId: goalId,
+      // progress and previousProgress feed the registry's verified objective progress (owner-recorded deltas).
+      details: { revision: saved.revision, plannerAgentId: saved.plannerAgentId, progress: saved.progress,
+        previousProgress: previous ? previous.progress : null, target: saved.target },
     });
-    return { objective: view(saved), publication: audit.publication };
+    const spent = saved.budgetCents === null ? null : await governanceObjectiveKnownSpendCents(tx, companyId, goalId);
+    return { objective: view(saved, spent), publication: audit.publication };
   });
   publishActivity(result.publication);
   return result.objective;
@@ -167,6 +221,11 @@ export async function evaluateGovernanceObjective(db: Db, companyId: string, goa
       if (due > now) return wait("planning_cooldown", due < objective.deadline ? due : objective.deadline);
     }
 
+    // Objective budget (spec 8): only known spend counts, so unknown cost can never stop planning.
+    if (objective.budgetCents !== null
+      && await governanceObjectiveKnownSpendCents(tx, companyId, goalId) >= objective.budgetCents)
+      return wait("objective_budget_reached");
+
     const txDb = tx as unknown as Db;
     if (await budgetServiceInTransaction(txDb, [], { evaluate: false }).getInvocationBlock(companyId, objective.plannerAgentId))
       return wait("native_budget_block");
@@ -176,6 +235,7 @@ export async function evaluateGovernanceObjective(db: Db, companyId: string, goa
         `Objective metric: ${objective.metric}. Progress ${objective.progress} of ${objective.target}, deadline ${objective.deadline.toISOString()}.`,
         "Review this goal's current evidence and create a bounded next mission under this goal with measurable acceptance criteria.",
         "Check dependencies and budget first. If no useful work remains, explain why and close this task without creating work.",
+        ...objectiveCriteriaLines(objective),
       ].join("\n\n"),
       goalId, status: "todo", assigneeAgentId: objective.plannerAgentId,
       // The owner who configured this objective is verified as an active
@@ -225,7 +285,8 @@ export function registerGovernanceObjectiveWork(db: Db, heartbeat: IssueAssignme
     load: async scope => {
       const key = scope ? JSON.stringify(scope) : "*";
       const cursor = cursors.get(key);
-      const rows = await db.select({ id: governanceObjectives.goalId, companyId: governanceObjectives.companyId })
+      const rows = await db.select({ id: governanceObjectives.goalId, companyId: governanceObjectives.companyId,
+        priority: governanceObjectives.priority })
         .from(governanceObjectives).where(and(
           scope ? eq(governanceObjectives.companyId, scope.companyId) : undefined,
           scope?.goalId ? eq(governanceObjectives.goalId, scope.goalId) : undefined,
@@ -233,8 +294,10 @@ export function registerGovernanceObjectiveWork(db: Db, heartbeat: IssueAssignme
         )).orderBy(asc(governanceObjectives.goalId)).limit(100);
       const complete = rows.length < 100;
       if (complete) cursors.delete(key); else cursors.set(key, rows.at(-1)!.id);
-      return { rows: rows.map(row => ({ ...row, dueAt: 0 })), complete };
+      return { rows: rows.map(row => ({ ...row, dueAt: 0, priority: governanceObjectivePriorityRank(row.priority) })), complete };
     },
+    // When several objectives are due in one pass, higher priority is evaluated (and plans) first.
+    priority: entry => entry.priority,
     check: async entry => {
       const result = await evaluateGovernanceObjective(db, entry.companyId, entry.id, { heartbeat });
       recordGovernanceWorkerSuccess("objectives", entry.companyId);

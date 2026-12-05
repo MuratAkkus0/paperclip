@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { GovernanceCapability, GovernanceSummary } from "@paperclipai/shared";
+import type { GovernanceCapability, GovernanceNotificationCondition, GovernanceSummary } from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
 import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
@@ -15,6 +15,20 @@ const timerLabels: Record<GovernanceCapability["timerHeartbeat"]["classification
   timer_guarded: "Timer, skipped without assigned work",
   inert_config: "Configured, but this adapter ignores timers",
   off: "Off",
+};
+
+/** Short label for each owner notification condition, shown above its message. */
+const governanceNotificationLabels: Record<GovernanceNotificationCondition, string> = {
+  provider_recovery_manual: "Provider recovery needs a manual retry",
+  objective_planning_stalled: "Objective planning stalled",
+  experiment_decision_overdue: "Experiment decision overdue",
+  governed_hire_withdrawn: "Governed hire withdrawn",
+  governed_hire_drift: "Governed worker drifted from its hire",
+  auto_apply_cap_reached: "Daily automatic apply limit reached",
+  objective_budget_reached: "Objective budget reached",
+  objective_native_budget_block: "Objective planner blocked by a native budget",
+  governed_hire_daily_cap: "Daily governed hire cap reached",
+  governed_hire_worker_cap: "Governed worker cap reached",
 };
 
 function capabilityCost(cost: GovernanceCapability["cost"]) {
@@ -177,6 +191,7 @@ export function GovernanceSummarySection({ companyId, companyPrefix }: { company
             <ul className="flex flex-col gap-2" aria-label="Owner notifications">
               {data.notifications.map(notification => (
                 <li key={notification.id} className="flex flex-col gap-0.5">
+                  <span className="text-xs font-medium">{governanceNotificationLabels[notification.condition] ?? notification.condition}</span>
                   <span className={notification.severity === "high" || notification.severity === "critical" ? "text-destructive" : undefined}>
                     {notification.message}
                   </span>

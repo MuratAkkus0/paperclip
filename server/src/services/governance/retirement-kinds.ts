@@ -24,7 +24,9 @@ import { assertOwnerCanAssignTasks, routineActor } from "./request-kind-helpers.
 import type { ApplyActor, ApplyBy, KindHandler, StoredRequest, Transaction } from "./request-kinds.js";
 import { assertGovernanceOwner } from "./policy.js";
 import { invalidateGovernanceRequest } from "./request-invalidation.js";
-import { OPEN_RETIREMENT_STATES, findOpenRetirement, reconcileRetirements, retirementImpactPlan } from "./retirement-state.js";
+import {
+  OPEN_RETIREMENT_STATES, findOpenRetirement, matchesRequiredCoverage, reconcileRetirements, requiredCoverageStatus, retirementImpactPlan,
+} from "./retirement-state.js";
 
 type AgentRow = typeof agents.$inferSelect;
 
@@ -51,8 +53,9 @@ export async function assertProposerScope(tx: Transaction, companyId: string, pr
 /**
  * Deny-by-default protections, checked at submit and again at apply: native
  * terminated or pending-approval agents, owner-protected agents, built-in
- * agents, objective planners, an agent already retiring, and the company's
- * last invokable agent that is not retiring.
+ * agents, objective planners, an agent already retiring, the company's
+ * last invokable agent that is not retiring, and an agent whose retirement would
+ * leave a policy.requiredCoverage entry with no other available agent.
  */
 async function assertRetirable(tx: Transaction, companyId: string, agent: AgentRow, policy: GovernancePolicy) {
   if (agent.status === "terminated" || agent.status === "pending_approval")
@@ -74,6 +77,15 @@ async function assertRetirable(tx: Transaction, companyId: string, agent: AgentR
       inArray(governanceAgentRetirements.state, [...OPEN_RETIREMENT_STATES])))).map(row => row.agentId));
   if (!others.some(other => isAgentStatusInvokable(other.status) && !retiring.has(other.id)))
     throw conflict("This is the company's only agent that can run work.", { code: "governance_retire_last_agent" });
+  // Required functional coverage (owner policy, optional): refuse when this agent matches an entry and no other
+  // agent that can run work and is not retiring would still cover it.
+  const entries = (policy.requiredCoverage ?? []).filter(entry => matchesRequiredCoverage(entry, agent));
+  const uncovered = (await requiredCoverageStatus(tx, companyId, entries, agent.id))
+    .filter(entry => entry.status === "uncovered").map(entry => entry.label);
+  if (uncovered.length)
+    throw conflict("Retiring this agent would leave required coverage without an available agent.", {
+      code: "governance_required_coverage", labels: uncovered,
+    });
 }
 
 async function routineChangeAudit(tx: Transaction, request: { companyId: string; id: string | null }, by: Extract<ApplyBy, { type: "user" }>, routine: {

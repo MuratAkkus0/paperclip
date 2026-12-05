@@ -252,6 +252,9 @@ type TaskRetryRequest = {
   providerLimitResetAt?: Date;
   providerLimitNow?: Date;
   providerLimitHoldId?: string;
+  /** Governance recovery configuration inputs: the failed run's provider failure category and earlier automatic Retries. */
+  providerLimitFailureClass?: string;
+  providerLimitPriorAttempts?: number;
   prepareChatRetry?: (tx: Db, scope: { companyId: string; issueId: string; agentId: string;
     failedRunId: string; initiatedByUserId: string; retryIntentId?: string }) => Promise<{ actionId: string }>;
 };
@@ -320,7 +323,9 @@ function admitTaskRetry(input: TaskRetryRequest) {
     }
     if (input.initiatedBy === "provider_limit_reset") {
       if (!input.providerLimitObservedAt) throw conflict("Provider reset evidence is required for automatic Retry.");
-      await assertProviderRecoveryEnabled(tx, input.companyId, input.providerLimitObservedAt, input.providerLimitResetAt, input.providerLimitNow);
+      await assertProviderRecoveryEnabled(tx, input.companyId, input.providerLimitObservedAt, input.providerLimitResetAt, input.providerLimitNow, {
+        holdId: input.providerLimitHoldId, agentId: issue.assigneeAgentId, failureClass: input.providerLimitFailureClass,
+        priorAttempts: input.providerLimitPriorAttempts });
       if (input.providerLimitHoldId) {
         const [hold] = await tx.select({ id: issueRecoveryActions.id }).from(issueRecoveryActions).where(and(
           eq(issueRecoveryActions.companyId, input.companyId), eq(issueRecoveryActions.sourceIssueId, issue.id),

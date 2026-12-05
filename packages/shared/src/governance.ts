@@ -12,6 +12,18 @@ export const GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT = 3;
 export const GOVERNANCE_MAX_PROTECTED_AGENTS = 50;
 /** Default and largest company limit on running or evaluating governed experiments. */
 export const GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT = 1;
+/**
+ * Recovery configuration bounds (spec 9.5). Failure classes are the native provider-failure categories that native
+ * provider-limit recovery handles at all (LIMIT_CATEGORIES); overloaded, model_unavailable and the rest are never
+ * retried automatically natively, so they cannot be allowed here. Attempts and age never exceed the native bounds:
+ * 3 automatic Retries in a row (MAX_AUTOMATIC_RESUMES) and 216 hours (8-day maximum automatic wait plus the 24-hour
+ * stale-reset bound).
+ */
+export const GOVERNANCE_RECOVERY_FAILURE_CLASSES = ["quota_exhausted", "rate_limit"] as const;
+export const GOVERNANCE_RECOVERY_MAX_ATTEMPTS = 3;
+export const GOVERNANCE_RECOVERY_MAX_AGE_HOURS = 216;
+export const GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS = 300;
+export const GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS = 3600;
 export const GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT = 3;
 
 /** One owner-approved model: experiments may switch an agent of this adapter type to this model only. */
@@ -81,6 +93,63 @@ export const governanceEvolutionPolicySchema = z.object({
   measurementWindowDays: z.number().int().min(1).max(GOVERNANCE_EVOLUTION_MAX_WINDOW_DAYS).optional(),
 }).strict();
 
+/** Most required functional coverage entries, and agents or roles per entry. */
+export const GOVERNANCE_MAX_REQUIRED_COVERAGE = 20;
+export const GOVERNANCE_MAX_COVERAGE_MEMBERS = 50;
+
+/** One required functional coverage entry (spec 7). At least one agent id or role. */
+export const governanceRequiredCoverageEntrySchema = z.object({
+  label: z.string().trim().min(1).max(60),
+  agentIds: z.array(z.uuid()).max(GOVERNANCE_MAX_COVERAGE_MEMBERS).optional(),
+  roles: z.array(z.string().trim().min(1).max(32)).max(GOVERNANCE_MAX_COVERAGE_MEMBERS).optional(),
+}).strict().superRefine((entry, ctx) => {
+  if (!entry.agentIds?.length && !entry.roles?.length)
+    ctx.addIssue({ code: "custom", path: ["agentIds"], message: "A coverage entry needs at least one agent or role." });
+  if (entry.agentIds && new Set(entry.agentIds).size !== entry.agentIds.length)
+    ctx.addIssue({ code: "custom", path: ["agentIds"], message: "Each agent may be listed once." });
+  if (entry.roles && new Set(entry.roles).size !== entry.roles.length)
+    ctx.addIssue({ code: "custom", path: ["roles"], message: "Each role may be listed once." });
+});
+export type GovernanceRequiredCoverageEntry = z.infer<typeof governanceRequiredCoverageEntrySchema>;
+
+/** Most per-kind rules in policy.requestKinds (bounded above the registered kind count). */
+export const GOVERNANCE_MAX_REQUEST_KIND_RULES = 32;
+/** Most requester roles one policy.requestKinds rule may list. */
+export const GOVERNANCE_MAX_REQUEST_KIND_ROLES = 20;
+/** Refusal (403) when the owner disabled a request kind in policy.requestKinds. */
+export const GOVERNANCE_KIND_NOT_ALLOWED_CODE = "governance_kind_not_allowed";
+/** Refusal (403) when policy.requestKinds limits a kind to native roles the requesting agent does not hold. */
+export const GOVERNANCE_REQUESTER_ROLE_NOT_ALLOWED_CODE = "governance_requester_role_not_allowed";
+
+/**
+ * Owner rule for one request kind (spec 5.1: allowed action kinds, authorized requester roles). Both fields optional:
+ * allowed false refuses agent proposals of the kind; a non-empty requesterRoles list narrows who may propose it to
+ * agents whose native role equals one of the entries (exact, like requiredCoverage roles). It never widens the
+ * proposer scope enforced per target.
+ */
+export const governanceRequestKindRuleSchema = z.object({
+  allowed: z.boolean().optional(),
+  requesterRoles: z.array(z.string().trim().min(1).max(32)).max(GOVERNANCE_MAX_REQUEST_KIND_ROLES).optional(),
+}).strict().superRefine((rule, ctx) => {
+  if (rule.requesterRoles && new Set(rule.requesterRoles).size !== rule.requesterRoles.length)
+    ctx.addIssue({ code: "custom", path: ["requesterRoles"], message: "Each role may be listed once." });
+});
+export type GovernanceRequestKindRule = z.infer<typeof governanceRequestKindRuleSchema>;
+
+/**
+ * Why policy.requestKinds refuses an agent proposal of `kind` from an agent with native role `requesterRole`, or
+ * null. Absent field or absent kind: null (no rule). Keys are checked against the registered kinds on save.
+ */
+export function governanceRequestKindRefusal(policy: { requestKinds?: Record<string, GovernanceRequestKindRule> },
+  kind: string, requesterRole: string | null | undefined) {
+  const rule = policy.requestKinds && Object.prototype.hasOwnProperty.call(policy.requestKinds, kind) ? policy.requestKinds[kind] : undefined;
+  if (!rule) return null;
+  if (rule.allowed === false) return GOVERNANCE_KIND_NOT_ALLOWED_CODE;
+  if (rule.requesterRoles?.length && !(requesterRole && rule.requesterRoles.includes(requesterRole)))
+    return GOVERNANCE_REQUESTER_ROLE_NOT_ALLOWED_CODE;
+  return null;
+}
+
 export const governancePolicySchema = z.object({
   schemaVersion: z.literal(1),
   mode: governanceModeSchema,
@@ -89,6 +158,19 @@ export const governancePolicySchema = z.object({
     graceSeconds: z.number().int().min(0).max(900),
     dailyLimit: z.number().int().min(1).max(50),
     minSpacingSeconds: z.number().int().min(0).max(300).optional(),
+    /** Agents whose tasks governance never retries automatically (manual Retry stays). Company agents, checked on save. */
+    excludedAgentIds: z.array(z.uuid()).max(GOVERNANCE_MAX_PROTECTED_AGENTS).optional(),
+    /** Native provider failure categories that may be retried automatically; absent = every class native recovery handles. */
+    allowedFailureClasses: z.array(z.enum(GOVERNANCE_RECOVERY_FAILURE_CLASSES)).min(1)
+      .max(GOVERNANCE_RECOVERY_FAILURE_CLASSES.length).optional(),
+    /** Automatic Retries in a row for one task without a successful run (native cap 3). */
+    maxAttemptsPerIncident: z.number().int().min(1).max(GOVERNANCE_RECOVERY_MAX_ATTEMPTS).optional(),
+    /** Hours after the provider failure past which no automatic Retry is requested (native bound 216). */
+    maxRecoveryAgeHours: z.number().int().min(1).max(GOVERNANCE_RECOVERY_MAX_AGE_HOURS).optional(),
+    /** Enables exponential backoff: grace doubled per attempt, capped at this many seconds after reset, then jitter added. */
+    backoffCeilingSeconds: z.number().int().min(0).max(GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS).optional(),
+    /** Deterministic extra wait (0..N seconds, hashed from incident and attempt). 0 or absent = no jitter. */
+    jitterSeconds: z.number().int().min(0).max(GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS).optional(),
   }).strict().optional(),
   /** Governed routine changes. The schedule floor applies to every governed schedule change. */
   routines: z.object({
@@ -113,7 +195,23 @@ export const governancePolicySchema = z.object({
   hire: governanceHirePolicySchema.optional(),
   /** Read-only measurement settings for organizational history and recommendations (Phase 5C). */
   evolution: governanceEvolutionPolicySchema.optional(),
+  /**
+   * Required functional coverage (spec 7), e.g. planning, execution, verification. Governed soft retirement refuses
+   * (governance_required_coverage) when it would leave an entry with no other non-retiring agent that can run work.
+   * Absent: no coverage rule. Each entry names agents, roles, or both; an agent covers an entry when it is listed
+   * or has a listed native role.
+   */
+  requiredCoverage: z.array(governanceRequiredCoverageEntrySchema).max(GOVERNANCE_MAX_REQUIRED_COVERAGE).optional(),
+  /**
+   * Per-kind owner rules for agent proposals (spec 5.1), keyed by registered request kind (unknown keys are refused
+   * with 422 on save). Absent field or absent kind: unchanged behaviour. Applies to agent-origin requests at submit,
+   * check and apply; system-origin requests (experiment evaluator, owner stop) are not subject to it.
+   */
+  requestKinds: z.record(z.string().min(1).max(64), governanceRequestKindRuleSchema).optional(),
 }).strict().superRefine((policy, ctx) => {
+  if (policy.requestKinds && Object.keys(policy.requestKinds).length > GOVERNANCE_MAX_REQUEST_KIND_RULES) {
+    ctx.addIssue({ code: "custom", path: ["requestKinds"], message: `At most ${GOVERNANCE_MAX_REQUEST_KIND_RULES} kinds may be listed.` });
+  }
   if (policy.autoApply && policy.mode !== "policy_autonomy") {
     ctx.addIssue({ code: "custom", path: ["autoApply"], message: "Automatic apply is accepted only in Policy autonomy mode." });
   }
@@ -136,6 +234,20 @@ export const governancePolicySchema = z.object({
   }
   if (policy.hire && new Set(policy.hire.allowedRoles).size !== policy.hire.allowedRoles.length) {
     ctx.addIssue({ code: "custom", path: ["hire", "allowedRoles"], message: "Each role may be listed once." });
+  }
+  const recovery = policy.recovery;
+  if (recovery?.excludedAgentIds && new Set(recovery.excludedAgentIds).size !== recovery.excludedAgentIds.length) {
+    ctx.addIssue({ code: "custom", path: ["recovery", "excludedAgentIds"], message: "Each agent may be listed once." });
+  }
+  if (recovery?.allowedFailureClasses && new Set(recovery.allowedFailureClasses).size !== recovery.allowedFailureClasses.length) {
+    ctx.addIssue({ code: "custom", path: ["recovery", "allowedFailureClasses"], message: "Each failure class may be listed once." });
+  }
+  if (recovery?.backoffCeilingSeconds !== undefined && recovery.backoffCeilingSeconds < recovery.graceSeconds) {
+    ctx.addIssue({ code: "custom", path: ["recovery", "backoffCeilingSeconds"], message: "The backoff ceiling may not be shorter than the grace period." });
+  }
+  const coverageLabels = (policy.requiredCoverage ?? []).map(entry => entry.label.toLowerCase());
+  if (new Set(coverageLabels).size !== coverageLabels.length) {
+    ctx.addIssue({ code: "custom", path: ["requiredCoverage"], message: "Each coverage label may be listed once." });
   }
 });
 
@@ -212,6 +324,13 @@ export const governanceRecoveryIncidentSchema = z.object({
   retryRunStatus: z.string().nullable(),
   /** The recorded automatic recovery outcome (requested, not_requested, cancelled) and its reason. Null while waiting. */
   outcome: z.object({ state: z.string(), reason: z.string().nullable(), decidedAt: z.string().nullable() }).nullable(),
+  /**
+   * Policy recovery configuration (spec 9.5), present only when the owner set one of its optional fields: the
+   * deterministic wait after reset governance adds for the next attempt (grace, backoff and jitter), and the reason
+   * governance will refuse the pending automatic Retry (excluded agent or attempts/age caps), else null.
+   */
+  policyDelaySeconds: z.number().int().nonnegative().nullable().optional(),
+  policyRefusal: z.string().nullable().optional(),
   nextAction: z.string(),
   updatedAt: z.string().datetime(),
 });
@@ -475,6 +594,14 @@ export type GovernanceRequestAction = z.infer<typeof governanceRequestActionSche
 export type GovernanceRequestInput = z.infer<typeof governanceRequestInputSchema>;
 export type GovernanceRequest = z.infer<typeof governanceRequestSchema>;
 
+export const GOVERNANCE_OBJECTIVE_PRIORITIES = ["low", "medium", "high", "critical"] as const;
+export const governanceObjectivePrioritySchema = z.enum(GOVERNANCE_OBJECTIVE_PRIORITIES);
+export type GovernanceObjectivePriority = z.infer<typeof governanceObjectivePrioritySchema>;
+/** Most characters in an objective's success or stop criteria. */
+export const GOVERNANCE_OBJECTIVE_CRITERIA_MAX = 1000;
+/** Largest objective budget (cents); stored as a 32-bit integer. */
+export const GOVERNANCE_OBJECTIVE_MAX_BUDGET_CENTS = 2_000_000_000;
+
 export const governanceObjectiveInputSchema = z.object({
   expectedRevision: z.number().int().min(0).max(2_147_483_646),
   plannerAgentId: z.uuid(),
@@ -485,9 +612,26 @@ export const governanceObjectiveInputSchema = z.object({
   holdReason: z.enum(["external_dependency", "awaiting_approval", "budget", "provider", "owner_paused"]).nullable(),
   cooldownMinutes: z.number().int().min(15).max(1440),
   maxPlanningTasks: z.number().int().min(1).max(10),
+  /**
+   * Optional objective fields (spec 8). On save, an omitted field keeps the stored value and null clears it.
+   * priority: orders planning when several objectives are due (critical first; unset ranks below low).
+   * successCriteria / stopCriteria: shown to the planner in the planning task description as quoted data.
+   * budgetCents: when the known spend on this goal's issues reaches it, planning waits (objective_budget_reached);
+   * unpriced or unknown cost never counts.
+   */
+  priority: governanceObjectivePrioritySchema.nullable().optional(),
+  successCriteria: z.string().trim().min(1).max(GOVERNANCE_OBJECTIVE_CRITERIA_MAX).nullable().optional(),
+  stopCriteria: z.string().trim().min(1).max(GOVERNANCE_OBJECTIVE_CRITERIA_MAX).nullable().optional(),
+  budgetCents: z.number().int().positive().max(GOVERNANCE_OBJECTIVE_MAX_BUDGET_CENTS).nullable().optional(),
 }).strict();
 
 export const governanceObjectiveSchema = governanceObjectiveInputSchema.omit({ expectedRevision: true }).extend({
+  priority: governanceObjectivePrioritySchema.nullable(),
+  successCriteria: z.string().nullable(),
+  stopCriteria: z.string().nullable(),
+  budgetCents: z.number().int().nullable(),
+  /** Known spend (cents) on this goal's issues; null when no budget is set. */
+  spentCents: z.number().nullable(),
   goalId: z.uuid(),
   revision: z.number().int(),
   planningCount: z.number().int(),
@@ -559,6 +703,16 @@ export const governanceCoverageSchema = z.object({
   /** True when soft retirement refuses new assignments (governance mode is not disabled). */
   assignmentsEnforced: z.boolean(),
   actions: z.array(governanceCoverageActionSchema),
+  /**
+   * Status per policy.requiredCoverage entry; absent when the policy has none. coveringAgentIds: agents that match
+   * the entry, can run work and are not retiring. covered: two or more; single: exactly one (governed soft
+   * retirement refuses to retire it); uncovered: none.
+   */
+  requiredCoverage: z.array(z.object({
+    label: z.string(),
+    status: z.enum(["covered", "single", "uncovered"]),
+    coveringAgentIds: z.array(z.uuid()),
+  })).optional(),
 });
 
 export const governanceCapabilitiesSchema = z.object({
@@ -624,6 +778,7 @@ export const governanceSummaryDecisionSchema = z.object({
 export const GOVERNANCE_NOTIFICATION_CONDITIONS = [
   "provider_recovery_manual", "objective_planning_stalled", "experiment_decision_overdue",
   "governed_hire_withdrawn", "governed_hire_drift", "auto_apply_cap_reached",
+  "objective_budget_reached", "objective_native_budget_block", "governed_hire_daily_cap", "governed_hire_worker_cap",
 ] as const;
 export const governanceNotificationConditionSchema = z.enum(GOVERNANCE_NOTIFICATION_CONDITIONS);
 
@@ -930,7 +1085,38 @@ export const governancePerformanceCohortSchema = z.object({
      */
     costPerVerifiedOutcomeCents: z.number().nonnegative().nullable(),
   }),
+  /**
+   * Issue created -> verified done (completedAt) for the cohort's verified issues in the window, nearest-rank
+   * percentiles. No Wilson interval (a duration, not a proportion). Null percentiles when nothing was verified.
+   */
+  timeToOutcomeMs: z.object({ sampleSize: z.number().int().nonnegative(), p50: z.number().nullable(), p90: z.number().nullable() }),
+  /**
+   * Share of the cohort's runs spent coordinating rather than delivering: runs on governance_planning or system_recovery
+   * tasks, plus comment-only runs (rule coordinationOverhead). Wilson 95% interval.
+   */
+  coordinationOverhead: governancePerformanceRateSchema.extend({
+    planningOrRecoveryRuns: z.number().int().nonnegative(),
+    commentOnlyRuns: z.number().int().nonnegative(),
+  }),
   missing: z.array(governancePerformanceMissingSchema),
+});
+
+/**
+ * Objective progress recorded by the owner's objective saves in the window (governance.objective_configured activity
+ * with progress). delta is null when no save in the window recorded progress: not derivable, never zero.
+ */
+export const governancePerformanceObjectiveProgressSchema = z.object({
+  goalId: z.uuid(),
+  metric: z.string(),
+  target: z.number(),
+  currentProgress: z.number(),
+  /** Sum of (progress - previousProgress) over the owner saves in the window. */
+  delta: z.number().nullable(),
+  /** delta / target; null when delta is null or target <= 0. */
+  deltaShareOfTarget: z.number().nullable(),
+  saves: z.number().int().nonnegative(),
+  lastSavedAt: z.string().datetime().nullable(),
+  missingReason: z.enum(["no_owner_progress_saves_in_window"]).nullable(),
 });
 
 export const governancePerformanceSchema = z.object({
@@ -939,6 +1125,14 @@ export const governancePerformanceSchema = z.object({
   agentId: z.uuid().nullable(),
   minSample: z.number().int().positive(),
   cohorts: z.array(governancePerformanceCohortSchema),
+  /** Per objective, the progress the owner recorded in the window (spec 12.1 verified objective progress). */
+  verifiedObjectiveProgress: z.array(governancePerformanceObjectiveProgressSchema),
+  /** Revenue and profit are not recorded natively: always null, never estimated. */
+  revenueProfit: z.object({
+    revenueCents: z.null(),
+    profitCents: z.null(),
+    missingReason: z.literal("not_available_natively"),
+  }),
   provenance: z.object({
     sources: z.array(z.string()),
     rules: z.record(z.string(), z.string()),
@@ -954,6 +1148,7 @@ export type GovernancePerformanceTaskClass = z.infer<typeof governancePerformanc
 export type GovernancePerformanceRate = z.infer<typeof governancePerformanceRateSchema>;
 export type GovernancePerformanceCohort = z.infer<typeof governancePerformanceCohortSchema>;
 export type GovernancePerformance = z.infer<typeof governancePerformanceSchema>;
+export type GovernancePerformanceObjectiveProgress = z.infer<typeof governancePerformanceObjectiveProgressSchema>;
 
 // ─── Phase 4B: controlled experiments ───────────────────────────────────────
 
@@ -1387,7 +1582,8 @@ export const governancePolicyPreviewInputSchema = z.object({
 }).strict();
 
 export const GOVERNANCE_POLICY_PREVIEW_ISSUE_CODES = [
-  "schema", "stale_revision", "unknown_protected_agents", "unknown_skill_keys",
+  "schema", "stale_revision", "unknown_protected_agents", "unknown_skill_keys", "unknown_recovery_excluded_agents",
+  "unknown_coverage_agents", "unknown_request_kinds",
 ] as const;
 
 export const GOVERNANCE_POLICY_PREVIEW_EFFECTS = [
@@ -1483,3 +1679,125 @@ export const governancePolicyPreviewSchema = z.object({
 
 export type GovernancePolicyPreviewInput = z.infer<typeof governancePolicyPreviewInputSchema>;
 export type GovernancePolicyPreview = z.infer<typeof governancePolicyPreviewSchema>;
+
+// ─── Agent tool surface: decision outcomes, dry-run check, effective policy (spec 5.1, 6) ──────────
+
+/** Decision outcomes of a governance dry-run check (spec 5.1). */
+export const GOVERNANCE_DECISION_OUTCOMES = [
+  "allowed", "requires_human_approval", "requires_verification", "denied", "disabled", "unsupported",
+] as const;
+export const governanceDecisionOutcomeSchema = z.enum(GOVERNANCE_DECISION_OUTCOMES);
+
+/** Most proposals one agent may submit per rolling 24 hours (idempotent replays are not counted). */
+export const GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT = 5;
+
+/**
+ * Result of POST …/agent-requests/check: the exact submit admission, evaluated without writing. Not a grant: the
+ * state can change before a submit, and apply re-checks everything.
+ */
+export const governanceRequestCheckSchema = z.object({
+  outcome: governanceDecisionOutcomeSchema,
+  /** The proposed kind; null when the action is not a governance kind. */
+  kind: governanceRequestActionSchema.nullable(),
+  /** True when a submit now would apply without a native approval card (Policy autonomy pre-authorization). */
+  wouldAutoApply: z.boolean(),
+  policyRevision: z.number().int().nonnegative().nullable(),
+  /** The HTTP status POST …/agent-requests would return for this body now. */
+  submitStatus: z.number().int(),
+  /** Set when the idempotency key replays an existing request: a submit returns that request unchanged. */
+  replayOfRequestId: z.uuid().nullable(),
+  reasons: z.array(z.object({
+    code: z.string(),
+    message: z.string(),
+    details: z.record(z.string(), z.unknown()).optional(),
+  })),
+  nextStep: z.string(),
+});
+
+/** One request kind as the calling agent sees it under the effective policy. */
+export const governanceAgentPolicyKindSchema = z.object({
+  kind: governanceRequestActionSchema,
+  /** False when a submit of this kind is refused for every target now (mode, emergency stop, cap, missing owner setting). */
+  available: z.boolean(),
+  unavailableReason: z.string().nullable(),
+  /** Who may propose it and for which targets (the server enforces this per target; check for a specific body). */
+  proposerScope: z.string(),
+  /** Applies without a native card when proposed now (Policy autonomy pre-authorization, subject to the company daily cap). */
+  autoApply: z.boolean(),
+  risk: z.enum(["low", "medium", "high"]),
+});
+
+/** GET …/agent-policy: the caller-visible effective policy. Never other agents' data or secrets. */
+export const governanceAgentPolicySchema = z.object({
+  revision: z.number().int().nonnegative(),
+  mode: governanceModeSchema,
+  emergencyStop: z.boolean(),
+  /** True when proposals are accepted (Approval or Policy autonomy, emergency stop off). */
+  proposalsOpen: z.boolean(),
+  kinds: z.array(governanceAgentPolicyKindSchema),
+  autoApply: z.object({
+    /** Pre-authorized kinds in effect now (empty outside Policy autonomy or under the emergency stop). */
+    kinds: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)),
+    /** Company-wide rolling 24-hour cap on automatic applies; null when nothing is pre-authorized. */
+    dailyLimit: z.number().int().positive().nullable(),
+  }),
+  caps: z.object({
+    dailyProposalLimit: z.number().int().positive(),
+    dailyProposalsUsed: z.number().int().nonnegative(),
+    dailyProposalsLeft: z.number().int().nonnegative(),
+    requestExpiryHours: z.number().int().positive(),
+    minScheduleIntervalMinutes: z.number().int().positive(),
+    experimentsMaxConcurrent: z.number().int().positive().nullable(),
+  }),
+  /** Owner catalog entries relevant to the caller: models for its own adapter type, and the skill keys. */
+  catalog: z.object({
+    configured: z.boolean(),
+    adapterType: z.string().nullable(),
+    models: z.array(z.string()),
+    skillKeys: z.array(z.string()),
+  }),
+  /** Governed hiring caps; null while hiring is not enabled. */
+  hire: z.object({
+    allowedAdapterTypes: z.array(z.string()),
+    allowedRoles: z.array(z.string()),
+    maxMonthlyBudgetCents: z.number().int().positive(),
+    maxHiresPerDay: z.number().int().positive(),
+    models: z.array(governanceExperimentModelSchema),
+  }).nullable(),
+  /** Company provider-recovery bounds that apply to the caller's runs (Policy autonomy only; null otherwise). */
+  recovery: z.object({
+    graceSeconds: z.number().int().nonnegative(),
+    dailyLimit: z.number().int().positive(),
+    minSpacingSeconds: z.number().int().nonnegative().nullable(),
+    /** True when the owner excluded the caller's tasks from automatic Retry (manual Retry stays). The list itself is not shown. */
+    callerExcluded: z.boolean(),
+    /** Recovery configuration (spec 9.5). Each field is present only when the owner set it; absent = native behaviour. */
+    allowedFailureClasses: z.array(z.enum(GOVERNANCE_RECOVERY_FAILURE_CLASSES)).optional(),
+    maxAttemptsPerIncident: z.number().int().positive().optional(),
+    maxRecoveryAgeHours: z.number().int().positive().optional(),
+    backoffCeilingSeconds: z.number().int().nonnegative().optional(),
+    jitterSeconds: z.number().int().nonnegative().optional(),
+  }).nullable(),
+  /** True when the owner protected the caller from governed soft retirement. Other agents' protection is not shown. */
+  callerProtected: z.boolean(),
+});
+
+export const governanceAgentMetricsQuerySchema = z.object({
+  windowDays: z.coerce.number().int().min(1).max(GOVERNANCE_PERFORMANCE_MAX_WINDOW_DAYS).optional(),
+  minSample: z.coerce.number().int().min(1).max(1000).optional(),
+}).strict();
+
+/** GET …/agent-capabilities: the caller's own capability row and those of agents below it in the reportsTo chain. */
+export const governanceAgentCapabilitiesSchema = z.object({
+  generatedAt: z.string().datetime(),
+  windowStart: z.string().datetime(),
+  agentId: z.uuid(),
+  agents: z.array(governanceCapabilitySchema.extend({ relation: z.enum(["self", "report"]) })),
+});
+
+export type GovernanceDecisionOutcome = z.infer<typeof governanceDecisionOutcomeSchema>;
+export type GovernanceRequestCheck = z.infer<typeof governanceRequestCheckSchema>;
+export type GovernanceAgentPolicyKind = z.infer<typeof governanceAgentPolicyKindSchema>;
+export type GovernanceAgentPolicy = z.infer<typeof governanceAgentPolicySchema>;
+export type GovernanceAgentMetricsQuery = z.infer<typeof governanceAgentMetricsQuerySchema>;
+export type GovernanceAgentCapabilities = z.infer<typeof governanceAgentCapabilitiesSchema>;

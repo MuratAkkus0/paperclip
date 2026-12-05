@@ -48,17 +48,18 @@ export const lessonPromoteHandler: KindHandler<"lesson_promote"> = {
     const [row] = await tx.select().from(governanceLessons)
       .where(and(eq(governanceLessons.companyId, companyId), eq(governanceLessons.id, lessonId)));
     if (!row) throw notFound("Lesson not found");
+    // The requesting agent must itself pass the gates: it can read every evidence task, and an independent signal still exists.
+    // Evidence readability is decided first: a lesson whose evidence the agent cannot read is reported as missing (404), like
+    // other deny-by-default targets, before its revision, state or backing can be learned (from submit or from check).
+    const { verification } = await verifyLessonEvidence(tx, companyId, row.evidence, { agentId, userId: null }, actor as AuthorizationActor);
+    if (!verification.passed && verification.reasons.includes("evidence_unresolved")) throw notFound("Lesson not found");
     if (row.revision !== params.expectedRevision)
       throw conflict("The lesson changed. Read it again before proposing a promotion.", { currentRevision: row.revision });
-    if (row.state !== "verified") throw conflict(`Only a verified lesson can be promoted (this one is ${row.state}).`, { code: "governance_lesson_state" });
+    if (row.state !== "verified")
+      throw conflict(`Only a verified lesson can be promoted (this one is ${row.state}).`, { code: "governance_lesson_state", state: row.state });
     await assertBacked(tx, companyId, row);
-    // The requesting agent must itself pass the gates: it can read every evidence task, and an independent signal still exists.
-    const { verification } = await verifyLessonEvidence(tx, companyId, row.evidence, { agentId, userId: null }, actor as AuthorizationActor);
-    if (!verification.passed) {
-      // Unreadable evidence is reported as a missing lesson, like other deny-by-default targets.
-      if (verification.reasons.includes("evidence_unresolved")) throw notFound("Lesson not found");
+    if (!verification.passed)
       throw conflict("The lesson no longer passes verification.", { code: "governance_lesson_unverified", reasons: verification.reasons });
-    }
     return { type: "lesson", id: lessonId, issueId: null, projectId: null,
       params: { lessonId, expectedRevision: row.revision }, expectedRevision: lessonRevision(row), ownedByRequester: false };
   },

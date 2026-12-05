@@ -19,7 +19,7 @@
  */
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm";
 import {
-  companies, governanceExperiments, governanceNotifications, governanceObjectives, governancePolicyRevisions,
+  activityLog, companies, goals, governanceExperiments, governanceNotifications, governanceObjectives, governancePolicyRevisions,
   governanceRequests, issueRecoveryActions, type Db,
 } from "@paperclipai/db";
 import {
@@ -32,10 +32,15 @@ import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
 import { NATIVE_PROVIDER_USAGE_LIMIT } from "../native-runtime/provider-limit-resume.js";
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
 import { experimentPendingDecision } from "./experiments.js";
-import { governedWorkerBoundsDrift } from "./hire-kinds.js";
+import { summarizeForHistory } from "./display-sanitize.js";
+import {
+  GOVERNANCE_HIRE_CAP_REFUSAL_LOOKBACK_MS, GOVERNANCE_HIRE_CAP_REFUSED_ACTION, GOVERNANCE_HIRE_DAILY_LIMIT_CODE,
+  GOVERNANCE_HIRE_WORKER_CAP_CODE, governedHireCapUsage,
+  governedWorkerBoundsDrift,
+} from "./hire-kinds.js";
 import { getGovernancePolicy } from "./policy.js";
 import { GOVERNANCE_KIND_HANDLERS, type KindHandler } from "./request-kinds.js";
-import { activeOwner } from "./requests.js";
+import { activeOwner, governanceProposalRefusal } from "./requests.js";
 import { recordGovernanceWorkerSuccess } from "./worker-runs.js";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -56,6 +61,8 @@ const HIRE_WITHDRAWAL_WINDOW_MS = 7 * 24 * HOUR_MS;
 /** How often the background owner re-evaluates a governed company. */
 export const GOVERNANCE_NOTIFICATION_INTERVAL_MS = 15 * 60_000;
 const OBJECTIVE_STALL_DECISIONS = ["planning_limit", "planner_unavailable"];
+/** Objective evaluator decisions where a budget keeps planning from progressing (objectives.ts). */
+const OBJECTIVE_BUDGET_DECISIONS = ["objective_budget_reached", "native_budget_block"];
 /** Default cap on the subjects one condition query reads per evaluation. */
 export const GOVERNANCE_NOTIFICATION_OBSERVE_LIMIT = 500;
 /** Open requests checked for automatic-apply eligibility when the daily cap is reached. */
@@ -83,6 +90,8 @@ type Observation = {
 };
 
 const words = (value: string) => value.replaceAll("_", " ");
+/** Owner-entered text shown in a notification: credential-shaped values removed and length bounded (display-sanitize). */
+const displayText = (value: string) => String((summarizeForHistory({ value }) as { value?: unknown }).value ?? "");
 
 /**
  * Whether the native submit path would apply this open request automatically if the daily cap allowed it: the
@@ -150,6 +159,59 @@ async function observe(tx: Transaction, companyId: string, now: Date, observeLim
     });
   }
 
+  // Objective planning waits on its own budget or on a native budget block of its planner. The evaluator only reaches
+  // these under Policy autonomy without emergency stop, and its last decision can be stale until it runs again, so
+  // each is re-checked live: the notification resolves as soon as the budget is raised or the block is cleared.
+  if (policy.mode === "policy_autonomy" && !policy.emergencyStop) {
+    const budgetWaits = await tx.select({ goalId: governanceObjectives.goalId, metric: governanceObjectives.metric,
+      decision: governanceObjectives.lastDecision, plannerAgentId: governanceObjectives.plannerAgentId,
+      budgetCents: governanceObjectives.budgetCents })
+      .from(governanceObjectives)
+      // The evaluator checks these before budgets (objectives.ts): a goal that is no longer active, reached its target,
+      // passed its deadline or is on hold is not waiting on a budget, whatever its stored decision still says.
+      .innerJoin(goals, and(eq(goals.companyId, companyId), eq(goals.id, governanceObjectives.goalId), eq(goals.status, "active")))
+      .where(and(eq(governanceObjectives.companyId, companyId),
+        inArray(governanceObjectives.lastDecision, OBJECTIVE_BUDGET_DECISIONS),
+        sql`${governanceObjectives.progress} < ${governanceObjectives.target}`, gt(governanceObjectives.deadline, now),
+        isNull(governanceObjectives.holdReason)))
+      .orderBy(asc(governanceObjectives.goalId)).limit(observeLimit);
+    capped("objective_budget_reached", budgetWaits.length);
+    capped("objective_native_budget_block", budgetWaits.length);
+    if (budgetWaits.length) {
+      // Lazy: the objective and budget services are heavy and must not join the native import graph statically.
+      const [{ governanceObjectiveKnownSpendCents }, { budgetServiceInTransaction }] = await Promise.all([
+        import("./objectives.js"), import("../budgets.js"),
+      ]);
+      for (const row of budgetWaits) {
+        const metric = displayText(row.metric);
+        if (row.decision === "objective_budget_reached") {
+          if (row.budgetCents === null) continue;
+          const spentCents = await governanceObjectiveKnownSpendCents(tx, companyId, row.goalId);
+          if (spentCents < row.budgetCents) continue;
+          observations.push({
+            condition: "objective_budget_reached", subjectType: "goal", subjectId: row.goalId, severity: "medium",
+            details: { budgetCents: row.budgetCents, spentCents, plannerAgentId: row.plannerAgentId },
+            message: `Objective "${metric}" stopped planning new work: its known spend reached the objective budget. `
+              + "Raise the objective budget or review the goal.",
+            entity: { type: "goal", id: row.goalId },
+          });
+          continue;
+        }
+        const block = await budgetServiceInTransaction(tx as unknown as Db, [], { evaluate: false, now })
+          .getInvocationBlock(companyId, row.plannerAgentId);
+        if (!block) continue;
+        const scopeType = typeof block.scopeType === "string" ? block.scopeType : "unknown";
+        observations.push({
+          condition: "objective_native_budget_block", subjectType: "goal", subjectId: row.goalId, severity: "medium",
+          details: { scopeType, plannerAgentId: row.plannerAgentId },
+          message: `Objective "${metric}" stopped planning new work: a native budget stop or pause (${words(scopeType)} scope) `
+            + "blocks its planner agent. Raise or resolve the budget, or resume the paused scope.",
+          entity: { type: "goal", id: row.goalId },
+        });
+      }
+    }
+  }
+
   // An experiment's keep or rollback decision is still open after the overdue window.
   const experiments = await tx.select().from(governanceExperiments).where(and(eq(governanceExperiments.companyId, companyId),
     inArray(governanceExperiments.state, ["evaluating", "insufficient_evidence", "stopped"])))
@@ -194,6 +256,42 @@ async function observe(tx: Transaction, companyId: string, now: Date, observeLim
       message: `Governed worker "${entry.name}" no longer matches its governed hire: ${entry.mismatches.join(", ")}.`,
       entity: { type: "agent", id: entry.agentId },
     });
+  }
+
+  // An owner cap on governed hires keeps a hire from progressing: the cap is full now (same counting as the hire
+  // admission) and either an open hire request cannot be applied because of it, or an agent's hire proposal was
+  // refused by it in the last 24 hours. Resolves once the cap frees up (the 24-hour window passes, a worker
+  // retires, the cap is raised) or no blocked demand remains.
+  const hireCaps = governanceProposalRefusal(policy) ? null : await governedHireCapUsage(tx, companyId, policy, now);
+  if (hireCaps) {
+    const refusals = await tx.selectDistinct({ code: sql<string | null>`${activityLog.details}->>'code'` }).from(activityLog).where(and(
+      eq(activityLog.companyId, companyId), eq(activityLog.action, GOVERNANCE_HIRE_CAP_REFUSED_ACTION),
+      gt(activityLog.createdAt, new Date(now.getTime() - GOVERNANCE_HIRE_CAP_REFUSAL_LOOKBACK_MS)),
+    ));
+    const refused = new Set(refusals.map(row => row.code));
+    if (hireCaps.hiredLastDay >= hireCaps.dailyLimit && (hireCaps.open > 0 || refused.has(GOVERNANCE_HIRE_DAILY_LIMIT_CODE))) {
+      observations.push({
+        condition: "governed_hire_daily_cap", subjectType: "company", subjectId: companyId, severity: "medium",
+        details: { maxHiresPerDay: hireCaps.dailyLimit, hiredLastDay: hireCaps.hiredLastDay, openHireRequests: hireCaps.open,
+          proposalRefused: refused.has(GOVERNANCE_HIRE_DAILY_LIMIT_CODE) },
+        message: `The daily cap on governed hires (${hireCaps.dailyLimit}) is reached: `
+          + (hireCaps.open > 0 ? "an open hire request cannot be applied" : "an agent's hire proposal was refused")
+          + ". Hires are possible again once the 24-hour window frees up, or raise the daily hire cap in the policy.",
+        entity: { type: "company", id: companyId },
+      });
+    }
+    const openBlocked = hireCaps.open > 0 && hireCaps.active + hireCaps.open - 1 >= hireCaps.maxActive;
+    if (hireCaps.active + hireCaps.open >= hireCaps.maxActive && (openBlocked || refused.has(GOVERNANCE_HIRE_WORKER_CAP_CODE))) {
+      observations.push({
+        condition: "governed_hire_worker_cap", subjectType: "company", subjectId: companyId, severity: "medium",
+        details: { maxActiveGovernedWorkers: hireCaps.maxActive, activeGovernedWorkers: hireCaps.active,
+          openHireRequests: hireCaps.open, proposalRefused: refused.has(GOVERNANCE_HIRE_WORKER_CAP_CODE) },
+        message: `The cap on active governed workers (${hireCaps.maxActive}) is reached: `
+          + (openBlocked ? "an open hire request cannot be applied" : "an agent's hire proposal was refused")
+          + ". Raise the cap in the policy, or retire a governed worker or decline an open hire request.",
+        entity: { type: "company", id: companyId },
+      });
+    }
   }
 
   // The daily automatic apply cap holds back a request that would otherwise be applied automatically.

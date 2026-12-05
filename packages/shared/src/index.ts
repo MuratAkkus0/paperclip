@@ -3227,6 +3227,18 @@ export {
 } from "./governance.js";
 export { governanceObjectiveInputSchema, governanceObjectiveSchema, type GovernanceObjectiveInput, type GovernanceObjective } from "./governance.js";
 export {
+  GOVERNANCE_OBJECTIVE_PRIORITIES, GOVERNANCE_OBJECTIVE_CRITERIA_MAX, GOVERNANCE_OBJECTIVE_MAX_BUDGET_CENTS, governanceObjectivePrioritySchema,
+  type GovernanceObjectivePriority, GOVERNANCE_MAX_REQUIRED_COVERAGE, GOVERNANCE_MAX_COVERAGE_MEMBERS, governanceRequiredCoverageEntrySchema,
+  type GovernanceRequiredCoverageEntry,
+  GOVERNANCE_MAX_REQUEST_KIND_RULES, GOVERNANCE_MAX_REQUEST_KIND_ROLES, GOVERNANCE_KIND_NOT_ALLOWED_CODE,
+  GOVERNANCE_REQUESTER_ROLE_NOT_ALLOWED_CODE, governanceRequestKindRuleSchema, governanceRequestKindRefusal,
+  type GovernanceRequestKindRule,
+} from "./governance.js";
+export {
+  GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_ATTEMPTS, GOVERNANCE_RECOVERY_MAX_AGE_HOURS,
+  GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS, GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS,
+} from "./governance.js";
+export {
   GOVERNANCE_MAX_PROTECTED_AGENTS, GOVERNANCE_RETIREMENT_REASON_MAX,
   governanceCoverageActionSchema, governanceCoverageEnforcementSchema, governanceCoverageSchema,
   governanceRetirementSchema, governanceRetirementStateSchema,
@@ -3264,7 +3276,7 @@ export {
   GOVERNANCE_PERFORMANCE_TASK_CLASSES, governancePerformanceCohortSchema, governancePerformanceMissingSchema,
   governancePerformanceQuerySchema, governancePerformanceRateSchema, governancePerformanceSchema, governancePerformanceTaskClassSchema,
   type GovernancePerformance, type GovernancePerformanceCohort, type GovernancePerformanceQuery, type GovernancePerformanceRate,
-  type GovernancePerformanceTaskClass,
+  type GovernancePerformanceTaskClass, governancePerformanceObjectiveProgressSchema, type GovernancePerformanceObjectiveProgress,
 } from "./governance.js";
 export {
   GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, GOVERNANCE_EXPERIMENT_DEFAULT_GUARDRAIL, GOVERNANCE_EXPERIMENT_METRICS,
@@ -3303,4 +3315,10 @@ export {
 export {
   GOVERNANCE_POLICY_PREVIEW_EFFECTS, GOVERNANCE_POLICY_PREVIEW_ISSUE_CODES, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema,
   type GovernancePolicyPreview, type GovernancePolicyPreviewInput,
+} from "./governance.js";
+export {
+  GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DECISION_OUTCOMES, governanceAgentCapabilitiesSchema, governanceAgentMetricsQuerySchema,
+  governanceAgentPolicyKindSchema, governanceAgentPolicySchema, governanceDecisionOutcomeSchema, governanceRequestCheckSchema,
+  type GovernanceAgentCapabilities, type GovernanceAgentMetricsQuery, type GovernanceAgentPolicy, type GovernanceAgentPolicyKind,
+  type GovernanceDecisionOutcome, type GovernanceRequestCheck,
 } from "./governance.js";

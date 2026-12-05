@@ -3648,6 +3648,13 @@
       "when": 1796477563659,
       "tag": "0522_living_nighthawk",
       "breakpoints": true
+    },
+    {
+      "idx": 523,
+      "version": "7",
+      "when": 1796492499275,
+      "tag": "0523_thankful_millenium_guard",
+      "breakpoints": true
     }
   ]
 }
