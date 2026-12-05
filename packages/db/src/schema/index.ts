@@ -324,3 +324,17 @@ export {
   type GovernanceAgentRetirementState,
   type GovernanceRetirementRoutineSnapshot,
 } from "./governance_agent_retirements.js";
+export {
+  governanceExperiments,
+  type GovernanceExperimentConfigValues,
+  type GovernanceExperimentState,
+} from "./governance_experiments.js";
+export {
+  governanceLessons,
+  type GovernanceLessonApplicability,
+  type GovernanceLessonEvidenceRef,
+  type GovernanceLessonEvidenceType,
+  type GovernanceLessonKind,
+  type GovernanceLessonSkillRef,
+  type GovernanceLessonState,
+} from "./governance_lessons.js";

@@ -10,6 +10,9 @@ import { formatDateTime } from "@/lib/utils";
 import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
 import { GovernanceOrganizationSection, GovernanceRetirementResult } from "./GovernanceOrganizationSection";
 import { GovernanceCapabilitiesSection, GovernanceStarterRoutinesSection, GovernanceSummarySection } from "./GovernancePhase2Sections";
+import { GovernancePerformanceSection } from "./GovernancePerformanceSection";
+import { GovernanceExperimentsSection } from "./GovernanceExperimentsSection";
+import { GovernanceLessonsSection } from "./GovernanceLessonsSection";
 
 const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   cancel_provider_recovery: "Cancel automatic retry",
@@ -19,6 +22,10 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   issue_transfer: "Transfer task",
   agent_soft_retire: "Soft-retire agent",
   agent_reinstate: "Reinstate agent",
+  experiment_start: "Start experiment",
+  experiment_rollback: "Roll back experiment",
+  experiment_keep: "Keep experiment candidate",
+  lesson_promote: "Promote lesson",
 };
 
 /** Automatic apply is accepted only in Policy autonomy, so leaving that mode drops it. */
@@ -141,6 +148,9 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
         <>
           <GovernanceSummarySection companyId={companyId} companyPrefix={companyPrefix} />
           <GovernanceCapabilitiesSection companyId={companyId} companyPrefix={companyPrefix} />
+          <GovernancePerformanceSection companyId={companyId} companyPrefix={companyPrefix} />
+          <GovernanceExperimentsSection companyId={companyId} companyPrefix={companyPrefix} />
+          <GovernanceLessonsSection companyId={companyId} companyPrefix={companyPrefix} />
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Governance requests</h3>
             <Button size="sm" variant="outline" onClick={() => void requests.refetch()}>Refresh requests</Button>
@@ -153,6 +163,7 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               <span>{REQUEST_LABELS[item.action]}</span>
               <span className="text-muted-foreground">{item.state.replaceAll("_", " ")}</span>
               {item.appliedBy?.type === "system" && <span className="text-muted-foreground">applied by policy</span>}
+              {item.origin === "system" && <span className="text-muted-foreground">governance recommendation</span>}
               {item.target.type === "routine" && (
                 <Link className="underline" to={`/${companyPrefix}/routines/${item.target.id}`}>View routine</Link>
               )}
@@ -166,6 +177,11 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               {item.state === "authorized" && !current?.policy.emergencyStop && (
                 <Button size="sm" variant="outline" disabled={apply.isPending} onClick={() => apply.mutate(item.id)}>
                   Apply approved request
+                </Button>
+              )}
+              {item.state === "awaiting_owner" && (
+                <Button size="sm" variant="outline" disabled={apply.isPending} onClick={() => apply.mutate(item.id)}>
+                  Apply recommendation
                 </Button>
               )}
               {item.state === "succeeded" && item.target.type === "routine" && item.preRevisionId && (

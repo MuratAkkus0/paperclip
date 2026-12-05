@@ -41,6 +41,10 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   issue_transfer: "transfer a task to another agent",
   agent_soft_retire: "soft-retire an agent (close its new assignments)",
   agent_reinstate: "reinstate a retiring agent",
+  experiment_start: "start a controlled experiment on an agent",
+  experiment_rollback: "roll back an experiment to its baseline",
+  experiment_keep: "keep an experiment's candidate configuration",
+  lesson_promote: "promote a verified lesson into the shared lessons skill",
 };
 
 export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor: AuthorizationActor,
@@ -71,12 +75,14 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
       stoppedSinceAt: attention.stoppedSinceAt ? new Date(attention.stoppedSinceAt).toISOString() : null,
     }];
   });
-  const pendingRequests = requests.filter(request => request.state === "awaiting_approval" || request.state === "authorized");
+  const pendingRequests = requests.filter(request => request.state === "awaiting_approval" || request.state === "authorized"
+    || request.state === "awaiting_owner");
 
   const decisions: GovernanceSummaryDecision[] = [
     ...pendingRequests.map((request): GovernanceSummaryDecision => ({
-      kind: request.state === "authorized" ? "apply_request" : "approve_request",
-      label: `${request.state === "authorized" ? "Apply the approved request to" : "Decide on a request to"} ${REQUEST_LABELS[request.action]}`,
+      kind: request.state === "awaiting_approval" ? "approve_request" : "apply_request",
+      label: `${request.state === "authorized" ? "Apply the approved request to"
+        : request.state === "awaiting_owner" ? "Decide whether to apply the governance recommendation to" : "Decide on a request to"} ${REQUEST_LABELS[request.action]}`,
       severity: "high", since: null, issueId: request.issueId, approvalId: request.approvalId,
       goalId: null, requestId: request.id,
     })),

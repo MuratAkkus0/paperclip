@@ -44,8 +44,9 @@ export const GOVERNANCE_STARTER_TEMPLATES: readonly Template[] = [
   },
   {
     key: "learning_reflection", title: "Learning reflection",
-    description: "Review today's finished and failed work. Record one lesson that should change how work is done next time, " +
-      "with the evidence behind it. If nothing new was learned, say so and stop.",
+    description: "Review today's finished and failed work. Record at most one lesson that should change how work is done next time " +
+      "through the governance agent-lessons endpoint, citing at least two tasks (issues, runs, documents or work products) and marking it " +
+      "as an observed fact, hypothesis or interpretation. Never include secrets. If nothing new was learned, say so and stop.",
     cronExpression: "30 18 * * 1-5", concurrencyPolicy: "skip_if_active", catchUpPolicy: "skip_missed",
     activityGatePolicy: "require_external_activity",
   },

@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, like, sql } from "drizzle-orm";
-import { agents, agentWakeupRequests, companies, companyMemberships, governancePolicyRevisions, type Db } from "@paperclipai/db";
+import { agents, agentWakeupRequests, companies, companyMemberships, companySkills, governancePolicyRevisions, type Db } from "@paperclipai/db";
 import {
   DEFAULT_GOVERNANCE_POLICY,
   governancePolicySchema,
@@ -115,9 +115,21 @@ export async function saveGovernancePolicy(db: Db, input: {
       const unknown = added.filter(id => !known.has(id));
       if (unknown.length) throw unprocessable("Protected agents must belong to this company.", { unknownAgentIds: unknown });
     }
+    // Newly added experiment skill keys must be company skills (kept keys are carried as-is, like protected agents).
+    const previousSkills = new Set(previous.policy.experiments?.allowedSkillKeys ?? []);
+    const addedSkills = (policy.experiments?.allowedSkillKeys ?? []).filter(key => !previousSkills.has(key));
+    if (addedSkills.length) {
+      const found = await tx.select({ key: companySkills.key }).from(companySkills)
+        .where(and(eq(companySkills.companyId, input.companyId), inArray(companySkills.key, addedSkills)));
+      const unknown = addedSkills.filter(key => !found.some(row => row.key === key));
+      if (unknown.length) throw unprocessable("Experiment skills must be company skills.", { unknownSkillKeys: unknown });
+    }
     await notifyDeliveryWork(tx, DELIVERY_QUEUES.providerLimitResume, JSON.stringify({ companyId: input.companyId }));
     if (previous.policy.mode !== policy.mode || previous.policy.emergencyStop !== policy.emergencyStop)
       await notifyGovernanceObjectives(tx, input.companyId);
+    // Every save closes all open requests (below), including pending experiment decisions, and may change
+    // the mode, the emergency stop or the pre-authorized kinds: the experiments queue re-files them now.
+    await notifyDeliveryWork(tx, DELIVERY_QUEUES.governanceExperiments, JSON.stringify({ companyId: input.companyId }));
     const [revision] = await tx.insert(governancePolicyRevisions).values({
       companyId: input.companyId,
       revision: previous.revision + 1,
@@ -133,7 +145,7 @@ export async function saveGovernancePolicy(db: Db, input: {
       action: "governance.policy_revised", entityType: "company", entityId: input.companyId,
       details: { beforeRevision: previous.revision, afterRevision: revision.revision,
         mode: policy.mode, emergencyStop: policy.emergencyStop, autoApplyKinds: policy.autoApply?.kinds ?? [],
-        protectedAgentIds: policy.protectedAgentIds ?? [] },
+        protectedAgentIds: policy.protectedAgentIds ?? [], experiments: policy.experiments ?? null },
     });
     return { policy: projectPolicy(revision), publication: audit.publication };
   });

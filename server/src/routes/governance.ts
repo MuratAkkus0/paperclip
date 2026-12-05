@@ -1,7 +1,8 @@
 import { Router, type Request } from "express";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
 import {
-  governanceObjectiveInputSchema, governanceRequestInputSchema, governanceStarterRoutineInstallSchema,
+  governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSupersedeSchema,
+  governanceObjectiveInputSchema, governancePerformanceQuerySchema, governanceRequestInputSchema, governanceStarterRoutineInstallSchema,
   governanceStarterRoutineKeySchema, governanceSummaryQuerySchema, updateGovernancePolicySchema,
 } from "@paperclipai/shared";
 import { and, eq } from "drizzle-orm";
@@ -13,8 +14,14 @@ import { cancelGovernanceRecovery, listGovernanceRecovery } from "../services/go
 import { listGovernanceObjectives, saveGovernanceObjective } from "../services/governance/objectives.js";
 import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest } from "../services/governance/requests.js";
 import { listGovernanceCapabilities } from "../services/governance/capabilities.js";
+import { getGovernancePerformance } from "../services/governance/performance.js";
 import { listGovernanceRetirements } from "../services/governance/retirement-state.js";
+import { listGovernanceExperiments, stopGovernanceExperiment } from "../services/governance/experiments.js";
 import { ownerReinstateRetirement } from "../services/governance/retirement-kinds.js";
+import {
+  listGovernanceLessons, recordGovernanceLesson, rejectGovernanceLesson, supersedeGovernanceLesson, verifyGovernanceLesson,
+} from "../services/governance/lessons.js";
+import type { AuthorizationActor } from "../services/authorization.js";
 import { getGovernanceOwnerSummary, resolveGovernanceSummaryRange } from "../services/governance/summary.js";
 import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
 import { heartbeatService } from "../services/heartbeat.js";
@@ -149,6 +156,13 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     res.json(await listGovernanceCapabilities(db, companyId, req.actor));
   });
 
+  router.get("/companies/:companyId/governance/performance", async (req, res) => {
+    const query = governancePerformanceQuerySchema.safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid performance query");
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect agent performance.");
+    res.json(await getGovernancePerformance(db, companyId, req.actor, query.data));
+  });
+
   router.get("/companies/:companyId/governance/retirements", async (req, res) => {
     const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect agent retirements.");
     res.json(await listGovernanceRetirements(db, companyId));
@@ -161,6 +175,69 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     const id = z.uuid().safeParse(req.params.retirementId);
     if (!id.success) throw badRequest("Invalid retirement ID");
     res.json(await ownerReinstateRetirement(db, { ...owner, retirementId: id.data, actor: req.actor }));
+  });
+
+  router.get("/companies/:companyId/governance/experiments", async (req, res) => {
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect experiments.");
+    res.json(await listGovernanceExperiments(db, companyId));
+  });
+
+  // Owner-only stop: records state stopped and files a system rollback request for a live candidate.
+  router.post("/companies/:companyId/governance/experiments/:experimentId/stop", async (req, res) => {
+    const owner = ownerContext(req);
+    const id = z.uuid().safeParse(req.params.experimentId);
+    if (!id.success) throw badRequest("Invalid experiment ID");
+    res.json(await stopGovernanceExperiment(db, { ...owner, experimentId: id.data }));
+  });
+
+  // Verified shared lessons (Phase 4C). Owner routes; agents use agent-lessons below.
+  router.get("/companies/:companyId/governance/lessons", async (req, res) => {
+    const query = governanceLessonQuerySchema.safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid lesson query");
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect lessons.");
+    res.json(await listGovernanceLessons(db, companyId, req.actor as AuthorizationActor, query.data, { ownerView: true }));
+  });
+
+  router.post("/companies/:companyId/governance/lessons", validate(governanceLessonInputSchema), async (req, res) => {
+    const { companyId, userId } = ownerContext(req);
+    res.status(201).json(await recordGovernanceLesson(db, companyId, req.body,
+      { type: "user", userId, actor: req.actor as AuthorizationActor }));
+  });
+
+  function lessonId(req: Request) {
+    const id = z.uuid().safeParse(req.params.lessonId);
+    if (!id.success) throw badRequest("Invalid lesson ID");
+    return id.data;
+  }
+
+  router.post("/companies/:companyId/governance/lessons/:lessonId/verify", async (req, res) => {
+    const owner = ownerContext(req);
+    res.json(await verifyGovernanceLesson(db, { ...owner, lessonId: lessonId(req) }));
+  });
+
+  router.post("/companies/:companyId/governance/lessons/:lessonId/reject", validate(governanceLessonRejectSchema), async (req, res) => {
+    const owner = ownerContext(req);
+    res.json(await rejectGovernanceLesson(db, { ...owner, lessonId: lessonId(req), reason: req.body.reason }));
+  });
+
+  router.post("/companies/:companyId/governance/lessons/:lessonId/supersede", validate(governanceLessonSupersedeSchema), async (req, res) => {
+    const owner = ownerContext(req);
+    res.status(201).json(await supersedeGovernanceLesson(db, { ...owner, actor: req.actor as AuthorizationActor,
+      lessonId: lessonId(req), body: req.body }));
+  });
+
+  router.get("/companies/:companyId/governance/agent-lessons", async (req, res) => {
+    const query = governanceLessonQuerySchema.safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid lesson query");
+    const { companyId } = await agentContext(req);
+    if ((await getGovernancePolicy(db, companyId)).policy.mode === "disabled") throw forbidden("Governance is disabled");
+    res.json(await listGovernanceLessons(db, companyId, req.actor as AuthorizationActor, query.data));
+  });
+
+  router.post("/companies/:companyId/governance/agent-lessons", validate(governanceLessonInputSchema), async (req, res) => {
+    const { companyId, agentId, runId } = await agentContext(req);
+    res.status(201).json(await recordGovernanceLesson(db, companyId, req.body,
+      { type: "agent", agentId, runId, actor: req.actor as AuthorizationActor }));
   });
 
   router.get("/companies/:companyId/governance/summary", async (req, res) => {

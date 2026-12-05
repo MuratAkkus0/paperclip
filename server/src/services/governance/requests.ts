@@ -13,6 +13,7 @@ import { approvalRecords } from "../approvals.js";
 import { authorizationService } from "../authorization.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "../issue-assignment-wakeup.js";
 import { NATIVE_PROVIDER_USAGE_LIMIT } from "../native-runtime/provider-limit-resume.js";
+import { scheduleAgentLifecycle } from "../agent-lifecycle.js";
 import { assertGovernanceOwner, getGovernancePolicy } from "./policy.js";
 import { cancelRecoveryInTransaction } from "./recovery.js";
 import {
@@ -28,7 +29,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const AGENT_DAILY_LIMIT = 5;
 const SYSTEM_ACTOR_ID = "governance-requests";
 
-async function lockCompany(tx: Transaction, companyId: string) {
+export async function lockCompany(tx: Transaction, companyId: string) {
   const [company] = await tx.select({ id: companies.id }).from(companies)
     .where(eq(companies.id, companyId)).for("no key update");
   if (!company) throw notFound("Company not found");
@@ -84,14 +85,19 @@ function matchesApproval(request: Row, approval: Approval | null) {
     Object.entries(expected!).every(([key, value]) => canonicalJson(approval.payload[key]) === canonicalJson(value));
 }
 
-function stateOf(request: Row, approval: Approval | null, revision: number): GovernanceRequest["state"] {
+function stateOf(request: Row, approval: Approval | null, revision: number, now = new Date()): GovernanceRequest["state"] {
   if (request.appliedAt) return "succeeded";
   if (request.invalidatedAt) {
     const reason = (request.applyResult as { invalidated?: GovernanceInvalidationReason } | null)?.invalidated;
     return reason === "expired" ? "expired" : reason === "rejected" ? "rejected" : "canceled";
   }
+  // System-origin requests never have a native approval: only the owner's own apply decides them.
+  if (request.origin === "system") {
+    if (request.policyRevision !== revision) return "canceled";
+    return request.expiresAt <= now ? "expired" : "awaiting_owner";
+  }
   if (request.policyRevision !== revision || !matchesApproval(request, approval) || approval?.status === "cancelled") return "canceled";
-  if (request.expiresAt <= new Date()) return "expired";
+  if (request.expiresAt <= now) return "expired";
   if (approval?.status === "rejected") return "rejected";
   return approval?.status === "approved" ? "authorized" : "awaiting_approval";
 }
@@ -100,6 +106,27 @@ function invalidationFor(state: GovernanceRequest["state"], request: Row, revisi
   if (state === "expired") return "expired";
   if (state === "rejected") return "rejected";
   return request.policyRevision !== revision ? "policy_changed" : "approval_cancelled";
+}
+
+const OPEN_REQUEST_STATES: ReadonlySet<GovernanceRequest["state"]> = new Set(["awaiting_owner", "awaiting_approval", "authorized"]);
+
+/**
+ * Of the given unapplied, unclosed requests, return the first one that can
+ * still be applied (awaiting the owner, awaiting native approval, or
+ * authorized). Every other one (expired, rejected, cancelled approval, older
+ * policy revision) is closed now, so a stale row is never reused. Called under
+ * the company lock.
+ */
+export async function settleOpenGovernanceRequests(tx: Transaction, rows: Array<{ request: Row; approval: Approval | null }>,
+  revision: number, now = new Date()) {
+  let open: Row | undefined;
+  for (const { request, approval } of rows) {
+    if (request.appliedAt || request.invalidatedAt) continue;
+    const state = stateOf(request, approval, revision, now);
+    if (OPEN_REQUEST_STATES.has(state)) { open ??= request; continue; }
+    await invalidateGovernanceRequest(tx, request, invalidationFor(state, request, revision));
+  }
+  return open;
 }
 
 function view(request: Row, approval: Approval | null, revision: number): GovernanceRequest {
@@ -115,6 +142,7 @@ function view(request: Row, approval: Approval | null, revision: number): Govern
       ? { type: request.appliedByType ?? "user", id: request.appliedById ?? "unknown" }
       : null,
     state: stateOf(request, approval, revision),
+    origin: request.origin,
     policyRevision: request.policyRevision, expiresAt: request.expiresAt.toISOString(),
     preRevisionId: revisionId("preRevisionId"), postRevisionId: revisionId("postRevisionId"),
     result: request.appliedAt && request.applyResult ? request.applyResult : null,
@@ -177,7 +205,7 @@ export async function listGovernanceRequests(db: Db, companyId: string, actor: A
     if (row.request.issueId) {
       // A task-bound request whose task is gone is hidden.
       if (!row.taskId || !allowed.get(row.request.id)) return [];
-    } else if (row.request.targetType !== "routine" && row.request.targetType !== "agent") return [];
+    } else if (!["routine", "agent", "experiment", "lesson"].includes(row.request.targetType)) return [];
     const projected = view(row.request, row.approval, revision);
     return [agentId ? forAgent(projected) : projected];
   });
@@ -189,7 +217,7 @@ function sameParams(existing: Row, input: GovernanceRequestInput) {
   return Object.entries(requestParams(input)).every(([key, value]) => canonicalJson(existing.params[key]) === canonicalJson(value));
 }
 
-async function activeOwner(tx: Transaction, companyId: string, userId: string | null) {
+export async function activeOwner(tx: Pick<Db, "select">, companyId: string, userId: string | null) {
   if (!userId) return false;
   const [owner] = await tx.select({ id: companyMemberships.id }).from(companyMemberships).where(and(
     eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalType, "user"),
@@ -199,7 +227,7 @@ async function activeOwner(tx: Transaction, companyId: string, userId: string | 
   return Boolean(owner);
 }
 
-async function autoApplyAllowed(tx: Transaction, companyId: string, policy: GovernancePolicy, authorizedBy: string | null,
+export async function autoApplyAllowed(tx: Transaction, companyId: string, policy: GovernancePolicy, authorizedBy: string | null,
   handler: KindHandler, target: ResolvedTarget, now: Date) {
   if (policy.mode !== "policy_autonomy" || policy.emergencyStop) return false;
   if (!policy.autoApply?.kinds.some(kind => kind === handler.action)) return false;
@@ -212,6 +240,17 @@ async function autoApplyAllowed(tx: Transaction, companyId: string, policy: Gove
     gt(governanceRequests.appliedAt, new Date(now.getTime() - DAY_MS)),
   )).limit(limit);
   return applied.length < limit;
+}
+
+/**
+ * The agent's own proposals in the last 24 hours. System-origin requests (evaluator decisions, owner stops and
+ * their re-files) carry the subject agent's id but are not the agent's proposals, so they never use its cap.
+ */
+function agentProposalsSince(tx: Transaction, companyId: string, agentId: string, now: Date) {
+  return tx.select({ id: governanceRequests.id }).from(governanceRequests).where(and(
+    eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId), eq(governanceRequests.origin, "agent"),
+    gt(governanceRequests.createdAt, new Date(now.getTime() - DAY_MS)),
+  )).limit(AGENT_DAILY_LIMIT);
 }
 
 export async function submitGovernanceRequest(db: Db, input: GovernanceRequestInput & {
@@ -251,15 +290,14 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
       .for("update", { of: governanceRequests });
     for (const row of open) {
       const state = stateOf(row.request, row.approval, revision);
-      if (state === "awaiting_approval" || state === "authorized")
+      // Any still-applicable request covers the action, including a system request awaiting the owner's own
+      // apply: an agent submission never closes it.
+      if (OPEN_REQUEST_STATES.has(state))
         throw conflict("This exact action already has an open request.", { requestId: row.request.id });
       await invalidateGovernanceRequest(tx, row.request, invalidationFor(state, row.request, revision));
     }
     const now = new Date();
-    const recent = await tx.select({ id: governanceRequests.id }).from(governanceRequests).where(and(
-      eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
-      gt(governanceRequests.createdAt, new Date(now.getTime() - DAY_MS)),
-    )).limit(AGENT_DAILY_LIMIT);
+    const recent = await agentProposalsSince(tx, companyId, agentId, now);
     if (recent.length >= AGENT_DAILY_LIMIT) throw forbidden("Daily governance proposal limit reached.");
 
     const id = randomUUID();
@@ -279,17 +317,19 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
       // applied in this transaction as a system action on behalf of the owner
       // who authorized the policy revision.
       const outcome = await handler.apply(tx, { ...base, params: target.params } as StoredRequest,
-        { type: "system", accountableUserId: authorizedBy! }, policy);
+        { type: "system", accountableUserId: authorizedBy! }, policy, { db });
       const [request] = await tx.insert(governanceRequests).values({
         ...base, approvalId: null, appliedAt: now, appliedByType: "system", appliedById: SYSTEM_ACTOR_ID, applyResult: outcome.result,
       }).returning();
+      await handler.afterSubmit?.(tx, stored(request), target);
       const audit = await persistActivity(txDb, {
         companyId, actorType: "system", actorId: SYSTEM_ACTOR_ID, agentId, runId: input.runId,
         action: "governance.request_auto_applied", entityType: target.type, entityId: target.id,
         details: { requestId: id, action: input.action, paramsHash, policyRevision: revision, accountableUserId: authorizedBy,
           requestedByAgentId: agentId, result: outcome.result },
       });
-      return { result: view(request, null, revision), publications: [...outcome.publications, audit.publication] };
+      return { result: view(request, null, revision), publications: [...outcome.publications, audit.publication],
+        lifecycleAgentId: outcome.lifecycleAgentId };
     }
 
     const approval = await approvalRecords(txDb).create(companyId, {
@@ -297,6 +337,8 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
       payload: kindApprovalPayload(handler, { ...base }),
     });
     const [request] = await tx.insert(governanceRequests).values({ ...base, approvalId: approval.id }).returning();
+    // Kind-owned record created with the proposal (experiment_start: the proposed experiment).
+    await handler.afterSubmit?.(tx, stored(request), target);
     const audit = await persistActivity(txDb, {
       companyId, actorType: "agent", actorId: agentId, agentId, runId: input.runId,
       action: "governance.request_submitted", entityType: "approval", entityId: approval.id,
@@ -305,7 +347,85 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
     return { result: view(request, approval, revision), publications: [audit.publication] };
   });
   for (const publication of result.publications) publishActivity(publication);
+  if ("lifecycleAgentId" in result && result.lifecycleAgentId) scheduleAgentLifecycle(db, result.lifecycleAgentId);
   return forAgent(result.result);
+}
+
+/**
+ * A request created by deterministic governance code (experiment evaluator or
+ * owner stop), never by an agent and never with a native approval. agentId is
+ * the subject agent. It is applied automatically only when the owner
+ * pre-authorized the kind (Policy autonomy, daily cap); otherwise it waits for
+ * the owner's own apply. Called inside the caller's transaction, under the
+ * company lock. Idempotent through the deterministic idempotency key.
+ */
+export async function createSystemGovernanceRequest(tx: Transaction, input: {
+  companyId: string; agentId: string; action: KindHandler["action"]; params: Record<string, unknown>; idempotencyKey: string;
+  policy: GovernancePolicy; revision: number; authorizedBy: string | null; now?: Date;
+}) {
+  const { companyId, agentId, action, policy, revision } = input;
+  const now = input.now ?? new Date();
+  // Agent submissions share the (company, agent, idempotency key) space, and the caller's key is derived from
+  // public ids. Only this exact system decision, still applied or applicable, is returned as a replay. A key
+  // held by anything else (an agent's own request under a pre-claimed key, another action, or a closed system
+  // row) is never returned as the open decision: the new request gets a fresh random key instead.
+  let idempotencyKey = input.idempotencyKey;
+  const [existing] = await tx.select().from(governanceRequests).where(and(eq(governanceRequests.companyId, companyId),
+    eq(governanceRequests.agentId, agentId), eq(governanceRequests.idempotencyKey, idempotencyKey)));
+  if (existing) {
+    const replay = existing.origin === "system" && existing.action === action
+      && canonicalJson(existing.params) === canonicalJson(input.params)
+      && (existing.appliedAt !== null || stateOf(existing, null, revision, now) === "awaiting_owner");
+    if (replay) return { request: existing, publications: [] as ActivityPublication[], lifecycleAgentId: undefined as string | undefined };
+    idempotencyKey = randomUUID();
+  }
+  const handler = GOVERNANCE_KIND_HANDLERS[action]!;
+  const requester = { type: "agent", agentId, companyId, source: "agent_jwt" } as unknown as ReadActor;
+  const target = await handler.resolveTarget(tx, { companyId, agentId, actor: requester }, input.params, policy);
+  const targetRef = { type: target.type, id: target.id };
+  const paramsHash = governanceParamsHash(action, targetRef, target.params);
+  // A still-applicable request with the same exact parameters (agent-proposed or system) already covers this.
+  // Matches that can no longer be applied (expired, rejected, cancelled, older policy revision) are closed first.
+  const matches = await tx.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
+    .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
+    .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
+      eq(governanceRequests.action, action), eq(governanceRequests.paramsHash, paramsHash),
+      isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt)))
+    .for("update", { of: governanceRequests });
+  const open = await settleOpenGovernanceRequests(tx, matches, revision, now);
+  if (open) return { request: open, publications: [] as ActivityPublication[], lifecycleAgentId: undefined as string | undefined };
+  const id = randomUUID();
+  const expiresAt = new Date(now.getTime() + DAY_MS);
+  const actionHash = sha256(canonicalJson([id, companyId, action, paramsHash, target.expectedRevision, revision, expiresAt.toISOString()]));
+  const base = {
+    id, companyId, agentId, requesterRunId: null, issueId: target.issueId, sourceRunId: null, incidentId: null, approvalId: null,
+    action, actionHash, idempotencyKey, policyRevision: revision, expiresAt, createdAt: now,
+    targetType: target.type, targetId: target.id, params: target.params, paramsHash, expectedRevision: target.expectedRevision,
+    origin: "system" as const,
+  };
+  const txDb = tx as unknown as Db;
+  if (await autoApplyAllowed(tx, companyId, policy, input.authorizedBy, handler, target, now)) {
+    const outcome = await handler.apply(tx, base as StoredRequest, { type: "system", accountableUserId: input.authorizedBy! }, policy);
+    const [request] = await tx.insert(governanceRequests).values({
+      ...base, appliedAt: now, appliedByType: "system", appliedById: SYSTEM_ACTOR_ID, applyResult: outcome.result,
+    }).returning();
+    await handler.afterSubmit?.(tx, stored(request), target);
+    const audit = await persistActivity(txDb, {
+      companyId, actorType: "system", actorId: SYSTEM_ACTOR_ID, action: "governance.request_auto_applied",
+      entityType: target.type, entityId: target.id,
+      details: { requestId: id, action, paramsHash, policyRevision: revision, accountableUserId: input.authorizedBy, origin: "system",
+        result: outcome.result },
+    });
+    return { request, publications: [...outcome.publications, audit.publication], lifecycleAgentId: outcome.lifecycleAgentId };
+  }
+  const [request] = await tx.insert(governanceRequests).values(base).returning();
+  await handler.afterSubmit?.(tx, stored(request), target);
+  const audit = await persistActivity(txDb, {
+    companyId, actorType: "system", actorId: SYSTEM_ACTOR_ID, action: "governance.request_created",
+    entityType: target.type, entityId: target.id,
+    details: { requestId: id, action, paramsHash, policyRevision: revision, origin: "system", awaiting: "owner_apply" },
+  });
+  return { request, publications: [audit.publication], lifecycleAgentId: undefined as string | undefined };
 }
 
 /** Phase 1 provider recovery submission, unchanged apart from the generic columns. */
@@ -346,10 +466,7 @@ async function submitRecovery(tx: Transaction, input: Extract<GovernanceRequestI
     isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt))).for("update");
   for (const row of open) await invalidateGovernanceRequest(tx, row, row.policyRevision !== revision ? "policy_changed" : "superseded");
   const now = new Date();
-  const recent = await tx.select({ id: governanceRequests.id }).from(governanceRequests).where(and(
-    eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
-    gt(governanceRequests.createdAt, new Date(now.getTime() - DAY_MS)),
-  )).limit(AGENT_DAILY_LIMIT);
+  const recent = await agentProposalsSince(tx, companyId, agentId, now);
   if (recent.length >= AGENT_DAILY_LIMIT) throw forbidden("Daily governance proposal limit reached.");
 
   const id = randomUUID();
@@ -399,11 +516,21 @@ export async function applyGovernanceRequest(db: Db, input: { companyId: string;
       await invalidateGovernanceRequest(tx, request, invalidationFor(current.state, request, revision));
       return { refused: "This request can no longer be applied." };
     }
-    if (policy.emergencyStop || !["approval", "policy_autonomy"].includes(policy.mode) ||
+    const system = request.origin === "system";
+    if (system) {
+      // No native approval exists: the owner's own apply is the decision. Observe is read-only,
+      // so privileged writes need Approval or Policy autonomy. Under the emergency stop only an
+      // experiment rollback (which restores the baseline) may still be applied.
+      if (!["approval", "policy_autonomy"].includes(policy.mode))
+        throw forbidden("Applying governance changes requires Approval or Policy autonomy mode. Switch the mode, or edit the agent natively.");
+      if (policy.emergencyStop && request.action !== "experiment_rollback")
+        throw conflict("The emergency stop is on. Only an experiment rollback can be applied.");
+      if (current.state !== "awaiting_owner") throw conflict("This governance request can no longer be applied.");
+    } else if (policy.emergencyStop || !["approval", "policy_autonomy"].includes(policy.mode) ||
         current.state !== "authorized" || !approval || approval.decidedByUserId !== userId)
       throw conflict("This action requires current approval by the applying company owner.");
 
-    if (request.action === "cancel_provider_recovery") {
+    if (request.action === "cancel_provider_recovery" && approval) {
       const publication = await cancelRecoveryInTransaction(tx, {
         companyId, userId, actionId: request.incidentId!, sourceRunId: request.sourceRunId!,
         issueId: request.issueId!, agentId: request.agentId,
@@ -429,20 +556,22 @@ export async function applyGovernanceRequest(db: Db, input: { companyId: string;
     const target = await handler.resolveTarget(tx, { companyId, agentId: request.agentId, actor: requester }, request.params, policy);
     if (governanceParamsHash(request.action, { type: target.type, id: target.id }, target.params) !== request.paramsHash)
       throw conflict("The request parameters no longer match the approval.");
-    const outcome: ApplyOutcome = await handler.apply(tx, stored(request), { type: "user", userId, actor }, policy);
+    const outcome: ApplyOutcome = await handler.apply(tx, stored(request), { type: "user", userId, actor }, policy, { db });
     const [applied] = await tx.update(governanceRequests).set({
       appliedAt: new Date(), appliedByType: "user", appliedById: userId, applyResult: outcome.result,
     }).where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.id, requestId))).returning();
     const audit = await persistActivity(tx as unknown as Db, {
       companyId, actorType: "user", actorId: userId, action: "governance.request_applied",
-      entityType: "approval", entityId: approval.id,
+      entityType: approval ? "approval" : request.targetType, entityId: approval ? approval.id : request.targetId,
       details: { requestId, revision, action: request.action, actionHash: request.actionHash, paramsHash: request.paramsHash,
-        targetType: request.targetType, targetId: request.targetId, result: outcome.result },
+        targetType: request.targetType, targetId: request.targetId, origin: request.origin, result: outcome.result },
     });
-    return { result: view(applied, approval, revision), publications: [...outcome.publications, audit.publication], wake: outcome.wake };
+    return { result: view(applied, approval ?? null, revision), publications: [...outcome.publications, audit.publication],
+      wake: outcome.wake, lifecycleAgentId: outcome.lifecycleAgentId };
   });
   if ("refused" in result) throw conflict(result.refused ?? "This request can no longer be applied.");
   for (const publication of result.publications) publishActivity(publication);
+  if ("lifecycleAgentId" in result && result.lifecycleAgentId) scheduleAgentLifecycle(db, result.lifecycleAgentId);
   if ("wake" in result && result.wake && options.heartbeat) {
     // Native assignment wake after commit. Applying is idempotent and runs once,
     // so the target is woken once.

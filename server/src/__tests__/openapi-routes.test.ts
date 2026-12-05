@@ -1406,11 +1406,15 @@ describe("openapi routes", () => {
     if (body.$ref) body = spec.components.schemas[body.$ref.split("/").pop()];
     const serialized = JSON.stringify(body);
     for (const action of ["cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
-      "agent_soft_retire", "agent_reinstate"]) {
+      "agent_soft_retire", "agent_reinstate", "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote"]) {
       expect(serialized).toContain(action);
       expect(submit.summary + submit.description).toContain(action === "cancel_provider_recovery" ? "provider recovery" : action);
     }
-    expect(body.oneOf ?? body.anyOf).toHaveLength(7);
+    expect(body.oneOf ?? body.anyOf).toHaveLength(11);
+    // Lessons: agents record and read through agent-lessons; the owner routes stay behind a Board session.
+    expect(spec.paths[`${base}/agent-lessons`].post["x-paperclip-authorization"]).toEqual({ actor: "agent", heartbeatBound: true });
+    expect(spec.paths[`${base}/lessons/{lessonId}/supersede`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
   });
 
   it("covers the mounted server routes exactly", () => {

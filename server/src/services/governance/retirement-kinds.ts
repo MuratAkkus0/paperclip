@@ -38,7 +38,7 @@ async function loadAgent(tx: Transaction, companyId: string, agentId: string) {
 }
 
 /** The proposer is the agent itself or a manager above it in the native reportsTo chain. */
-async function assertProposerScope(tx: Transaction, companyId: string, proposerId: string, target: AgentRow) {
+export async function assertProposerScope(tx: Transaction, companyId: string, proposerId: string, target: AgentRow) {
   if (proposerId === target.id) return;
   const companyAgents = await tx.select({ id: agents.id, companyId: agents.companyId, name: agents.name, status: agents.status,
     reportsTo: agents.reportsTo }).from(agents).where(eq(agents.companyId, companyId));

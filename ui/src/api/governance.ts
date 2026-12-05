@@ -1,5 +1,5 @@
 import type {
-  GovernanceCapabilities, GovernanceObjective, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyRevision,
+  GovernanceCapabilities, GovernanceExperiment, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyRevision,
   GovernanceRequest, GovernanceRecoveryIncident, GovernanceRetirement, GovernanceStarterRoutine, GovernanceStarterRoutineInstall,
   GovernanceStarterRoutineInstalled, GovernanceStarterRoutineKey, GovernanceSummary,
 } from "@paperclipai/shared";
@@ -28,9 +28,26 @@ export const governanceApi = {
   applyRequest: (companyId: string, requestId: string) =>
     api.post<GovernanceRequest>(`${governancePath(companyId)}/requests/${requestId}/apply`, {}),
   capabilities: (companyId: string) => api.get<GovernanceCapabilities>(`${governancePath(companyId)}/capabilities`),
+  performance: (companyId: string, query: { windowDays?: number; agentId?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.windowDays) params.set("windowDays", String(query.windowDays));
+    if (query.agentId) params.set("agentId", query.agentId);
+    const search = params.toString();
+    return api.get<GovernancePerformance>(`${governancePath(companyId)}/performance${search ? `?${search}` : ""}`);
+  },
   retirements: (companyId: string) => api.get<GovernanceRetirement[]>(`${governancePath(companyId)}/retirements`),
   reinstateRetirement: (companyId: string, retirementId: string) =>
     api.post<GovernanceRetirementReinstateResult>(`${governancePath(companyId)}/retirements/${retirementId}/reinstate`, {}),
+  experiments: (companyId: string) => api.get<GovernanceExperiment[]>(`${governancePath(companyId)}/experiments`),
+  stopExperiment: (companyId: string, experimentId: string) =>
+    api.post<{ experiment: GovernanceExperiment; rollbackRequestId: string | null }>(
+      `${governancePath(companyId)}/experiments/${experimentId}/stop`, {}),
+  lessons: (companyId: string, state?: GovernanceLesson["state"]) =>
+    api.get<GovernanceLesson[]>(`${governancePath(companyId)}/lessons${state ? `?state=${state}` : ""}`),
+  verifyLesson: (companyId: string, lessonId: string) =>
+    api.post<GovernanceLesson>(`${governancePath(companyId)}/lessons/${lessonId}/verify`, {}),
+  rejectLesson: (companyId: string, lessonId: string, reason: string) =>
+    api.post<GovernanceLesson>(`${governancePath(companyId)}/lessons/${lessonId}/reject`, { reason }),
   summary: (companyId: string) => api.get<GovernanceSummary>(`${governancePath(companyId)}/summary`),
   starterRoutines: (companyId: string) => api.get<GovernanceStarterRoutine[]>(`${governancePath(companyId)}/starter-routines`),
   installStarterRoutine: (companyId: string, key: GovernanceStarterRoutineKey, input: GovernanceStarterRoutineInstall) =>

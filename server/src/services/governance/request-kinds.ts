@@ -14,6 +14,9 @@
  *   and that native read authorization lets it read.
  * - agent_soft_retire / agent_reinstate: only the requesting agent itself or an
  *   agent below it in the native reportsTo chain (see retirement-kinds.ts).
+ * - lesson_promote: any agent that itself passes the lesson's verification
+ *   (reads every evidence task and has an independent signal); the target
+ *   skill is fixed (see lesson-kinds.ts).
  */
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import {
@@ -32,12 +35,14 @@ import { issueService } from "../issues.js";
 import { nextCronTickInTimeZone, routineService } from "../routines.js";
 import { assertOwnerCanAssignTasks, auditActor, routineActor } from "./request-kind-helpers.js";
 import { agentReinstateHandler, agentSoftRetireHandler } from "./retirement-kinds.js";
+import { experimentKeepHandler, experimentRollbackHandler, experimentStartHandler } from "./experiment-kinds.js";
+import { lessonPromoteHandler } from "./lesson-kinds.js";
 
 export type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type ReadActor = Parameters<ReturnType<typeof authorizationService>["decideReads"]>[0];
 export type ApplyActor = ReadActor & { source?: string; isInstanceAdmin?: boolean };
 
-export type TargetType = "recovery_incident" | "routine" | "issue" | "agent";
+export type TargetType = "recovery_incident" | "routine" | "issue" | "agent" | "experiment" | "lesson";
 
 export interface ResolvedTarget {
   type: TargetType;
@@ -71,6 +76,8 @@ export interface ApplyOutcome {
   publications: ActivityPublication[];
   /** Post-commit native assignment wake. */
   wake?: { id: string; assigneeAgentId: string; status: string };
+  /** Post-commit native lifecycle scheduling after a configuration update of this agent. */
+  lifecycleAgentId?: string;
 }
 
 export interface KindHandler<A extends GovernanceRequestAction = GovernanceRequestAction> {
@@ -82,7 +89,13 @@ export interface KindHandler<A extends GovernanceRequestAction = GovernanceReque
   currentRevision(tx: Transaction, companyId: string, targetId: string): Promise<string | null>;
   /** Deterministic approval text from bound parameters only (never from mutable names). */
   approvalText(params: Record<string, unknown>): { title: string; summary: string };
-  apply(tx: Transaction, request: StoredRequest, by: ApplyBy, policy: GovernancePolicy): Promise<ApplyOutcome>;
+  /**
+   * `context.db` is the root database (not the transaction), for native services that prepare
+   * content on a separate connection inside a transaction (lesson_promote: skill packages).
+   */
+  apply(tx: Transaction, request: StoredRequest, by: ApplyBy, policy: GovernancePolicy, context?: { db?: Db }): Promise<ApplyOutcome>;
+  /** Optional kind-owned record written in the same transaction as a new request row. */
+  afterSubmit?(tx: Transaction, request: StoredRequest, target: ResolvedTarget): Promise<void>;
   reversible: boolean;
   autoApplicable(target: ResolvedTarget): boolean;
   readonly action: A;
@@ -421,6 +434,10 @@ export const GOVERNANCE_KIND_HANDLERS: Partial<Record<GovernanceRequestAction, K
   issue_transfer: issueTransferHandler,
   agent_soft_retire: agentSoftRetireHandler,
   agent_reinstate: agentReinstateHandler,
+  experiment_start: experimentStartHandler,
+  experiment_rollback: experimentRollbackHandler,
+  experiment_keep: experimentKeepHandler,
+  lesson_promote: lessonPromoteHandler,
 };
 
 /** Bound parameters of a proposal: the input without its action and idempotency key. */

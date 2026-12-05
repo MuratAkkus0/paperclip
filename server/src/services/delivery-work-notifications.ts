@@ -64,6 +64,7 @@ export const DELIVERY_QUEUES = {
   workspaceRecovery: "workspace-recovery",
   providerLimitResume: "provider-limit-resume",
   governanceObjectives: "governance-objectives",
+  governanceExperiments: "governance-experiments",
   executionReplacement: "execution-replacement",
   executionContinuation: "execution-continuation",
   executionStatus: "execution-status",

@@ -3246,3 +3246,28 @@ export {
   type GovernanceSummaryDecision,
   type GovernanceTimerHeartbeatClass,
 } from "./governance.js";
+export {
+  GOVERNANCE_PERFORMANCE_DEFAULT_MIN_SAMPLE, GOVERNANCE_PERFORMANCE_DEFAULT_WINDOW_DAYS, GOVERNANCE_PERFORMANCE_MAX_WINDOW_DAYS,
+  GOVERNANCE_PERFORMANCE_TASK_CLASSES, governancePerformanceCohortSchema, governancePerformanceMissingSchema,
+  governancePerformanceQuerySchema, governancePerformanceRateSchema, governancePerformanceSchema, governancePerformanceTaskClassSchema,
+  type GovernancePerformance, type GovernancePerformanceCohort, type GovernancePerformanceQuery, type GovernancePerformanceRate,
+  type GovernancePerformanceTaskClass,
+} from "./governance.js";
+export {
+  GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, GOVERNANCE_EXPERIMENT_DEFAULT_GUARDRAIL, GOVERNANCE_EXPERIMENT_METRICS,
+  GOVERNANCE_EXPERIMENT_STATES, GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT,
+  governanceExperimentCandidateSchema, governanceExperimentEvaluationSchema, governanceExperimentGuardrailsSchema,
+  governanceExperimentMetricSchema, governanceExperimentModelSchema, governanceExperimentPolicySchema, governanceExperimentSchema,
+  governanceExperimentStateSchema,
+  type GovernanceExperiment, type GovernanceExperimentCandidate, type GovernanceExperimentEvaluation, type GovernanceExperimentGuardrails,
+  type GovernanceExperimentMetric, type GovernanceExperimentPolicy, type GovernanceExperimentState,
+} from "./governance.js";
+export {
+  GOVERNANCE_LESSON_APPLICABILITY_MAX, GOVERNANCE_LESSON_EVIDENCE_TYPES, GOVERNANCE_LESSON_KINDS, GOVERNANCE_LESSON_MAX_EVIDENCE,
+  GOVERNANCE_LESSON_STATEMENT_MAX, GOVERNANCE_LESSON_STATES, GOVERNANCE_LESSON_TITLE_MAX, GOVERNANCE_LESSONS_SKILL_SLUG,
+  governanceLessonApplicabilitySchema, governanceLessonEvidenceInputSchema, governanceLessonEvidenceTypeSchema,
+  governanceLessonInputSchema, governanceLessonKindSchema, governanceLessonQuerySchema, governanceLessonRejectSchema,
+  governanceLessonSchema, governanceLessonStateSchema, governanceLessonSupersedeSchema, governanceLessonVerificationSchema,
+  type GovernanceLesson, type GovernanceLessonInput, type GovernanceLessonKind, type GovernanceLessonQuery, type GovernanceLessonState,
+  type GovernanceLessonSupersede, type GovernanceLessonVerification,
+} from "./governance.js";
