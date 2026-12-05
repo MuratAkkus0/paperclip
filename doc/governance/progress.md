@@ -613,8 +613,8 @@ Reviewer findings (no blocking, seven nits); all seven applied. No schema migrat
 | 2 Goal-driven operation | Done (committed `b307cf601`, `293ec7f49`) | `governance-objectives`, `governance-phase2`; demonstration scenario 1 |
 | 3 Organizational controls | Done (committed `df4777051`, `d3470dcb7`) | `governance-phase3a`, `governance-phase3b`, `governance-phase3b-continuity`, native regression suites; demonstration scenario 3 |
 | 4 Learning and self-improvement | Done (committed `095cd4869`) | `governance-phase4a`, `governance-phase4b`, `governance-phase4c`; demonstration scenario 5 |
-| 5 Organizational evolution | Done, **not committed** | `governance-phase5a`, `governance-phase5b`, `governance-phase5c`; demonstration scenario 4 |
-| Final deliverables | Done except the items in Remaining work, **not committed** | `governance-demonstration`, `governance-policy-example`, docs set, [final report](final-report.md) |
+| 5 Organizational evolution | Done, committed `4836e45f2` | `governance-phase5a`, `governance-phase5b`, `governance-phase5c`; demonstration scenario 4 |
+| Final deliverables | Done except the items in Remaining work, committed `4836e45f2` | `governance-demonstration`, `governance-policy-example`, docs set, [final report](final-report.md) |
 
 ## Remaining work
 

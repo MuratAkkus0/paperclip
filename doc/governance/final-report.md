@@ -107,11 +107,10 @@ Budget raises or company limit changes; permission or grant changes (including `
 - No browser smoke of the Phase 2–5 UI sections; UI is verified by typecheck only.
 - No dry-run preview of policy changes, no owner notifications, no searchable audit screen beyond History.
 - Several suites log `CONNECTION_ENDED` / failed queries at teardown from native wakes that outlive the test database; under full-suite load an occasional `socket hang up` or timing failure has been observed and passed on rerun (recorded in progress.md).
-- Phase 5 is not committed; `source-sdk-public-inputs.mjs --check` has to be run after the commit.
 
 ## 9. Remaining work
 
-1. Commit Phase 5 and the final increment, then run `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check`.
+1. Done: Phase 5 and the final increment are committed as `4836e45f2`; the source pin check passed (`changed: false`).
 2. Browser smoke of the Phase 2–5 settings sections.
 3. Trigger enable/disable kind, transfer with a native run stop, bulk transfer of a retiring agent's tasks.
 4. More hire adapters and AI-connection-bound model changes once the route-only logic is available as services.
