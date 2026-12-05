@@ -238,6 +238,46 @@ No upstream (native) file changed. Fork-owned changes only:
 
 The native approve route (`server/src/routes/approvals.ts`) is deliberately **not** patched: approving a governance card stays native Board behaviour (any Board actor with company access); governance enforces the owner rule at Apply. Native behaviour with governance Disabled is unchanged (only governance routes write the new row).
 
+## Spec section 14: policy dry-run preview
+
+Native (upstream) files touched only for registration and exports (already in the consolidated list): `server/src/routes/openapi.ts` (one `registerPath` for `POST …/governance/policy/preview`, worded so it does not outrank runner API searches) and `packages/shared/src/index.ts` (exports). No native service, route or schema behaviour changed; no migration.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/policy-preview.ts` (new) | Read-only `previewGovernancePolicy`: owner check, schema and reference validation, stale-revision check, field diff, mode/emergency effects, auto-apply, catalog, hire and protected-agent changes, affected requests, experiments and pending governed hires. | `governance-policy-preview.integration.test.ts`. |
+| `server/src/services/governance/policy.ts`, `request-invalidation.ts`, `hire-kinds.ts`, `experiments.ts` | Extracted so preview and save share one implementation: `governancePolicyReferenceIssues` (save refuses the first issue with the same 422), `selectStaleGovernanceRequests` (now ordered by creation; the save locks the same rows), `selectStaleGovernedHires` (ordered by apply time), `experimentPendingDecision`. Save behaviour unchanged. | All `governance-*` suites. |
+| `server/src/routes/governance.ts` | `POST …/governance/policy/preview` with the owner context; not wrapped in `audited` (a preview writes nothing, a refused one neither). | Preview suite; `openapi-routes`. |
+| `packages/shared/src/governance.ts` | `governancePolicyPreviewInputSchema` (candidate as a plain object so schema problems are returned as issues) and `governancePolicyPreviewSchema`. | Shared typecheck. |
+| `ui/src/components/GovernancePolicyEditor.tsx` (new), `GovernanceSettingsSection.tsx`, `ui/src/api/governance.ts` | Policy editor (JSON) with Preview changes; Save only for the exact previewed text and revision. | `GovernancePolicyEditor.test.tsx`; UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files. | All 603 pins equal `git hash-object`; run the sync with `--check` after commit. |
+
+## Spec section 14: searchable, filterable audit log
+
+Extends the existing history endpoint and service; no parallel route. Native (upstream) files touched only for documentation and exports (already in the consolidated list): `server/src/routes/openapi.ts` (the existing history `registerPath` description names the filters, the plugin actor type and the visible-only paging; the query schema is the shared one) and `packages/shared/src/index.ts` (exports). No native service, route or schema behaviour changed; no migration; the native activity route is not extended.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/history.ts` | Optional filters (actorType, actorId, action, entityType, entityId, agentId, outcome, q) applied in SQL before cursor pagination; q is a bounded, parameterized `ILIKE … ESCAPE` with `%`, `_` and `\` escaped; a visible-text check (displayed `summarizeForHistory` text, kind and state only when redacted) skips rows whose match relies on withheld or sanitized data, and the scan continues in batches until `limit + 1` visible entries so `nextCursor` and more-pages never depend on skipped rows (review fix F2). `actorType` also accepts `plugin` (activity rows only). Response echoes `filters`; rules gain `filters` and `filterPrivacy`. | `governance-history-filters.integration.test.ts`, `governance-phase5c`. |
+| `server/src/routes/governance.ts` | Passes the parsed filters; owner check still precedes query validation. | Same suites. |
+| `packages/shared/src/governance.ts` | Filter fields on `governanceHistoryQuerySchema` (strict, bounded, enum/uuid/regex validated), `filters` on `governanceHistorySchema`, `GovernanceHistoryFilters`. | Shared typecheck and build. |
+| `ui/src/components/GovernanceHistorySection.tsx`, `ui/src/api/governance.ts` | Filter toolbar on History (native `ToolbarSearch`, `NativeSelect`, `Input`, debounced), denied attempts shown with attempt and reason. | `GovernanceHistorySection.test.tsx`; UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files. | Equal `git hash-object`; run the sync with `--check` after commit. |
+
+## Spec sections 10, 13 and 14: owner notifications
+
+Native owner surfaces reviewed first: the "Needs you" attention feed (`server/src/services/attention.ts`) is a closed `AttentionSourceKind` union derived live from native rows, so a persisted governance source would change the shared union, eight `Record<AttentionSourceKind, …>` maps, decision retention and the UI card kit (about 20 upstream files); chat channels carry conversation messages; the plugin lifecycle inbox is for plugins. None was patched. Native (upstream) files touched only for registration (already in the consolidated list): `server/src/services/delivery-work-notifications.ts` (one queue name, `governanceNotifications: "governance-notifications"`), `server/src/index.ts` (one `pass("GovernanceNotifications", …)` registration with the same run gates as the other governance queues), `packages/db/src/schema/index.ts` and `packages/shared/src/index.ts` (exports).
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `packages/db/src/schema/governance_notifications.ts` (new), migration `0522` | Fork-owned table, unique on company, condition and subject; persisted observation start, last send and count. No foreign key to subjects. Additive. | `pnpm --filter @paperclipai/db build` (numbering, safety, compatibility). |
+| `server/src/services/governance/notifications.ts` (new) | Deterministic evaluator (company row lock, conditional send update, 24-hour cooldown, one-off events, resolve on clear), `governance.owner_notified` activity rows, read filter through native `decideReads`, background owner on `governance-notifications`. Silent while disabled. | `governance-notifications.integration.test.ts`. |
+| `server/src/services/governance/policy.ts`, `summary.ts` | Policy save notifies the new queue; the owner summary returns `notifications`. | All `governance-*` suites. |
+| `packages/shared/src/governance.ts` | `GOVERNANCE_NOTIFICATION_CONDITIONS`, `governanceNotificationSchema`, `notifications` on `governanceSummarySchema`. | Shared typecheck; `openapi-routes`. |
+| `ui/src/components/GovernancePhase2Sections.tsx` | Owner notifications list in the owner summary (native `Link`, `formatDateTime`; empty state labelled). | `GovernanceSummaryNotifications.test.tsx`; UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the changed shared files. | Equal `git hash-object`; run the sync with `--check` after commit. |
+
+On rebase, recheck that the provider-limit hold still records `providerLimitResume.state = not_requested` when automatic recovery gives up, and that `registerScopedDeadlineWork` still re-checks an entry at the `dueAt` its `check` returns.
+
 ## Consolidated list of native (upstream) files touched
 
 For a rebase, these are the files outside fork-owned governance modules that differ from the upstream merge `7b5e5df1a` (committed Phases 0–4 plus the uncommitted Phase 5 working tree). Everything under `server/src/services/governance/`, `server/src/routes/governance.ts`, `packages/shared/src/governance.ts`, `packages/db/src/schema/governance_*.ts`, `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `server/src/__tests__/governance-*.test.ts` and `doc/governance/` is fork-owned.
@@ -245,7 +285,7 @@ For a rebase, these are the files outside fork-owned governance modules that dif
 | Group | Files | Behaviour when governance is Disabled |
 | --- | --- | --- |
 | Registration and exports | `server/src/app.ts`, `server/src/index.ts`, `server/src/routes/openapi.ts`, `server/src/services/delivery-work-notifications.ts`, `packages/shared/src/index.ts`, `packages/db/src/schema/index.ts`, `ui/src/pages/CompanySettings.tsx` | Routes and queues exist; owner reads and agent proposals refuse; queues find nothing to do. |
-| Migrations | `packages/db/src/migrations/0515`–`0521` and snapshots `0517`–`0521`, `_journal.json` | Additive governance tables and columns only. |
+| Migrations | `packages/db/src/migrations/0515`–`0522` and snapshots `0518`–`0522`, `_journal.json` | Additive governance tables and columns only. |
 | Provider recovery (Phase 1) | `server/src/services/task-retry.ts`, `server/src/services/native-runtime/provider-limit-resume.ts` | One policy read at the Retry commit boundary; no stop, no grace, native behaviour. |
 | Objective notifications (Phase 2) | `server/src/services/issues.ts`, `server/src/services/goals.ts` | Notification only; the evaluator returns `policy_disabled`. |
 | Model helper export (Phase 2) | `server/src/services/company-skills.ts` | Same behaviour. |

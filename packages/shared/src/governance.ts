@@ -537,6 +537,36 @@ export const governanceSummaryDecisionSchema = z.object({
   requestId: z.uuid().nullable(),
 });
 
+/**
+ * Conditions where governance limits keep work from progressing and the owner is notified (spec 10 and 13).
+ * Deterministic: each is a rule over persisted native and governance state, never an LLM judgement.
+ */
+export const GOVERNANCE_NOTIFICATION_CONDITIONS = [
+  "provider_recovery_manual", "objective_planning_stalled", "experiment_decision_overdue",
+  "governed_hire_withdrawn", "governed_hire_drift", "auto_apply_cap_reached",
+] as const;
+export const governanceNotificationConditionSchema = z.enum(GOVERNANCE_NOTIFICATION_CONDITIONS);
+
+/** One open owner notification: deduplicated per company, condition and subject, resent at most once per cooldown. */
+export const governanceNotificationSchema = z.object({
+  id: z.uuid(),
+  condition: governanceNotificationConditionSchema,
+  severity: z.enum(["critical", "high", "medium", "low"]),
+  message: z.string(),
+  subject: z.object({ type: z.enum(["recovery_action", "goal", "experiment", "governance_request", "agent", "company"]), id: z.string() }),
+  issueId: z.uuid().nullable(),
+  goalId: z.uuid().nullable(),
+  agentId: z.uuid().nullable(),
+  observedSince: z.string().datetime(),
+  firstNotifiedAt: z.string().datetime(),
+  lastNotifiedAt: z.string().datetime(),
+  notifyCount: z.number().int().positive(),
+  /** When the condition, if still observed, is notified again; null for one-off events that are never resent. */
+  resendAfter: z.string().datetime().nullable(),
+});
+export type GovernanceNotificationCondition = z.infer<typeof governanceNotificationConditionSchema>;
+export type GovernanceNotification = z.infer<typeof governanceNotificationSchema>;
+
 export const governanceSummarySchema = z.object({
   generatedAt: z.string().datetime(),
   range: z.object({ from: z.string().datetime(), to: z.string().datetime() }),
@@ -576,6 +606,8 @@ export const governanceSummarySchema = z.object({
   decisions: z.array(governanceSummaryDecisionSchema),
   /** True when blocked work beyond the displayed rows may hold more pending decisions. */
   decisionsTruncated: z.boolean(),
+  /** Open owner notifications the caller may read (task-bound ones follow native issue read rules). */
+  notifications: z.array(governanceNotificationSchema),
 });
 
 export type GovernanceSummaryDecision = z.infer<typeof governanceSummaryDecisionSchema>;
@@ -982,13 +1014,31 @@ export const GOVERNANCE_HISTORY_MAX_DAYS = 31;
 export const GOVERNANCE_HISTORY_DEFAULT_DAYS = 7;
 export const GOVERNANCE_HISTORY_DEFAULT_LIMIT = 25;
 export const GOVERNANCE_HISTORY_MAX_LIMIT = 50;
+/** Longest free-text history search term. */
+export const GOVERNANCE_HISTORY_QUERY_MAX = 100;
+/** Recorded actor types (native activity_log actorType); plugin rows are activity only (e.g. plugin-managed hires). */
+export const GOVERNANCE_HISTORY_ACTOR_TYPES = ["user", "agent", "system", "plugin"] as const;
+export const GOVERNANCE_HISTORY_OUTCOMES = ["applied", "invalidated", "denied"] as const;
+
+const historyFilterText = (max: number) => z.string().trim().min(1).max(max);
 
 export const governanceHistoryQuerySchema = z.object({
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
-  /** Opaque cursor from a previous page's nextCursor. */
+  /** Opaque cursor from a previous page's nextCursor. Reuse it only with the same filters. */
   cursor: z.string().trim().min(1).max(200).optional(),
   limit: z.coerce.number().int().min(1).max(GOVERNANCE_HISTORY_MAX_LIMIT).optional(),
+  /** Audit-log filters (all optional, combined with AND). See the history `rules.filters` text for their exact meaning. */
+  actorType: z.enum(GOVERNANCE_HISTORY_ACTOR_TYPES).optional(),
+  actorId: historyFilterText(200).optional(),
+  /** Exact request kind (e.g. agent_set_model) or activity action (e.g. governance.request_denied). */
+  action: historyFilterText(100).regex(/^[a-z0-9_.]+$/, "Invalid action").optional(),
+  entityType: historyFilterText(64).regex(/^[a-z0-9_]+$/, "Invalid entity type").optional(),
+  entityId: historyFilterText(200).optional(),
+  agentId: z.uuid().optional(),
+  outcome: z.enum(GOVERNANCE_HISTORY_OUTCOMES).optional(),
+  /** Case-insensitive substring over action/kind, invalidation state and the reason/summary text. */
+  q: historyFilterText(GOVERNANCE_HISTORY_QUERY_MAX).optional(),
 }).strict();
 
 /** Kinds whose applied changes get a before/after measurement. */
@@ -1095,6 +1145,8 @@ export const governanceHistorySchema = z.object({
   generatedAt: z.string().datetime(),
   range: z.object({ from: z.string().datetime(), to: z.string().datetime() }),
   limit: z.number().int().positive(),
+  /** The filters applied to this page (absent keys were not filtered). */
+  filters: governanceHistoryQuerySchema.omit({ from: true, to: true, cursor: true, limit: true }).strict(),
   entries: z.array(governanceHistoryEntrySchema),
   nextCursor: z.string().nullable(),
   rules: z.record(z.string(), z.string()),
@@ -1137,6 +1189,7 @@ export const governanceRecommendationsSchema = z.object({
 
 export type GovernanceEvolutionPolicy = z.infer<typeof governanceEvolutionPolicySchema>;
 export type GovernanceHistoryQuery = z.infer<typeof governanceHistoryQuerySchema>;
+export type GovernanceHistoryFilters = Omit<GovernanceHistoryQuery, "from" | "to" | "cursor" | "limit">;
 export type GovernanceMeasurementWindow = z.infer<typeof governanceMeasurementWindowSchema>;
 export type GovernanceMeasurement = z.infer<typeof governanceMeasurementSchema>;
 export type GovernanceHistoryActivity = z.infer<typeof governanceHistoryActivitySchema>;
@@ -1145,3 +1198,110 @@ export type GovernanceHistoryEntry = z.infer<typeof governanceHistoryEntrySchema
 export type GovernanceHistory = z.infer<typeof governanceHistorySchema>;
 export type GovernanceRecommendation = z.infer<typeof governanceRecommendationSchema>;
 export type GovernanceRecommendations = z.infer<typeof governanceRecommendationsSchema>;
+
+/**
+ * Policy dry-run preview (spec section 14). The candidate policy is taken as a plain object so schema problems come
+ * back as validation issues instead of a 400. Nothing is written.
+ */
+export const governancePolicyPreviewInputSchema = z.object({
+  expectedRevision: z.number().int().min(0).max(2_147_483_646),
+  policy: z.record(z.string(), z.unknown()),
+}).strict();
+
+export const GOVERNANCE_POLICY_PREVIEW_ISSUE_CODES = [
+  "schema", "stale_revision", "unknown_protected_agents", "unknown_skill_keys",
+] as const;
+
+export const GOVERNANCE_POLICY_PREVIEW_EFFECTS = [
+  "governance_enabled", "governance_disabled", "observe_read_only", "emergency_stop_engaged", "emergency_stop_released",
+  "objectives_notified",
+] as const;
+
+const governancePolicyPreviewAgentSchema = z.object({ id: z.uuid(), name: z.string().nullable() });
+
+export const governancePolicyPreviewSchema = z.object({
+  currentRevision: z.number().int().nonnegative(),
+  expectedRevision: z.number().int().nonnegative(),
+  /** The revision a save would create. */
+  nextRevision: z.number().int().positive(),
+  /** True when a save of this candidate with this expectedRevision would be accepted now. */
+  valid: z.boolean(),
+  issues: z.array(z.object({
+    code: z.enum(GOVERNANCE_POLICY_PREVIEW_ISSUE_CODES),
+    path: z.string(),
+    message: z.string(),
+    details: z.record(z.string(), z.unknown()).optional(),
+  })),
+  /** The candidate as the server parses it; null when it fails the schema. */
+  policy: governancePolicySchema.nullable(),
+  /** Field-level differences from the current policy (dotted paths; arrays compared whole). */
+  changes: z.array(z.object({ path: z.string(), before: z.unknown(), after: z.unknown() })),
+  mode: z.object({
+    before: governanceModeSchema,
+    after: governanceModeSchema.nullable(),
+    emergencyStopBefore: z.boolean(),
+    emergencyStopAfter: z.boolean().nullable(),
+    effects: z.array(z.enum(GOVERNANCE_POLICY_PREVIEW_EFFECTS)),
+  }),
+  autoApply: z.object({
+    kindsAdded: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)),
+    kindsRemoved: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)),
+    /** Kinds that would apply without approval (Policy autonomy without the emergency stop). */
+    effectiveBefore: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)),
+    effectiveAfter: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)),
+    dailyLimitBefore: z.number().int().nullable(),
+    dailyLimitAfter: z.number().int().nullable(),
+  }),
+  catalog: z.object({
+    modelsAdded: z.array(governanceExperimentModelSchema),
+    modelsRemoved: z.array(governanceExperimentModelSchema),
+    skillsAdded: z.array(z.string()),
+    skillsRemoved: z.array(z.string()),
+    maxConcurrentBefore: z.number().int().nullable(),
+    maxConcurrentAfter: z.number().int().nullable(),
+  }),
+  hire: z.object({
+    disabledReasonBefore: z.enum(["hire_caps", "catalog"]).nullable(),
+    disabledReasonAfter: z.enum(["hire_caps", "catalog"]).nullable(),
+  }),
+  protectedAgents: z.object({ added: z.array(governancePolicyPreviewAgentSchema), removed: z.array(governancePolicyPreviewAgentSchema) }),
+  /** Open requests the save would close: exactly the selection the save uses. Empty when invalid. */
+  invalidatedRequests: z.array(z.object({
+    id: z.uuid(),
+    action: governanceRequestActionSchema,
+    origin: z.enum(["agent", "system"]),
+    targetType: z.string(),
+    targetId: z.uuid().nullable(),
+    approvalId: z.uuid().nullable(),
+    policyRevision: z.number().int().nonnegative(),
+    reason: z.enum(["policy_changed", "expired"]),
+    /** The request names a model or skill the candidate catalog no longer lists, so a re-proposal would be refused. */
+    catalogConflict: z.boolean(),
+  })),
+  /** Experiments the save would affect. Empty when invalid. */
+  experiments: z.array(z.object({
+    experimentId: z.uuid(),
+    agentId: z.uuid(),
+    state: governanceExperimentStateSchema,
+    /**
+     * start_request_closed: a proposal whose start request is closed (recorded as stopped);
+     * decision_refiled: a pending keep/rollback decision re-filed for the new revision, awaiting the owner;
+     * rollback_auto_apply_eligible: a pending rollback re-filed under Policy autonomy with experiment_rollback
+     *   pre-authorized; applied automatically when the candidate is still the agent's latest revision and the daily
+     *   automatic-apply limit allows, otherwise it awaits the owner;
+     * decision_paused: a pending decision not re-filed (Disabled, Observe or emergency stop);
+     * evaluation_paused: a running experiment whose evaluator is dormant (Disabled or emergency stop);
+     * catalog_only: unaffected now, but its candidate is outside the candidate catalog.
+     */
+    effect: z.enum(["start_request_closed", "decision_refiled", "rollback_auto_apply_eligible", "decision_paused", "evaluation_paused",
+      "catalog_only"]),
+    catalogConflict: z.boolean(),
+  })),
+  /** Governed hires still pending native approval that the save would withdraw (native rejectHire). Empty when invalid. */
+  staleHires: z.array(z.object({
+    requestId: z.uuid(), agentId: z.uuid(), agentName: z.string().nullable(), policyRevision: z.number().int().nonnegative(),
+  })),
+});
+
+export type GovernancePolicyPreviewInput = z.infer<typeof governancePolicyPreviewInputSchema>;
+export type GovernancePolicyPreview = z.infer<typeof governancePolicyPreviewSchema>;

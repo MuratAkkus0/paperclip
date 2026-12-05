@@ -3,7 +3,7 @@ import { heartbeatRuns, type Db } from "@paperclipai/db";
 import {
   governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSupersedeSchema,
   governanceHistoryQuerySchema, governanceObjectiveInputSchema, governancePerformanceQuerySchema, governanceRequestInputSchema, governanceStarterRoutineInstallSchema,
-  governanceStarterRoutineKeySchema, governanceSummaryQuerySchema, updateGovernancePolicySchema,
+  governanceStarterRoutineKeySchema, governanceSummaryQuerySchema, governancePolicyPreviewInputSchema, updateGovernancePolicySchema,
 } from "@paperclipai/shared";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import { badRequest, forbidden } from "../errors.js";
 import { recordGovernanceDenial } from "../services/governance/denials.js";
 import { validate } from "../middleware/validate.js";
 import { assertGovernanceOwner, getGovernancePolicy, listGovernancePolicies, saveGovernancePolicy } from "../services/governance/policy.js";
+import { previewGovernancePolicy } from "../services/governance/policy-preview.js";
 import { cancelGovernanceRecovery, listGovernanceRecovery } from "../services/governance/recovery.js";
 import { listGovernanceObjectives, saveGovernanceObjective } from "../services/governance/objectives.js";
 import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest } from "../services/governance/requests.js";
@@ -25,7 +26,7 @@ import {
 } from "../services/governance/lessons.js";
 import type { AuthorizationActor } from "../services/authorization.js";
 import { getGovernanceOwnerSummary, resolveGovernanceSummaryRange } from "../services/governance/summary.js";
-import { getGovernanceHistory, resolveGovernanceHistoryRange } from "../services/governance/history.js";
+import { getGovernanceHistory, pickGovernanceHistoryFilters, resolveGovernanceHistoryRange } from "../services/governance/history.js";
 import { getGovernanceRecommendations } from "../services/governance/recommendations.js";
 import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
 import { heartbeatService } from "../services/heartbeat.js";
@@ -86,6 +87,12 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     const owner = ownerContext(req);
     res.json(await saveGovernancePolicy(db, { ...req.body, ...owner }));
   }));
+
+  // Dry-run of a policy save: same owner check, no writes and no audit row (a refused preview changes nothing either).
+  router.post("/companies/:companyId/governance/policy/preview", validate(governancePolicyPreviewInputSchema), async (req, res) => {
+    const owner = ownerContext(req);
+    res.json(await previewGovernancePolicy(db, { ...req.body, ...owner }));
+  });
 
   router.get("/companies/:companyId/governance/revisions", async (req, res) => {
     const { companyId, userId } = ownerContext(req);
@@ -289,7 +296,7 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     const range = resolveGovernanceHistoryRange(query.data);
     const { policy } = await getGovernancePolicy(db, companyId);
     res.json(await getGovernanceHistory(db, companyId, req.actor as AuthorizationActor, policy,
-      { ...range, cursor: query.data.cursor, limit: query.data.limit }));
+      { ...range, cursor: query.data.cursor, limit: query.data.limit, filters: pickGovernanceHistoryFilters(query.data) }));
   });
 
   router.get("/companies/:companyId/governance/recommendations", async (req, res) => {

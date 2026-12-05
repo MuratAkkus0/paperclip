@@ -38,7 +38,7 @@
  * Native model lists are read before the transaction (prepare), never under the company lock.
  */
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import {
   agents, approvals, companyMemberships, companySkills, governancePolicyRevisions, governanceRequests, type Db,
 } from "@paperclipai/db";
@@ -290,6 +290,21 @@ async function activeOwnerOrNull(db: Db, companyId: string, userId: string | nul
 }
 
 /**
+ * Governed hires a sweep at policy `revision` withdraws: applied worker_hire requests of another revision whose agent
+ * is still pending native approval, or whose withdrawal was started and not finished. Shared by
+ * withdrawStaleGovernedHires and the policy dry-run preview so both name the same hires.
+ */
+export async function selectStaleGovernedHires(db: Pick<Db, "select">, companyId: string, revision: number) {
+  return db.select({ requestId: governanceRequests.id, agentId: agents.id, agentName: agents.name, policyRevision: governanceRequests.policyRevision })
+    .from(governanceRequests).innerJoin(agents, and(eq(agents.companyId, companyId), eq(agents.id, governanceRequests.targetId)))
+    .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.action, "worker_hire"), isNotNull(governanceRequests.appliedAt),
+      ne(governanceRequests.policyRevision, revision),
+      or(eq(agents.status, "pending_approval"),
+        sql`(${governanceRequests.applyResult} ? 'withdrawing') and not (${governanceRequests.applyResult} ? 'withdrawn')`)))
+    .orderBy(asc(governanceRequests.appliedAt), asc(governanceRequests.id));
+}
+
+/**
  * Reject governed hires still pending native approval whose worker_hire was applied under an older policy
  * revision (every policy save closes open governance requests). Uses the native lifecycle rejectHire on the
  * root connection. The rejection is credited to the owner who authorized the current policy revision (the
@@ -309,12 +324,7 @@ export async function withdrawStaleGovernedHires(db: Db, companyId: string, trig
     .from(governancePolicyRevisions)
     .where(eq(governancePolicyRevisions.companyId, companyId)).orderBy(desc(governancePolicyRevisions.revision)).limit(1);
   const revision = latest?.revision ?? 0;
-  const stale = await db.select({ requestId: governanceRequests.id, agentId: agents.id, policyRevision: governanceRequests.policyRevision })
-    .from(governanceRequests).innerJoin(agents, and(eq(agents.companyId, companyId), eq(agents.id, governanceRequests.targetId)))
-    .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.action, "worker_hire"), isNotNull(governanceRequests.appliedAt),
-      ne(governanceRequests.policyRevision, revision),
-      or(eq(agents.status, "pending_approval"),
-        sql`(${governanceRequests.applyResult} ? 'withdrawing') and not (${governanceRequests.applyResult} ? 'withdrawn')`)));
+  const stale = await selectStaleGovernedHires(db, companyId, revision);
   if (!stale.length) return 0;
   const authorizedBy = latest?.authorizedBy ?? null;
   const decidedBy = (await activeOwnerOrNull(db, companyId, authorizedBy)) ?? triggeredBy;

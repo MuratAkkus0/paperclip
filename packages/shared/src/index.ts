@@ -3235,6 +3235,11 @@ export {
   governanceSummaryDecisionSchema,
   governanceSummaryQuerySchema,
   governanceSummarySchema,
+  GOVERNANCE_NOTIFICATION_CONDITIONS,
+  governanceNotificationConditionSchema,
+  governanceNotificationSchema,
+  type GovernanceNotification,
+  type GovernanceNotificationCondition,
   governanceTimerHeartbeatClassSchema,
   type GovernanceCapabilities,
   type GovernanceCapability,
@@ -3278,6 +3283,7 @@ export {
 export {
   GOVERNANCE_EVOLUTION_DEFAULT_WINDOW_DAYS, GOVERNANCE_EVOLUTION_EXCLUSION_HOURS, GOVERNANCE_EVOLUTION_MAX_WINDOW_DAYS,
   GOVERNANCE_HISTORY_DEFAULT_DAYS, GOVERNANCE_HISTORY_DEFAULT_LIMIT, GOVERNANCE_HISTORY_MAX_DAYS, GOVERNANCE_HISTORY_MAX_LIMIT,
+  GOVERNANCE_HISTORY_ACTOR_TYPES, GOVERNANCE_HISTORY_OUTCOMES, GOVERNANCE_HISTORY_QUERY_MAX, type GovernanceHistoryFilters,
   GOVERNANCE_MEASURED_ACTIONS, GOVERNANCE_RECOMMENDATION_KINDS,
   governanceEvolutionPolicySchema, governanceHistoryActivitySchema, governanceHistoryEntrySchema, governanceHistoryQuerySchema,
   governanceHistoryRequestSchema, governanceHistorySchema, governanceMeasurementSchema, governanceMeasurementWindowSchema,
@@ -3285,4 +3291,8 @@ export {
   type GovernanceEvolutionPolicy, type GovernanceHistory, type GovernanceHistoryActivity, type GovernanceHistoryEntry,
   type GovernanceHistoryQuery, type GovernanceHistoryRequest, type GovernanceMeasurement, type GovernanceMeasurementWindow,
   type GovernanceRecommendation, type GovernanceRecommendations,
+} from "./governance.js";
+export {
+  GOVERNANCE_POLICY_PREVIEW_EFFECTS, GOVERNANCE_POLICY_PREVIEW_ISSUE_CODES, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema,
+  type GovernancePolicyPreview, type GovernancePolicyPreviewInput,
 } from "./governance.js";

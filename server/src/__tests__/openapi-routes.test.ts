@@ -1416,6 +1416,10 @@ describe("openapi routes", () => {
     expect(spec.paths[`${base}/agent-lessons`].post["x-paperclip-authorization"]).toEqual({ actor: "agent", heartbeatBound: true });
     expect(spec.paths[`${base}/lessons/{lessonId}/supersede`].post["x-paperclip-authorization"])
       .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
+    // The policy dry-run preview is an owner route like the policy save.
+    expect(Object.keys(spec.paths[`${base}/policy/preview`])).toEqual(["post"]);
+    expect(spec.paths[`${base}/policy/preview`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
     // Phase 5C history and recommendations are read-only owner routes.
     for (const suffix of ["history", "recommendations"]) {
       expect(Object.keys(spec.paths[`${base}/${suffix}`])).toEqual(["get"]);

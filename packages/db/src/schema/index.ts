@@ -319,6 +319,7 @@ export { boardEvents, scheduledBoardPosts, issueBatchIdempotencyKeys } from "./h
 export { governancePolicyRevisions } from "./governance_policy_revisions.js";
 export { governanceRequests } from "./governance_requests.js";
 export { governanceObjectives } from "./governance_objectives.js";
+export { governanceNotifications } from "./governance_notifications.js";
 export {
   governanceAgentRetirements,
   type GovernanceAgentRetirementState,

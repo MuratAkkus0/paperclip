@@ -1,4 +1,4 @@
-import { and, eq, isNull, lte, ne, or } from "drizzle-orm";
+import { and, asc, eq, isNull, lte, ne, or } from "drizzle-orm";
 import { governanceRequests, type Db } from "@paperclipai/db";
 import { approvalRecords } from "../approvals.js";
 
@@ -24,19 +24,34 @@ export async function invalidateGovernanceRequest(tx: Transaction, row: { id: st
 }
 
 /**
- * Close open requests that can no longer be applied because the policy
- * revision moved or they expired. Called under the company lock by policy
- * saves (every policy save closes all open requests) and by request reads.
+ * The open requests that can no longer be applied at `currentRevision`, and why. The one selection shared by
+ * invalidateStaleGovernanceRequests (which locks the rows) and the policy dry-run preview (which only reads), so a
+ * preview names exactly the requests a save closes.
  */
-export async function invalidateStaleGovernanceRequests(tx: Transaction, companyId: string, currentRevision: number, now = new Date()) {
-  const rows = await tx.select({
+export async function selectStaleGovernanceRequests(db: Pick<Db, "select">, companyId: string, currentRevision: number,
+  options: { now?: Date; lock?: boolean } = {}) {
+  const now = options.now ?? new Date();
+  const query = db.select({
     id: governanceRequests.id, companyId: governanceRequests.companyId, approvalId: governanceRequests.approvalId,
     policyRevision: governanceRequests.policyRevision,
   }).from(governanceRequests).where(and(
     eq(governanceRequests.companyId, companyId), isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt),
     or(ne(governanceRequests.policyRevision, currentRevision), lte(governanceRequests.expiresAt, now)),
-  )).for("update");
+  )).orderBy(asc(governanceRequests.createdAt), asc(governanceRequests.id));
+  const rows = await (options.lock ? query.for("update") : query);
+  return rows.map(row => ({
+    ...row, reason: (row.policyRevision !== currentRevision ? "policy_changed" : "expired") as GovernanceInvalidationReason,
+  }));
+}
+
+/**
+ * Close open requests that can no longer be applied because the policy
+ * revision moved or they expired. Called under the company lock by policy
+ * saves (every policy save closes all open requests) and by request reads.
+ */
+export async function invalidateStaleGovernanceRequests(tx: Transaction, companyId: string, currentRevision: number, now = new Date()) {
+  const rows = await selectStaleGovernanceRequests(tx, companyId, currentRevision, { now, lock: true });
   for (const row of rows)
-    await invalidateGovernanceRequest(tx, row, row.policyRevision !== currentRevision ? "policy_changed" : "expired");
+    await invalidateGovernanceRequest(tx, row, row.reason);
   return rows.length;
 }

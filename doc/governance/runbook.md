@@ -33,7 +33,10 @@ For owners and operators of a Paperclip instance running this fork. Feature desc
 | Apply an approved proposal | **Governance requests → Apply approved request** | Must be the owner who approved. 409 means the target or policy changed; the request is closed and the agent must propose again. |
 | Apply a system recommendation | **Governance requests → Apply recommendation** | Experiment keep or rollback. Expires after 24 hours and is re-filed. |
 | Review the week | **Owner summary**, **History**, **Recommendations** | Read-only. Unknown cost is shown as unknown, never zero. |
+| React to an owner notification | **Owner summary → Owner notifications** (links to the task, goal or agent) | Fix the cause natively or through governance (manual Retry, raise the objective's planning limit or choose another planner, apply the experiment decision, resubmit a withdrawn hire, correct a drifted worker, wait for or raise the automatic apply limit). The entry disappears at the next evaluation (within 15 minutes) after the condition clears, and at once when governance is disabled. An empty list means no notification was sent for a current limit, not that nothing is blocked: conditions inside their wait period (2 hours for a stalled objective), tasks you cannot read and limits that began since the last check are not shown. A still-present condition is repeated at most every 24 hours; restarts do not resend. |
+| Audit who did what | **History** search and filters (actor, kind or action, entity, agent, outcome **Denied attempts**) | Owner-only, read-only, company-scoped; hidden task details are never matched and never change how many entries a page shows or whether **Load older entries** appears. A filtered page is full unless it is the last; search matches the reason and summary text as displayed (up to 300 characters). |
 | Check coverage | **Organization → Coverage** | Lists native paths that bypass governance (for example worker creation while Board approval for new agents is off). |
+| Check a policy change before saving | **Policy editor → Preview changes** (or `POST /api/companies/{companyId}/governance/policy/preview` with the candidate and the current revision) | Shows validation problems, changed fields, mode and emergency-stop effects, automatic apply and catalog changes, protected agents, and the open requests, experiments and pending governed hires the save would close, re-file or withdraw. A rollback marked "applied automatically if …" may be applied by the save without the owner (Policy autonomy with `experiment_rollback` pre-authorized); remove that kind first to keep it for the owner. Writes nothing. **Save policy** is offered only for the exact text and revision previewed; edit or a newer revision needs a new preview. Requests filed after the preview are also closed by the save. |
 
 ## 4. Emergency procedures
 
@@ -83,11 +86,14 @@ Run from the repository root unless noted. All server suites use a disposable em
 cd server && npx vitest run src/__tests__/governance- src/__tests__/openapi-routes.test.ts \
   src/services/native-runtime/runner-api-reference.test.ts \
   src/services/native-runtime/native-provider-limit-cooldown.integration
+cd ui && npx vitest run src/components/Governance   # jsdom component tests
 pnpm --filter @paperclipai/shared typecheck
 pnpm --filter @paperclipai/server typecheck
 pnpm --filter @paperclipai/ui typecheck
 pnpm --filter @paperclipai/db build        # after schema changes
 node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check   # after commit
 ```
+
+Browser smoke of the settings sections: never point it at a live service or a real data directory. Start a throwaway instance with the e2e bootstrap, for example `TMPDIR=<scratch>/tmp PORT=3197 PAPERCLIP_HOME=<scratch>/home PAPERCLIP_INSTANCE_ID=govsmoke PAPERCLIP_CONFIG=<scratch>/home/instances/govsmoke/config.json PAPERCLIP_DEPLOYMENT_MODE=local_trusted PAPERCLIP_BIND=loopback PAPERCLIP_UI_DEV_MIDDLEWARE=true PAPERCLIP_E2E_BUILD_UI=0 HEARTBEAT_SCHEDULER_ENABLED=false node cli/node_modules/tsx/dist/cli.mjs tests/e2e/start-e2e-server.ts` (any `PAPERCLIP_*_SECRET` you set must be at least 32 characters), seed a company through the public API, open `http://127.0.0.1:3197/<PREFIX>/company/settings`, and stop it with SIGTERM (the embedded database and its data directory are removed). The last run and its findings are in [progress.md](progress.md#browser-smoke-f4-phase-25-settings-sections).
 
 The demonstration suite alone: `cd server && npx vitest run src/__tests__/governance-demonstration.integration.test.ts`. Log lines such as `CONNECTION_ENDED`, `queued heartbeat execution failed` or a failed `agent_instruction_working_copies` query after the suite finishes come from native wakes that run after the test database closed; they do not fail the suite.

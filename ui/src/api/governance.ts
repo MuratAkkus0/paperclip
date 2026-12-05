@@ -1,5 +1,5 @@
 import type {
-  GovernanceCapabilities, GovernanceExperiment, GovernanceHistory, GovernanceRecommendations, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyRevision,
+  GovernanceCapabilities, GovernanceExperiment, GovernanceHistory, GovernanceHistoryFilters, GovernanceRecommendations, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyPreview, GovernancePolicyRevision,
   GovernanceRequest, GovernanceRecoveryIncident, GovernanceRetirement, GovernanceStarterRoutine, GovernanceStarterRoutineInstall,
   GovernanceStarterRoutineInstalled, GovernanceStarterRoutineKey, GovernanceSummary,
 } from "@paperclipai/shared";
@@ -20,6 +20,9 @@ export const governanceApi = {
   get: (companyId: string) => api.get<GovernancePolicyRevision>(governancePath(companyId)),
   save: (companyId: string, expectedRevision: number, policy: GovernancePolicy) =>
     api.patch<GovernancePolicyRevision>(governancePath(companyId), { expectedRevision, policy }),
+  /** Dry run of save: validation, field changes and the requests, experiments and hires the save would affect. Writes nothing. */
+  previewPolicy: (companyId: string, expectedRevision: number, policy: Record<string, unknown>) =>
+    api.post<GovernancePolicyPreview>(`${governancePath(companyId)}/policy/preview`, { expectedRevision, policy }),
   recovery: (companyId: string) => api.get<GovernanceRecoveryIncident[]>(`${governancePath(companyId)}/recovery`),
   objectives: (companyId: string) => api.get<GovernanceObjective[]>(`${governancePath(companyId)}/objectives`),
   saveObjective: (companyId: string, goalId: string, input: GovernanceObjectiveInput) =>
@@ -49,7 +52,7 @@ export const governanceApi = {
   rejectLesson: (companyId: string, lessonId: string, reason: string) =>
     api.post<GovernanceLesson>(`${governancePath(companyId)}/lessons/${lessonId}/reject`, { reason }),
   summary: (companyId: string) => api.get<GovernanceSummary>(`${governancePath(companyId)}/summary`),
-  history: (companyId: string, query: { from?: string; to?: string; cursor?: string; limit?: number } = {}) => {
+  history: (companyId: string, query: { from?: string; to?: string; cursor?: string; limit?: number } & GovernanceHistoryFilters = {}) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
     const search = params.toString();

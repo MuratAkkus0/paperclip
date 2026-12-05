@@ -1,5 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
-import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
+import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -14437,6 +14437,13 @@ registry.registerPath({ method: "patch", path: governancePath, tags: ["companies
   request: { params: governanceParams, body: jsonBody(updateGovernancePolicySchema) },
   responses: { 200: r.ok(governancePolicyRevisionSchema), 400: r.badRequest, 401: r.unauthorized,
     403: r.forbidden, 409: r.conflict, 422: r.unprocessable } });
+registry.registerPath({ method: "post", path: governancePath + "/policy/preview", tags: ["companies"],
+  summary: "Preview a governance policy change without saving it",
+  description: "Requires an authenticated company owner session. Read-only dry run of the policy save: validation issues, field changes, "
+    + "mode and emergency stop effects, automatic apply and catalog changes, and the open requests, experiments and pending governed hires "
+    + "the save would close, re-file or withdraw. Writes nothing.",
+  request: { params: governanceParams, body: jsonBody(governancePolicyPreviewInputSchema) },
+  responses: { 200: r.ok(governancePolicyPreviewSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound } });
 registry.registerPath({ method: "post", path: governancePath + "/recovery/{actionId}/cancel", tags: ["companies"],
   summary: "Cancel pending automatic provider recovery", description: "Requires an authenticated company owner session and access to the affected task.",
   request: { params: governanceParams.extend({ actionId: z.string().uuid() }) },
@@ -14583,7 +14590,12 @@ registry.registerPath({ method: "get", path: governancePath + "/history", tags: 
     + "(default the last 7), newest first with cursor pagination. Joins governance requests with relevant native activity. Applied "
     + "structural changes carry a before/after measurement from the performance registry: equal windows split at the native change point, "
     + "sample sizes and Wilson intervals, insufficient_sample below the minimum, no cost delta when either side's cost is incomplete, and "
-    + "a confounded flag. Entries referencing tasks the caller cannot read are redacted.",
+    + "a confounded flag. Entries referencing tasks the caller cannot read are redacted. Searchable audit log: optional filters "
+    + "actorType (user, agent, system, plugin; plugin rows are activity only), actorId, action (exact kind or activity action), "
+    + "entityType, entityId, agentId, outcome (applied, invalidated, denied; denied lists governance.request_denied rows) and q "
+    + "(case-insensitive substring of the action/kind, state and the reason/summary text as displayed, at most 100 characters), "
+    + "combined with AND before pagination. Filters never match withheld data, and rows matching only on withheld data never "
+    + "affect the page size or nextCursor.",
   request: { params: governanceParams, query: governanceHistoryQuerySchema },
   responses: { 200: r.ok(governanceHistorySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
 registry.registerPath({ method: "get", path: governancePath + "/recommendations", tags: ["companies"],

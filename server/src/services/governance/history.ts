@@ -7,6 +7,10 @@
  * agent.config_rolled_back, agent.skills_synced, agent.hire_created, approval.*). The native activity
  * route is not extended.
  *
+ * Audit-log filters (spec section 14): actor type/id, action/kind, entity type/id, agent, outcome (applied, invalidated,
+ * denied) and a bounded, parameterized ILIKE text search, applied in SQL before cursor pagination. Refused writes appear as
+ * governance.request_denied activity rows. Filters never match on data an entry withholds (see GOVERNANCE_HISTORY_RULES).
+ *
  * Each applied structural change (agent_set_model, agent_set_skills, routine schedule/pause/resume,
  * soft retirement, hire activation) carries a before/after measurement computed by the Phase 4A
  * performance registry (no duplicate run or cost SQL): equal-length windows split at the native change
@@ -17,19 +21,20 @@
  * confounded when another configuration revision or governed change (task transfers included) landed
  * anywhere from the start of the before window to the end of the after window, exclusion gaps included.
  */
-import { and, desc, eq, gte, inArray, isNotNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import {
   activityLog, agentConfigRevisions, approvals, governanceRequests, issueApprovals, issues, routineRevisions, routines, type Db,
 } from "@paperclipai/db";
 import {
   GOVERNANCE_EVOLUTION_DEFAULT_WINDOW_DAYS, GOVERNANCE_EVOLUTION_EXCLUSION_HOURS, GOVERNANCE_HISTORY_DEFAULT_DAYS,
   GOVERNANCE_HISTORY_DEFAULT_LIMIT, GOVERNANCE_HISTORY_MAX_DAYS, GOVERNANCE_MEASURED_ACTIONS, GOVERNANCE_PERFORMANCE_DEFAULT_MIN_SAMPLE,
-  type GovernanceHistory, type GovernanceHistoryActivity, type GovernanceHistoryEntry, type GovernanceHistoryRequest,
+  type GovernanceHistory, type GovernanceHistoryActivity, type GovernanceHistoryEntry, type GovernanceHistoryFilters, type GovernanceHistoryRequest,
   type GovernanceMeasurement, type GovernanceMeasurementWindow, type GovernancePolicy,
 } from "@paperclipai/shared";
 import { badRequest } from "../../errors.js";
 import { sanitizeRecord } from "../../redaction.js";
 import { authorizationService, type AuthorizationActor } from "../authorization.js";
+import { GOVERNANCE_DENIED_ACTION } from "./denials.js";
 import { mergeWindow } from "./experiments.js";
 import { getGovernancePerformanceWithIssues } from "./performance.js";
 
@@ -38,6 +43,8 @@ const DAY_MS = 24 * HOUR_MS;
 /** Requests expire 24 hours after creation (requests.ts); 2 days bounds the created_at index scan with slack. */
 const REQUEST_LIFETIME_BOUND_MS = 2 * DAY_MS;
 const RELATED_ACTIVITY_LIMIT = 500;
+/** Largest batch the filtered scan reads per round while it looks for limit + 1 visible entries. */
+const SCAN_BATCH_MAX = 500;
 const STRING_MAX = 300;
 const ARRAY_MAX = 50;
 const DEPTH_MAX = 4;
@@ -83,7 +90,107 @@ export const GOVERNANCE_HISTORY_RULES: Record<string, string> = {
     + "inferred) to another revision in the after window or to the post-change revision in the before window (revision_mismatch). "
     + "Confounded deltas are still reported but are not attributable to this change alone: deltaWithheld contains confounded.",
   hire: "A hire has no before window (no_baseline); the after window still reports what the new worker did.",
+  filters: "Optional audit-log filters, combined with AND, applied in the database before pagination (parameterized; the cursor "
+    + "keeps working with the same filters). actorType/actorId: on activity rows the recorded actor; on requests the proposer "
+    + "(origin agent: type agent, id the agent; origin system: type system, no id) or the applier (type user or system, id "
+    + "appliedBy.id), either party matching both given values. action: the exact request kind or activity action. entityType/"
+    + "entityId: the request target (target.type, target id or recovery incident id) or the activity entity. agentId: requests "
+    + "of that agent (agentId column) or targeting it; activity rows recorded for it, by it as actor, or about it as entity. "
+    + "outcome: applied or invalidated keeps request entries only; denied keeps governance.request_denied rows only. q: "
+    + "case-insensitive substring of the action/kind, the request state, and the reason/summary text (params.reason, "
+    + "params.summary; details.summary, details.reason, details.attempt) as displayed: reason/summary text is matched up to "
+    + "the same 300-character cut the entry shows. actorType plugin selects activity rows recorded by a plugin (for example "
+    + "plugin-managed hires); no request has a plugin proposer or applier.",
+  filterPrivacy: "Filters never reveal withheld data: on a redacted entry q matches only the action/kind and state, and entityId "
+    + "never matches a withheld task id; credential-shaped text removed by the sanitizer is never matched. Rows that match "
+    + "only on withheld text are skipped before the page is cut: the scan continues until limit entries the caller may see "
+    + "are found, and nextCursor and whether more pages exist depend on visible entries only.",
 };
+
+/** The filter keys of a history query, in a fixed order. */
+const FILTER_KEYS = ["actorType", "actorId", "action", "entityType", "entityId", "agentId", "outcome", "q"] as const;
+
+export function pickGovernanceHistoryFilters(input: Partial<Record<string, unknown>>): GovernanceHistoryFilters {
+  const out: Record<string, unknown> = {};
+  for (const key of FILTER_KEYS) if (input[key] !== undefined) out[key] = input[key];
+  return out as GovernanceHistoryFilters;
+}
+
+/** ILIKE pattern for a literal substring: the LIKE wildcards and the escape character are escaped. */
+function containsPattern(term: string) {
+  return `%${term.replace(/[\\%_]/g, char => `\\${char}`)}%`;
+}
+
+function ilike(expr: SQL, pattern: string) {
+  return sql`coalesce(${expr}, '') ilike ${pattern} escape '\\'`;
+}
+
+const requestStateSql = sql`case when ${governanceRequests.appliedAt} is not null then 'applied'
+  else coalesce(${governanceRequests.applyResult} ->> 'invalidated', 'invalidated') end`;
+
+/** Database conditions for request entries; null when the filters exclude every request. */
+function requestFilterConditions(filters: GovernanceHistoryFilters): SQL[] | null {
+  const parts: SQL[] = [];
+  const { actorType: type, actorId: id } = filters;
+  // Requests are proposed by agents or the system and applied by users or the system; never by a plugin.
+  if (type === "plugin") return null;
+  if (type || id) {
+    const proposer = type === undefined || type === "agent"
+      ? and(eq(governanceRequests.origin, "agent"), id ? sql`${governanceRequests.agentId}::text = ${id}` : undefined)
+      : type === "system" && !id ? eq(governanceRequests.origin, "system") : undefined;
+    const applier = type === "agent" ? undefined : and(isNotNull(governanceRequests.appliedAt),
+      type ? sql`coalesce(${governanceRequests.appliedByType}, 'user') = ${type}` : undefined,
+      id ? sql`coalesce(${governanceRequests.appliedById}, 'unknown') = ${id}` : undefined);
+    const either = or(proposer, applier);
+    if (!either) return null;
+    parts.push(either);
+  }
+  if (filters.action) parts.push(sql`${governanceRequests.action} = ${filters.action}`);
+  if (filters.entityType) parts.push(eq(governanceRequests.targetType, filters.entityType));
+  if (filters.entityId) parts.push(sql`coalesce(${governanceRequests.targetId}, ${governanceRequests.incidentId})::text = ${filters.entityId}`);
+  if (filters.agentId) parts.push(or(eq(governanceRequests.agentId, filters.agentId),
+    and(eq(governanceRequests.targetType, "agent"), eq(governanceRequests.targetId, filters.agentId)))!);
+  if (filters.outcome === "denied") return null;
+  if (filters.outcome === "applied") parts.push(isNotNull(governanceRequests.appliedAt));
+  if (filters.outcome === "invalidated") parts.push(isNull(governanceRequests.appliedAt));
+  if (filters.q) {
+    const pattern = containsPattern(filters.q);
+    parts.push(or(ilike(sql`${governanceRequests.action}`, pattern), ilike(requestStateSql, pattern),
+      ilike(sql`${governanceRequests.params} ->> 'reason'`, pattern), ilike(sql`${governanceRequests.params} ->> 'summary'`, pattern))!);
+  }
+  return parts;
+}
+
+/** Database conditions for activity entries; null when the filters exclude every activity row. */
+function activityFilterConditions(filters: GovernanceHistoryFilters): SQL[] | null {
+  if (filters.outcome === "applied" || filters.outcome === "invalidated") return null;
+  const parts: SQL[] = [];
+  if (filters.actorType) parts.push(eq(activityLog.actorType, filters.actorType));
+  if (filters.actorId) parts.push(eq(activityLog.actorId, filters.actorId));
+  if (filters.action) parts.push(eq(activityLog.action, filters.action));
+  if (filters.entityType) parts.push(eq(activityLog.entityType, filters.entityType));
+  if (filters.entityId) parts.push(eq(activityLog.entityId, filters.entityId));
+  if (filters.agentId) parts.push(or(eq(activityLog.agentId, filters.agentId),
+    and(eq(activityLog.actorType, "agent"), eq(activityLog.actorId, filters.agentId)),
+    and(eq(activityLog.entityType, "agent"), eq(activityLog.entityId, filters.agentId)))!);
+  if (filters.outcome === "denied") parts.push(eq(activityLog.action, GOVERNANCE_DENIED_ACTION));
+  if (filters.q) {
+    const pattern = containsPattern(filters.q);
+    parts.push(or(ilike(sql`${activityLog.action}`, pattern), ilike(sql`${activityLog.details} ->> 'summary'`, pattern),
+      ilike(sql`${activityLog.details} ->> 'reason'`, pattern), ilike(sql`${activityLog.details} ->> 'attempt'`, pattern))!);
+  }
+  return parts;
+}
+
+/**
+ * Text q may match on an entry: exactly what the entry displays (sanitized and cut by summarizeForHistory), and only the
+ * kind and state when redacted.
+ */
+function visibleSearchText(fields: string[], free: Record<string, unknown>, redacted: boolean) {
+  const texts = [...fields];
+  if (!redacted) for (const value of Object.values(summarizeForHistory(free) as Record<string, unknown>)) if (typeof value === "string") texts.push(value);
+  return texts.map(text => text.toLowerCase());
+}
 
 type RequestRow = typeof governanceRequests.$inferSelect;
 type ActivityRow = typeof activityLog.$inferSelect;
@@ -408,77 +515,121 @@ function resultSummary(request: RequestRow) {
  * never closes stale requests or withdraws approval cards.
  */
 export async function getGovernanceHistory(db: Db, companyId: string, actor: AuthorizationActor, policy: GovernancePolicy,
-  input: { from: Date; to: Date; cursor?: string; limit?: number; now?: Date }): Promise<GovernanceHistory> {
+  input: { from: Date; to: Date; cursor?: string; limit?: number; now?: Date; filters?: GovernanceHistoryFilters }): Promise<GovernanceHistory> {
   const now = input.now ?? new Date();
   const limit = input.limit ?? GOVERNANCE_HISTORY_DEFAULT_LIMIT;
   const cursor = decodeCursor(input.cursor);
   const fromIso = input.from.toISOString(), toIso = input.to.toISOString();
+  const filters = pickGovernanceHistoryFilters(input.filters ?? {});
+  const requestFilters = requestFilterConditions(filters);
+  const activityFilters = activityFilterConditions(filters);
 
   const requestAt = sql`coalesce(${governanceRequests.appliedAt}, least(${governanceRequests.invalidatedAt}, ${governanceRequests.expiresAt}))`;
   const requestMicros = sql<string>`floor(extract(epoch from ${requestAt}) * 1000000)::bigint::text`;
   const activityMicros = sql<string>`floor(extract(epoch from ${activityLog.createdAt}) * 1000000)::bigint::text`;
   const actionFilter = or(sql`${activityLog.action} like 'governance.%'`, sql`${activityLog.action} like 'approval.%'`,
     inArray(activityLog.action, NATIVE_ACTIONS));
-  const [requestRows, activityRows] = await Promise.all([
-    db.select({ request: governanceRequests, micros: requestMicros }).from(governanceRequests).where(and(
-      eq(governanceRequests.companyId, companyId),
-      // created_at index bound: an entry's time is at most a request lifetime after its creation.
-      gte(governanceRequests.createdAt, new Date(input.from.getTime() - REQUEST_LIFETIME_BOUND_MS)), lt(governanceRequests.createdAt, input.to),
-      or(isNotNull(governanceRequests.appliedAt), isNotNull(governanceRequests.invalidatedAt)),
-      sql`${requestAt} >= ${fromIso}::timestamptz and ${requestAt} < ${toIso}::timestamptz`,
-      cursor ? sql`(floor(extract(epoch from ${requestAt}) * 1000000)::bigint, ${governanceRequests.id}) < (${cursor.micros.toString()}::bigint, ${cursor.id}::uuid)` : undefined,
-    )).orderBy(desc(requestAt), desc(governanceRequests.id)).limit(limit + 1),
-    db.select({ row: activityLog, micros: activityMicros }).from(activityLog).where(and(
-      eq(activityLog.companyId, companyId), gte(activityLog.createdAt, input.from), lt(activityLog.createdAt, input.to), actionFilter,
-      cursor ? sql`(floor(extract(epoch from ${activityLog.createdAt}) * 1000000)::bigint, ${activityLog.id}) < (${cursor.micros.toString()}::bigint, ${cursor.id}::uuid)` : undefined,
-    )).orderBy(desc(activityLog.createdAt), desc(activityLog.id)).limit(limit + 1),
-  ]);
 
-  type Item = { micros: bigint; id: string } & ({ type: "request"; request: RequestRow } | { type: "activity"; row: ActivityRow });
-  const merged: Item[] = [
-    ...requestRows.map((row): Item => ({ type: "request", micros: BigInt(row.micros), id: row.request.id, request: row.request })),
-    ...activityRows.map((row): Item => ({ type: "activity", micros: BigInt(row.micros), id: row.row.id, row: row.row })),
-  ].sort((a, b) => (a.micros === b.micros ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.micros < b.micros ? 1 : -1));
-  const page = merged.slice(0, limit);
-  const hasMore = merged.length > limit;
+  type Item = { micros: bigint; id: string; redacted: boolean }
+    & ({ type: "request"; request: RequestRow } | { type: "activity"; row: ActivityRow });
+  /** The next `size` matching rows of both sources after `after`, newest first. */
+  const scanBatch = async (after: Cursor | null, size: number): Promise<Item[]> => {
+    const [requestRows, activityRows] = await Promise.all([
+      !requestFilters ? Promise.resolve([]) : db.select({ request: governanceRequests, micros: requestMicros }).from(governanceRequests).where(and(
+        ...requestFilters,
+        eq(governanceRequests.companyId, companyId),
+        // created_at index bound: an entry's time is at most a request lifetime after its creation.
+        gte(governanceRequests.createdAt, new Date(input.from.getTime() - REQUEST_LIFETIME_BOUND_MS)), lt(governanceRequests.createdAt, input.to),
+        or(isNotNull(governanceRequests.appliedAt), isNotNull(governanceRequests.invalidatedAt)),
+        sql`${requestAt} >= ${fromIso}::timestamptz and ${requestAt} < ${toIso}::timestamptz`,
+        after ? sql`(floor(extract(epoch from ${requestAt}) * 1000000)::bigint, ${governanceRequests.id}) < (${after.micros.toString()}::bigint, ${after.id}::uuid)` : undefined,
+      )).orderBy(desc(requestAt), desc(governanceRequests.id)).limit(size),
+      !activityFilters ? Promise.resolve([]) : db.select({ row: activityLog, micros: activityMicros }).from(activityLog).where(and(
+        ...activityFilters, eq(activityLog.companyId, companyId), gte(activityLog.createdAt, input.from), lt(activityLog.createdAt, input.to), actionFilter,
+        after ? sql`(floor(extract(epoch from ${activityLog.createdAt}) * 1000000)::bigint, ${activityLog.id}) < (${after.micros.toString()}::bigint, ${after.id}::uuid)` : undefined,
+      )).orderBy(desc(activityLog.createdAt), desc(activityLog.id)).limit(size),
+    ]);
+    return [
+      ...requestRows.map((row): Item => ({ type: "request", micros: BigInt(row.micros), id: row.request.id, request: row.request, redacted: false })),
+      ...activityRows.map((row): Item => ({ type: "activity", micros: BigInt(row.micros), id: row.row.id, row: row.row, redacted: false })),
+    ].sort((a, b) => (a.micros === b.micros ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.micros < b.micros ? 1 : -1)).slice(0, size);
+  };
+
+  /** Marks each item redacted when it references a task the caller may not read (native read rules). */
+  const markRedacted = async (items: Item[]) => {
+    const batchRequests = items.flatMap(item => item.type === "request" ? [item.request] : []);
+    const batchActivity = items.flatMap(item => item.type === "activity" ? [item.row] : []);
+    const referencedRequestIds = [...new Set(batchActivity.flatMap(row => { const id = activityRequestId(row); return id ? [id] : []; }))];
+    const approvalIds = [...new Set(batchActivity.filter(row => row.entityType === "approval" && uuidOrNull(row.entityId)).map(row => row.entityId))];
+    const [referenced, approvalLinks] = await Promise.all([
+      referencedRequestIds.length ? db.select({ id: governanceRequests.id, issueId: governanceRequests.issueId }).from(governanceRequests)
+        .where(and(eq(governanceRequests.companyId, companyId), inArray(governanceRequests.id, referencedRequestIds))) : Promise.resolve([]),
+      approvalIds.length ? db.select({ approvalId: issueApprovals.approvalId, issueId: issueApprovals.issueId }).from(issueApprovals)
+        .where(and(eq(issueApprovals.companyId, companyId), inArray(issueApprovals.approvalId, approvalIds))) : Promise.resolve([]),
+    ]);
+    const requestIssue = new Map(referenced.map(row => [row.id, row.issueId]));
+    const issuesByApproval = new Map<string, string[]>();
+    for (const link of approvalLinks) issuesByApproval.set(link.approvalId, [...(issuesByApproval.get(link.approvalId) ?? []), link.issueId]);
+    const activityIssues = new Map(batchActivity.map(row => {
+      const ids = activityIssueIds(row);
+      const requestId = activityRequestId(row);
+      const linked = requestId ? requestIssue.get(requestId) : null;
+      if (linked) ids.add(linked);
+      if (row.entityType === "approval") for (const id of issuesByApproval.get(row.entityId) ?? []) ids.add(id);
+      return [row.id, ids];
+    }));
+    const allIssueIds = new Set<string>([...batchRequests.flatMap(row => row.issueId ? [row.issueId] : []),
+      ...[...activityIssues.values()].flatMap(ids => [...ids])]);
+    const readable = await readableIssueIds(db, companyId, actor, allIssueIds);
+    for (const item of items) item.redacted = item.type === "request"
+      ? Boolean(item.request.issueId && !readable.has(item.request.issueId))
+      : [...(activityIssues.get(item.row.id) ?? [])].some(id => !readable.has(id));
+  };
+
+  // Filters never match on withheld data (rules.filterPrivacy): q and entityId are re-checked against what the caller sees.
+  const term = filters.q?.toLowerCase();
+  const matchesVisible = (item: Item) => {
+    if (filters.entityId && item.redacted && (item.type === "request" ? item.request.targetType : item.row.entityType) === "issue") return false;
+    if (!term) return true;
+    const texts = item.type === "request"
+      ? visibleSearchText([item.request.action, requestState(item.request)],
+        { reason: record(item.request.params).reason, summary: record(item.request.params).summary }, item.redacted)
+      : visibleSearchText([item.row.action],
+        { summary: record(item.row.details).summary, reason: record(item.row.details).reason, attempt: record(item.row.details).attempt }, item.redacted);
+    return texts.some(text => text.includes(term));
+  };
+
+  // Rows the re-check drops never count toward the page: the scan continues until limit + 1 visible entries are found or the
+  // range is exhausted, and hasMore and the cursor come from visible entries only, so a dropped row never shapes the response.
+  const visible: Item[] = [];
+  let scanAfter = cursor;
+  let batchSize = limit + 1;
+  for (;;) {
+    const batch = await scanBatch(scanAfter, batchSize);
+    if (batch.length) {
+      await markRedacted(batch);
+      for (const item of batch) if (matchesVisible(item)) visible.push(item);
+      const tail = batch[batch.length - 1]!;
+      scanAfter = { micros: tail.micros, id: tail.id };
+    }
+    if (visible.length > limit || batch.length < batchSize) break;
+    batchSize = Math.min(batchSize * 2, SCAN_BATCH_MAX);
+  }
+  const page = visible.slice(0, limit);
+  const hasMore = visible.length > limit;
 
   const pageRequests = page.flatMap(item => item.type === "request" ? [item.request] : []);
-  const pageActivity = page.flatMap(item => item.type === "activity" ? [item.row] : []);
   const requestIds = pageRequests.map(row => row.id);
   const earliestCreated = pageRequests.reduce<Date | null>((min, row) => (!min || row.createdAt < min ? row.createdAt : min), null);
-  const referencedRequestIds = [...new Set(pageActivity.flatMap(row => { const id = activityRequestId(row); return id ? [id] : []; }))];
-  const approvalIds = [...new Set(pageActivity.filter(row => row.entityType === "approval" && uuidOrNull(row.entityId)).map(row => row.entityId))];
-  const [related, referenced, approvalLinks] = await Promise.all([
-    requestIds.length ? db.select({ id: activityLog.id, action: activityLog.action, at: activityLog.createdAt,
-      governanceRequestId: sql<string | null>`${activityLog.details} ->> 'governanceRequestId'`,
-      requestId: sql<string | null>`${activityLog.details} ->> 'requestId'` })
-      .from(activityLog).where(and(eq(activityLog.companyId, companyId), gte(activityLog.createdAt, earliestCreated!),
-        lt(activityLog.createdAt, input.to),
-        or(sql`${activityLog.details} ->> 'governanceRequestId' in (${sql.join(requestIds.map(id => sql`${id}`), sql`, `)})`,
-          and(sql`${activityLog.action} like 'governance.%'`,
-            sql`${activityLog.details} ->> 'requestId' in (${sql.join(requestIds.map(id => sql`${id}`), sql`, `)})`)),
-      )).orderBy(activityLog.createdAt, activityLog.id).limit(RELATED_ACTIVITY_LIMIT) : Promise.resolve([]),
-    referencedRequestIds.length ? db.select({ id: governanceRequests.id, issueId: governanceRequests.issueId }).from(governanceRequests)
-      .where(and(eq(governanceRequests.companyId, companyId), inArray(governanceRequests.id, referencedRequestIds))) : Promise.resolve([]),
-    approvalIds.length ? db.select({ approvalId: issueApprovals.approvalId, issueId: issueApprovals.issueId }).from(issueApprovals)
-      .where(and(eq(issueApprovals.companyId, companyId), inArray(issueApprovals.approvalId, approvalIds))) : Promise.resolve([]),
-  ]);
-
-  // Privacy: every task an entry references must be readable by the caller.
-  const requestIssue = new Map(referenced.map(row => [row.id, row.issueId]));
-  const issuesByApproval = new Map<string, string[]>();
-  for (const link of approvalLinks) issuesByApproval.set(link.approvalId, [...(issuesByApproval.get(link.approvalId) ?? []), link.issueId]);
-  const activityIssues = new Map(pageActivity.map(row => {
-    const ids = activityIssueIds(row);
-    const requestId = activityRequestId(row);
-    const linked = requestId ? requestIssue.get(requestId) : null;
-    if (linked) ids.add(linked);
-    if (row.entityType === "approval") for (const id of issuesByApproval.get(row.entityId) ?? []) ids.add(id);
-    return [row.id, ids];
-  }));
-  const allIssueIds = new Set<string>([...pageRequests.flatMap(row => row.issueId ? [row.issueId] : []),
-    ...[...activityIssues.values()].flatMap(ids => [...ids])]);
-  const readable = await readableIssueIds(db, companyId, actor, allIssueIds);
+  const related = requestIds.length ? await db.select({ id: activityLog.id, action: activityLog.action, at: activityLog.createdAt,
+    governanceRequestId: sql<string | null>`${activityLog.details} ->> 'governanceRequestId'`,
+    requestId: sql<string | null>`${activityLog.details} ->> 'requestId'` })
+    .from(activityLog).where(and(eq(activityLog.companyId, companyId), gte(activityLog.createdAt, earliestCreated!),
+      lt(activityLog.createdAt, input.to),
+      or(sql`${activityLog.details} ->> 'governanceRequestId' in (${sql.join(requestIds.map(id => sql`${id}`), sql`, `)})`,
+        and(sql`${activityLog.action} like 'governance.%'`,
+          sql`${activityLog.details} ->> 'requestId' in (${sql.join(requestIds.map(id => sql`${id}`), sql`, `)})`)),
+    )).orderBy(activityLog.createdAt, activityLog.id).limit(RELATED_ACTIVITY_LIMIT) : [];
 
   const relatedByRequest = new Map<string, Array<{ id: string; action: string; at: string }>>();
   for (const row of related) {
@@ -490,15 +641,15 @@ export async function getGovernanceHistory(db: Db, companyId: string, actor: Aut
   const ctx: MeasureContext = { db, companyId, actor, now,
     minSample: policy.evolution?.minSample ?? GOVERNANCE_PERFORMANCE_DEFAULT_MIN_SAMPLE,
     windowDays: policy.evolution?.measurementWindowDays ?? GOVERNANCE_EVOLUTION_DEFAULT_WINDOW_DAYS };
-  const measurements = new Map(await Promise.all(pageRequests
-    .filter(row => row.appliedAt && MEASURED.has(row.action))
+  const measurements = new Map(await Promise.all(page
+    .flatMap(item => item.type === "request" && item.request.appliedAt && MEASURED.has(item.request.action) ? [item.request] : [])
     .map(async row => [row.id, await measureGovernanceChange(ctx, row)] as const)));
 
   const entries: GovernanceHistoryEntry[] = page.map((item): GovernanceHistoryEntry => {
     const at = microsToIso(item.micros);
+    const redacted = item.redacted;
     if (item.type === "request") {
       const row = item.request;
-      const redacted = Boolean(row.issueId && !readable.has(row.issueId));
       const result = record(row.applyResult);
       const request: GovernanceHistoryRequest = {
         id: row.id, action: row.action, origin: row.origin, outcome: row.appliedAt ? "applied" : "invalidated", state: requestState(row),
@@ -516,8 +667,6 @@ export async function getGovernanceHistory(db: Db, companyId: string, actor: Aut
       return { type: "request", at, request };
     }
     const row = item.row;
-    const ids = activityIssues.get(row.id) ?? new Set<string>();
-    const redacted = [...ids].some(id => !readable.has(id));
     const activity: GovernanceHistoryActivity = {
       id: row.id, action: row.action, at, actorType: row.actorType, actorId: row.actorId ?? null, entityType: row.entityType,
       entityId: redacted && row.entityType === "issue" ? null : row.entityId,
@@ -530,7 +679,7 @@ export async function getGovernanceHistory(db: Db, companyId: string, actor: Aut
 
   const last = page[page.length - 1];
   return {
-    generatedAt: now.toISOString(), range: { from: fromIso, to: toIso }, limit, entries,
+    generatedAt: now.toISOString(), range: { from: fromIso, to: toIso }, limit, filters, entries,
     nextCursor: hasMore && last ? encodeCursor({ micros: last.micros, id: last.id }) : null,
     rules: GOVERNANCE_HISTORY_RULES,
   };

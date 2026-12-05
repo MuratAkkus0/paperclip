@@ -8,6 +8,7 @@ import { NativeSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
 import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
+import { GovernancePolicyEditor } from "./GovernancePolicyEditor";
 import {
   GovernanceAgentChange, GovernanceOrganizationSection, GovernanceRetirementResult, GovernanceWorkerHire,
 } from "./GovernanceOrganizationSection";
@@ -147,6 +148,8 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
             </div>
           )}
           {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
+          <GovernancePolicyEditor companyId={companyId} companyPrefix={companyPrefix} current={current}
+            requestLabels={REQUEST_LABELS} />
           <GovernanceStarterRoutinesSection companyId={companyId} companyPrefix={companyPrefix} />
         </>
       )}

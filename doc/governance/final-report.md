@@ -1,6 +1,6 @@
 # AI-native governance: final implementation report
 
-Date: 2026-12-05. Repository: this Paperclip fork, branch `main`. Spec: `AI_NATIVE_GOVERNANCE_SPEC.md` (sections 7, 10, 12.3, 14–16).
+Date: 2026-12-05. Repository: this Paperclip fork, branch `main`. Spec: `AI_NATIVE_GOVERNANCE_SPEC.md` (sections 7, 10, 12.3, 14–16). Turkish version: [final-report.tr.md](final-report.tr.md) (Türkçe sürüm).
 
 ## 1. Commits
 
@@ -18,28 +18,32 @@ Governance commits on `main` after the upstream merge `7b5e5df1a` (`git log --on
 | `df4777051` | feat(governance): govern routine changes and safe task transfer (Phase 3A) |
 | `d3470dcb7` | feat(governance): add reversible soft retirement and coverage reporting (Phase 3B) |
 | `095cd4869` | feat(governance): add performance registry, controlled experiments and verified lessons (Phase 4) |
+| `4836e45f2` | feat(governance): add governed model, skill and hire changes with organizational history (Phase 5 and the final increment) |
+| `932fc9a89` | docs(governance): record final phase commit in report and progress |
 
-**Not committed:** Phase 5 (increments A, B, C) and this final increment are in the working tree only. No commit was made in this step.
+**Not committed yet (changes in this round):** the spec section 14 increments and their review fixes are in the working tree only and will be committed after this run: policy dry-run preview (F1), searchable and filterable audit log (F2), owner notifications with migration `0522` (F3), browser smoke of the Phase 2–5 UI (F4) and this report with its Turkish version (F5).
 
 ## 2. Changed paths (summary)
 
-Against `7b5e5df1a`, including the working tree: 107 tracked files changed (+15,098 / −46 lines) plus new untracked files (Phase 5 services, Phase 5 and demonstration suites, the History UI section, new docs).
+Against `7b5e5df1a`, including the working tree: 122 tracked files changed (+20,493 / −46 lines; this count includes the owner's two provider-failure files, see below) plus 13 new untracked files from this round (`policy-preview.ts`, `notifications.ts`, `governance_notifications.ts`, migration `0522` and its snapshot, three server suites, `GovernancePolicyEditor.tsx`, three UI tests and `final-report.tr.md`). This round alone: 32 tracked files changed against `HEAD` (+1,040 / −176).
 
 | Area | Paths |
 | --- | --- |
-| Governance services (fork-owned) | `server/src/services/governance/*` (policy, requests, request kinds, recovery, objectives, capabilities, summary, starter routines, retirement, coverage, run attribution, performance, experiments, lessons, agent changes, hires, prepared, history, recommendations, denials) |
+| Governance services (fork-owned) | `server/src/services/governance/*` (policy, policy preview, requests, request kinds, recovery, objectives, capabilities, summary, starter routines, retirement, coverage, run attribution, performance, experiments, lessons, agent changes, hires, prepared, history, recommendations, denials, notifications) |
 | Routes and API | `server/src/routes/governance.ts`; registration in `server/src/app.ts`, `server/src/index.ts`, `server/src/routes/openapi.ts` |
-| Contracts and schema | `packages/shared/src/governance.ts`, `index.ts`; `packages/db/src/schema/governance_*.ts`; migrations `0515`–`0521` |
-| Native patches | Listed in [upstream-patch-map.md](upstream-patch-map.md#consolidated-list-of-native-upstream-files-touched): Retry commit boundary, objective notifications, assignment check for soft retirement and its callers, run attribution stamp, transactional config update export |
+| Contracts and schema | `packages/shared/src/governance.ts`, `index.ts`; `packages/db/src/schema/governance_*.ts`; migrations `0515`–`0522` (`0522` adds `governance_notifications`) |
+| Native patches | Listed in [upstream-patch-map.md](upstream-patch-map.md#consolidated-list-of-native-upstream-files-touched): Retry commit boundary, objective notifications, assignment check for soft retirement and its callers, run attribution stamp, transactional config update export, the notification queue name in `delivery-work-notifications.ts` and its registration in `server/src/index.ts` |
 | UI | `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `ui/src/pages/CompanySettings.tsx` |
-| Tests | `server/src/__tests__/governance-*.test.ts` (13 suites), extended native suites (OpenAPI, cooldown, task retry, review stage, email, Slack, plugin SDK) |
-| Docs | `doc/governance/*` (README, architecture, runbook, ADRs, capability matrix, patch map, progress, policy example, this report), `docs/api/governance.md` |
+| Tests | `server/src/__tests__/governance-*.test.ts` (16 suites), `ui/src/components/Governance*.test.tsx` (3 suites), extended native suites (OpenAPI, cooldown, task retry, review stage, email, Slack, plugin SDK) |
+| Docs | `doc/governance/*` (README, architecture, runbook, ADRs, capability matrix, patch map, progress, policy example, this report and its Turkish version `final-report.tr.md`), `docs/api/governance.md` |
 
 The owner's own `packages/paperclip-runner/src/drivers/acpx/provider-failure.ts` and its test also differ from upstream; they are not part of governance and were not touched.
 
-## 3. Tests actually run in the final increment
+## 3. Tests actually run
 
-All server suites use a disposable embedded PostgreSQL and mocked providers; no real quota or customer was involved. Results below are from this increment only; earlier phase results are in [progress.md](progress.md).
+All server suites use a disposable embedded PostgreSQL and mocked providers; no real quota or customer was involved. The table lists the tests run for commit `4836e45f2` (the final increment); the paragraphs after it cover that commit's review and audit fixes and this round's increments F1–F5, ending with the current F5 verification. Earlier phase results are in [progress.md](progress.md).
+
+**Tests run for commit `4836e45f2`**
 
 | Command (in `server/` unless noted) | Result |
 | --- | --- |
@@ -48,13 +52,23 @@ All server suites use a disposable embedded PostgreSQL and mocked providers; no 
 | `npx vitest run src/__tests__/governance- src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts src/services/native-runtime/native-provider-limit-cooldown.integration` | First run: 15 files passed, 1 failed (`governance-phase5a` "changes the model through the native update…": `socket hang up` from supertest under load); 171/172. `governance-phase5a` alone: 13 passed. Full rerun: **16 files, 172 tests passed** (165 before this increment plus 5 demonstration and 2 policy-example tests). |
 | `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck` (repository root) | Exit 0 each. |
 | DB build | Not run: no schema change in this increment. |
-| SDK source pins | No pinned file changed; `packages/shared/src/governance.ts` (`b542623f…`) and `index.ts` (`543bd848…`) still equal `git hash-object`. |
+| SDK source pins | No pinned file changed; `packages/shared/src/governance.ts` (`b542623f…`) and `index.ts` (`543bd848…`) equalled `git hash-object` at that commit (current hashes in the F5 paragraph below). |
 | Native suites of touched upstream files | None: no upstream file changed in this increment. |
 | `graphify update .` (repository root) | Code graph rebuilt (90755 nodes, 316036 edges). |
 
 **Review fixes (after the table above).** Denial audit (`governance.request_denied`), scenario 3 extended with an agent policy change and denial assertions, a 5A concurrent-apply test, and documentation corrections. Rerun: the same verification set gave exit 0, **16 files, 173 tests passed**; shared, server and UI typechecks exit 0; no schema or pinned file changed; graph updated (90762 nodes, 316058 edges). Details in [progress.md](progress.md#final-review-fixes-denial-audit-approval-authority-report-accuracy).
 
 **Phase 5 audit fixes.** Reversibility now refuses a revision whose rollback would not reproduce the raw live configuration; before/after measurement searches confounders across the exclusion gaps (task transfers included), gates each rate on its own denominator, treats in-flight runs as partial cost and measures routines on the assignee at the change point; the governed-hire withdrawal is retry-safe, also rejects edited cards bound to the request and never fails the policy save; drift reports role-aware hiring authority, role, skills and unbound workers; `unused_worker` ignores agents with open work the owner cannot read; documentation corrected. Rerun: **16 files, 179 tests passed**; shared, server and UI typechecks exit 0; no schema or pinned file changed. Details in [progress.md](progress.md#phase-5-audit-fixes-independently-confirmed-findings).
+
+**Policy dry-run preview (spec section 14).** `POST …/governance/policy/preview` (owner-only, same check as the save, no writes, no audit row) returns validation issues, a field diff, mode and emergency-stop effects, auto-apply and catalog changes, protected-agent changes and the exact open requests, experiments and pending governed hires the save would affect. The save and the preview share the reference validation (`governancePolicyReferenceIssues`), the stale request selection (`selectStaleGovernanceRequests`), the governed hire withdrawal selection (`selectStaleGovernedHires`) and the experiment decision rule (`experimentPendingDecision`). The policy editor saves only the previewed text at the previewed revision. A pending rollback re-filed in Policy autonomy with `experiment_rollback` pre-authorized is reported as `rollback_auto_apply_eligible` (it may be applied automatically), separately from `decision_refiled` (awaits the owner). Tests: `governance-policy-preview.integration.test.ts` (5) and `GovernancePolicyEditor.test.tsx` (3); governance verification set **16 files, 171 tests passed** after the review fixes (governance suites, `openapi-routes`, `runner-api-reference`). Details in [progress.md](progress.md#policy-dry-run-preview-spec-section-14).
+
+**Owner notifications (spec sections 10, 13, 14).** The native "Needs you" feed takes no persisted governance source (closed, live-derived source kinds), so notifications are a governance-owned table `governance_notifications` (migration `0522`) listed in the owner summary, with a native `governance.owner_notified` activity row per send. Six deterministic conditions: provider recovery that gave up, objective planning stalled on its limit or planner (2 h), experiment keep/rollback decision overdue (24 h), governed hire withdrawn (once), governed worker drift, daily autoApply cap holding back a request. Deduplicated per company, condition and subject with a persisted 24-hour cooldown (no resend on repeat or restart), evaluated every 15 minutes and after policy saves, silent while disabled (a save to disabled resolves open notices), company-scoped, task-bound entries filtered by native read access. The cap notice is raised only for a request that would otherwise be applied automatically; a delayed condition that recurs inside the cooldown is listed only after its delay; rows past a condition query's 500-subject cap are not resolved. Tests: `governance-notifications.integration.test.ts` (10) and `GovernanceSummaryNotifications.test.tsx` (2). Details in [progress.md](progress.md#owner-notifications-spec-sections-10-13-and-14).
+
+**Browser smoke (Phase 2–5 UI).** Headless Chromium (repository Playwright library) against a disposable local-trusted instance started with `tests/e2e/start-e2e-server.ts` on port 3197, a scratchpad `PAPERCLIP_HOME`, a fresh embedded PostgreSQL and the heartbeat scheduler off; data seeded only through public APIs (plus a disposable agent run JWT for agent proposals). Every governance section rendered real data with 0 console errors and 0 failed API calls from the browser (two seed-script calls failed before their retries succeeded: a lesson with a non-UUID idempotency key, 400, and a protected-agent retire proposed by an agent outside the CEO's reporting chain, 404; see progress.md); 14 interaction checks passed (policy preview and invalid preview, protected agents, objective form, lesson filter, performance window, history filters); with governance disabled only the mode select, policy editor and starter routines show and native settings work. Fixes: history shows agent names and the applying user; two pluralizations. `GovernanceHistorySection.test.tsx` gained a test (UI tests 3 files, 9 passed); UI typecheck exit 0. Details and screenshot paths in [progress.md](progress.md#browser-smoke-f4-phase-25-settings-sections).
+
+**Searchable, filterable audit log (spec section 14).** The existing `GET …/governance/history` route and service gained optional filters instead of a parallel endpoint: `actorType` (user, agent, system, plugin), `actorId`, `action` (exact kind or activity action), `entityType`, `entityId`, `agentId`, `outcome` (`applied`, `invalidated`, `denied`; denied lists the `governance.request_denied` rows of refused governance writes) and `q` (1–100 characters, a bound parameter in `ILIKE … ESCAPE` with `%`, `_` and `\` escaped, over kind/action, state and reason/summary text). Filters run in SQL before the existing cursor pagination and keep the 31-day bound, owner-only access and redaction; a row that matches only on withheld (redacted) or sanitized data, or on text past the 300-character display cut, is skipped before the page is cut, and the scan continues until the page is full, so neither page size nor `nextCursor` reveals withheld text (review fix F2). The History section has a filter toolbar (native `ToolbarSearch`, `NativeSelect`, `Input`) and shows denied attempts with their attempt and reason. Tests: `governance-history-filters.integration.test.ts` (8) and `GovernanceHistorySection.test.tsx` (3 at F2; 4 after F4 added one); governance verification set **17 files, 179 tests passed**. Details in [progress.md](progress.md#searchable-filterable-audit-log-spec-section-14).
+
+**Final verification (F5, when this report and its Turkish version were written).** `npx vitest run src/__tests__/governance- src/__tests__/openapi-routes.test.ts src/services/native-runtime/runner-api-reference.test.ts` (in `server/`): exit 0, **18 files, 189 tests passed** (16 governance suites, `openapi-routes`, `runner-api-reference`; about 179 s; the known teardown `CONNECTION_ENDED` noise). `npx vitest run src/components/GovernanceHistorySection.test.tsx src/components/GovernancePolicyEditor.test.tsx src/components/GovernanceSummaryNotifications.test.tsx` (in `ui/`): 3 files, **9 passed**. `pnpm --filter @paperclipai/shared typecheck`, `@paperclipai/server typecheck`, `@paperclipai/ui typecheck`: exit 0 each. No schema change in F5 (the `0522` schema change was built in F3), no upstream file touched; the pinned files changed in this round (`packages/shared/src/governance.ts` `0659b833…`, `index.ts` `9beaa672…`) equal `git hash-object`, and docs are not pinned. The `recovery-deadline-acceptance.test.ts` import failure recorded in F3 is fixed (see below). Correction: this was a governance regression introduced in `4836e45f2` (static `policy.ts` -> `hire-kinds.ts` import closed a cycle through `task-retry` and the recovery ownership modules), bisected in a temporary worktree and fixed by loading `hire-kinds` lazily in `policy.ts`; guarded by `governance-import-cycle.test.ts` (fails on `4836e45f2`, passes now). The suite now loads again (environment-gated: 19 skipped, as before governance).
 
 ## 4. Demonstration (spec deliverable 6)
 
@@ -70,14 +84,15 @@ All server suites use a disposable embedded PostgreSQL and mocked providers; no 
 
 | Operation | How |
 | --- | --- |
-| Opt-in per company, four modes, emergency stop, immutable policy history | Owner session only |
+| Opt-in per company, four modes, emergency stop, immutable policy history, dry-run preview of a policy change | Owner session only |
 | Provider-limit recovery after a reported reset, owner stop, per-incident cancel, opt-in grace/daily limit/spacing | Native deadline owner and Task Retry |
 | Objective planning without timer heartbeats | Native issue create + assignment wake, Policy autonomy only |
 | Routine pause / resume / schedule change; task transfer | Approval-gated; automatic `routine_pause` under a daily cap in Policy autonomy |
 | Soft retirement, reinstatement, protected agents, coverage report | Approval-gated; enforced at the native assignment check |
 | Model and skill changes | Approval-gated; native config revision; undo by native rollback |
 | Bounded worker hire | Approval-gated bridge to the native hire; native hire approval activates |
-| Performance registry, controlled experiments, before/after, history, recommendations | Read-only except experiments (approval-gated start, owner-applied keep/rollback) |
+| Performance registry, controlled experiments, before/after, history (searchable, filterable audit log), recommendations | Read-only except experiments (approval-gated start, owner-applied keep/rollback) |
+| Owner notifications (six deterministic conditions, deduplicated, 24 h cooldown) | List in the owner summary + `governance.owner_notified` activity row |
 | Verified lessons and promotion into a company skill | Approval-gated promotion; owner supersede |
 
 ## 6. Unsupported operations (by design)
@@ -91,8 +106,8 @@ Budget raises or company limit changes; permission or grant changes (including `
 - **Exact binding.** Approval payload binds request id, params hash, target, expected native revision, policy revision and expiry. Apply re-checks all of them under the company lock and re-resolves the target; drift, expiry or a policy change closes the request (409).
 - **Idempotency and concurrency.** Idempotency keys, partial unique indexes on open requests, company lock, native row locks and expected revisions; concurrent applies produce one effect. Concurrent double-apply is tested for `routine_pause`, `issue_transfer` (3A), `agent_soft_retire` (3B), `agent_set_model` and `agent_set_skills` (5A); concurrent evaluation for objectives and experiments (4B). The other kinds (`routine_resume`, `routine_set_schedule`, reinstatement, experiment start/keep/rollback, `worker_hire`, `lesson_promote`, recovery cancel) rely on the same company lock and `succeeded` short-circuit in `applyGovernanceRequest` without a dedicated concurrency test.
 - **Deny by default.** Missing catalog, caps or allowlists refuse; proposer scope limited to self or the reporting chain; protected, built-in, retiring, terminated and pending agents refused where relevant.
-- **Isolation.** Every query is company-scoped; cross-company targets 404, foreign owners 403 (tested in every suite). Reads apply native task visibility (`issueReadSqlCondition`, `decideReads`).
-- **Disabled means native.** With `mode: disabled` every patched native path behaves as upstream (tested for retirement enforcement, attribution, recovery and experiments).
+- **Isolation.** Every query is company-scoped; cross-company targets 404, foreign owners 403 (tested in every suite). Reads apply native task visibility (`issueReadSqlCondition`, `decideReads`). Audit log search does not match withheld (redacted) data, and neither page size nor the cursor reveals it. Notification messages contain no task titles.
+- **Disabled means native.** With `mode: disabled` every patched native path behaves as upstream (tested for retirement enforcement, attribution, recovery and experiments; in the F4 browser smoke a native assignment to a retired agent returned 200 while disabled). No notifications are sent while disabled.
 - **No secrets in governance records.** Capabilities never serialize adapter/runtime config or env; experiments store only changed keys; history sanitizes params; lessons are redacted at intake.
 
 ## 8. Limitations
@@ -104,21 +119,21 @@ Budget raises or company limit changes; permission or grant changes (including `
 - A Board user can edit and resubmit a governed native hire card; the coverage report shows the drift (role-aware hiring authority, role, skills and unbound workers included) but does not prevent it. The policy-change withdrawal runs after the save commits; until it succeeds (it is retried on the request list), a Board user can still approve the old card natively.
 - Promoted lesson text is visible to every agent using the skill, including agents that cannot read the evidence.
 - Native paths that bypass governance remain (agent `PATCH /routines/:id` on its own routine, native reassignment with `tasks:assign`, native worker creation while Board approval for new agents is off); the coverage report lists them.
-- No browser smoke of the Phase 2–5 UI sections; UI is verified by typecheck only.
-- No dry-run preview of policy changes, no owner notifications, no searchable audit screen beyond History.
+- The Phase 2–5 UI sections were browser-smoked once in headless Chromium on a disposable local-trusted instance (progress.md "Browser smoke"): every section rendered real data without console errors, and the native settings page worked with governance disabled. Experiment rows, recommendation cards, promoted lessons and the model, skills, hire, routine and transfer request rows had no data there and were not exercised in a browser; they rely on typecheck and the server suites. A populated owner notification list, dark theme and mobile widths were not browser-tested either.
+- Owner notifications are a governance-owned list in the owner summary plus `governance.owner_notified` activity rows; they are not delivered through the native "Needs you" feed or chat connectors, cannot be dismissed per owner (they clear with their condition), use constant thresholds (24 h cooldown, 2 h objective stall, 24 h experiment decision, 7-day hire withdrawal window), and are evaluated every 15 minutes, so a condition that appears and clears in between is not reported. Each condition query reads at most 500 subjects per evaluation; subjects past that cap are neither sent nor resolved until the count drops below it. The audit log is the History filter set (actor, kind/action, entity, agent, outcome, text over kind, state and reason/summary); it does not search other params or detail fields, and reason/summary text past the 300-character display cut is not matched. A search over many entries the caller cannot read scans further (in batches of up to 500 rows) before it returns a page. The policy dry-run preview reports the effects the save itself computes (request closure, experiment decisions, governed hire withdrawal); a pending rollback under pre-authorized automatic apply is reported as eligible (`rollback_auto_apply_eligible`), not as applied, because the candidate-revision and daily-limit checks run at save time; downstream native effects of those actions (for example a native card's own notifications) are not listed.
 - Several suites log `CONNECTION_ENDED` / failed queries at teardown from native wakes that outlive the test database; under full-suite load an occasional `socket hang up` or timing failure has been observed and passed on rerun (recorded in progress.md).
 
 ## 9. Remaining work
 
-1. Done: Phase 5 and the final increment are committed as `4836e45f2`; the source pin check passed (`changed: false`).
-2. Browser smoke of the Phase 2–5 settings sections.
+1. Commit this round's changes (F1–F5), then run `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check`. Phase 5 and the final increment are already committed as `4836e45f2`; the pins of the changed pinned files (`packages/shared/src/governance.ts`, `index.ts`) already equal `git hash-object`.
+2. Optional: exercise experiment rows, recommendation cards, promoted lessons and the model, skills, hire, routine and transfer request rows in a browser once such data exists (the rest of the Phase 2–5 UI was browser-smoked, see Limitations).
 3. Trigger enable/disable kind, transfer with a native run stop, bulk transfer of a retiring agent's tasks.
 4. More hire adapters and AI-connection-bound model changes once the route-only logic is available as services.
 5. Splitting before/after windows by the recorded run stamp; a test for `registry_truncated`.
 6. Canary experiments on an issue subset, skill set as a cohort dimension, measured effect of promoted lessons, agent-proposed supersede.
-7. Policy dry-run preview and owner notifications (spec section 14).
+7. Optional: deliver owner notifications through the native "Needs you" feed or chat connectors, owner dismiss, policy-configurable notification thresholds. (Spec section 14 items are done: policy dry-run preview, searchable and filterable audit log, deduplicated owner notifications.)
 8. Optional: a governance-aware check on the native approve route (owner-only decisions for governance cards), and dedicated concurrent-apply tests for the kinds listed under Idempotency and concurrency.
 
 ## 10. Implemented vs planned
 
-Everything in sections 4 and 5 is implemented and covered by automated tests in this repository. Provider and model adapters are mocked **only in tests**. Items in section 9 are planned and not implemented. Nothing in production code returns mock values.
+Everything in sections 4 and 5 is implemented and covered by automated tests in this repository (F1–F4 included; they are not committed yet, see section 1). Provider and model adapters are mocked **only in tests**. Items in section 9 are planned and not implemented. Nothing in production code returns mock values; missing data is labelled in the UI ("Unknown" or an explicit empty state).

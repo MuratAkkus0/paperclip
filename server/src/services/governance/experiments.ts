@@ -345,6 +345,16 @@ async function haltForMissingAgent(tx: Transaction, row: ExperimentRow, now: Dat
   })).publication;
 }
 
+/**
+ * The decision an experiment is waiting for: keep (owner applies) or rollback (pre-authorized automatic apply or
+ * owner), or null. Shared by the evaluator and the policy dry-run preview.
+ */
+export function experimentPendingDecision(row: Pick<ExperimentRow, "state" | "evaluation" | "restoredAt" | "haltReason" | "candidateRevisionId">) {
+  const recommendation = (row.evaluation as { recommendation?: string } | null)?.recommendation;
+  return row.state === "evaluating" && recommendation === "keep" ? "experiment_keep" as const
+    : experimentRollbackOpen(row) && row.state !== "running" ? "experiment_rollback" as const : null;
+}
+
 export async function evaluateGovernanceExperiment(db: Db, companyId: string, experimentId: string, options: { now?: Date } = {}) {
   const now = options.now ?? new Date();
   const [snapshot] = await db.select().from(governanceExperiments)
@@ -405,9 +415,7 @@ export async function evaluateGovernanceExperiment(db: Db, companyId: string, ex
       return { reason: "running" as const };
     }
     // Pending decision: keep (owner applies) or rollback (pre-authorized automatic apply or owner).
-    const recommendation = (current.evaluation as { recommendation?: string } | null)?.recommendation;
-    const action = current.state === "evaluating" && recommendation === "keep" ? "experiment_keep" as const
-      : experimentRollbackOpen(current) && current.state !== "running" ? "experiment_rollback" as const : null;
+    const action = experimentPendingDecision(current);
     if (!action) return { reason: "closed" as const, publications };
     // Observe is read-only: the evaluation is recorded, but no decision request is filed. Switching
     // the mode is a policy save, which wakes this queue to file it.

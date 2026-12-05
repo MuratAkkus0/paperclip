@@ -39,7 +39,7 @@ function costLabel(cost: GovernancePerformanceCohort["cost"]) {
     cost.subscriptionEventCount ? `${cost.subscriptionEventCount} subscription events, monetary cost unknown` : "",
     cost.unpricedEventCount ? `${cost.unpricedEventCount} unpriced` : "",
     cost.unknownBillingEventCount ? `${cost.unknownBillingEventCount} unknown billing` : "",
-    cost.runsWithoutCostEvents ? `${cost.runsWithoutCostEvents} runs without cost events` : "",
+    cost.runsWithoutCostEvents ? `${cost.runsWithoutCostEvents} ${cost.runsWithoutCostEvents === 1 ? "run" : "runs"} without cost events` : "",
   ].filter(Boolean).join(", ");
   // Partial cost makes both values lower bounds.
   const lowerBound = cost.completeness === "complete" ? "" : "At least ";

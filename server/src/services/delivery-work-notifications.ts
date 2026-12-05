@@ -65,6 +65,7 @@ export const DELIVERY_QUEUES = {
   providerLimitResume: "provider-limit-resume",
   governanceObjectives: "governance-objectives",
   governanceExperiments: "governance-experiments",
+  governanceNotifications: "governance-notifications",
   executionReplacement: "execution-replacement",
   executionContinuation: "execution-continuation",
   executionStatus: "execution-status",

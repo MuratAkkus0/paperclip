@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GovernancePolicyPreview, GovernancePolicyRevision, GovernanceRequest } from "@paperclipai/shared";
+
+const previewPolicy = vi.hoisted(() => vi.fn());
+const save = vi.hoisted(() => vi.fn());
+vi.mock("@/api/governance", () => ({ governanceApi: { previewPolicy, save } }));
+
+import { GovernancePolicyEditor } from "./GovernancePolicyEditor";
+
+const current: GovernancePolicyRevision = {
+  revision: 3, policy: { schemaVersion: 1, mode: "approval", emergencyStop: false }, authorizedBy: "owner", authorizedAt: "2026-12-01T00:00:00.000Z",
+};
+const labels = new Proxy({}, { get: (_target, key) => `label:${String(key)}` }) as Record<GovernanceRequest["action"], string>;
+
+function previewResult(overrides: Partial<GovernancePolicyPreview> = {}): GovernancePolicyPreview {
+  return {
+    currentRevision: 3, expectedRevision: 3, nextRevision: 4, valid: true, issues: [],
+    policy: { schemaVersion: 1, mode: "observe", emergencyStop: false },
+    changes: [{ path: "mode", before: "approval", after: "observe" }],
+    mode: { before: "approval", after: "observe", emergencyStopBefore: false, emergencyStopAfter: false, effects: ["observe_read_only", "objectives_notified"] },
+    autoApply: { kindsAdded: [], kindsRemoved: [], effectiveBefore: [], effectiveAfter: [], dailyLimitBefore: null, dailyLimitAfter: null },
+    catalog: { modelsAdded: [], modelsRemoved: [], skillsAdded: [], skillsRemoved: [], maxConcurrentBefore: null, maxConcurrentAfter: null },
+    hire: { disabledReasonBefore: "hire_caps", disabledReasonAfter: "hire_caps" },
+    protectedAgents: { added: [], removed: [] },
+    invalidatedRequests: [{ id: "11111111-1111-4111-8111-111111111111", action: "worker_hire", origin: "agent", targetType: "agent",
+      targetId: null, approvalId: "22222222-2222-4222-8222-222222222222", policyRevision: 3, reason: "policy_changed", catalogConflict: false }],
+    experiments: [],
+    staleHires: [{ requestId: "33333333-3333-4333-8333-333333333333", agentId: "44444444-4444-4444-8444-444444444444", agentName: "Pending Worker",
+      policyRevision: 3 }],
+    ...overrides,
+  };
+}
+
+async function act(callback: () => void | Promise<void>) {
+  let result: void | Promise<void> = undefined;
+  flushSync(() => { result = callback(); });
+  await result;
+  for (let i = 0; i < 4; i += 1) {
+    await Promise.resolve();
+    await new Promise(resolve => window.setTimeout(resolve, 0));
+  }
+}
+
+function button(container: HTMLElement, name: string) {
+  const found = [...container.querySelectorAll("button")].find(item => item.textContent === name);
+  if (!found) throw new Error(`No button ${name}`);
+  return found as HTMLButtonElement;
+}
+
+function type(textarea: HTMLTextAreaElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, value);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("GovernancePolicyEditor", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    previewPolicy.mockReset();
+    save.mockReset();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(() => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <GovernancePolicyEditor companyId="co" companyPrefix="CO" current={current} requestLabels={labels} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ));
+  });
+
+  afterEach(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+
+  it("previews before save and saves exactly the previewed policy and revision", async () => {
+    expect(button(container, "Save policy").disabled).toBe(true);
+    const textarea = container.querySelector("textarea")!;
+    await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, mode: "observe", emergencyStop: false })));
+    previewPolicy.mockResolvedValue(previewResult());
+    await act(() => button(container, "Preview changes").click());
+    expect(previewPolicy).toHaveBeenCalledWith("co", 3, { schemaVersion: 1, mode: "observe", emergencyStop: false });
+    const text = container.textContent!;
+    expect(text).toContain("Saving creates revision 4.");
+    expect(text).toContain("Open requests closed by the save (1)");
+    expect(text).toContain("label:worker_hire");
+    expect(text).toContain("Pending Worker");
+    expect(text).toContain("Observe is read-only");
+    expect(button(container, "Save policy").disabled).toBe(false);
+
+    // Editing after the preview requires a new preview.
+    await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, mode: "disabled", emergencyStop: false })));
+    expect(button(container, "Save policy").disabled).toBe(true);
+    expect(container.textContent).toContain("Preview again.");
+    await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, mode: "observe", emergencyStop: false })));
+    save.mockResolvedValue({ ...current, revision: 4 });
+    await act(() => button(container, "Save policy").click());
+    expect(save).toHaveBeenCalledWith("co", 3, { schemaVersion: 1, mode: "observe", emergencyStop: false });
+  });
+
+  it("shows validation issues and keeps save disabled", async () => {
+    previewPolicy.mockResolvedValue(previewResult({ valid: false, policy: null, changes: [], invalidatedRequests: [], staleHires: [],
+      issues: [{ code: "schema", path: "mode", message: "Invalid option" }],
+      mode: { before: "approval", after: null, emergencyStopBefore: false, emergencyStopAfter: null, effects: [] } }));
+    await act(() => button(container, "Preview changes").click());
+    expect(container.textContent).toContain("This policy cannot be saved.");
+    expect(container.textContent).toContain("Invalid option");
+    expect(button(container, "Save policy").disabled).toBe(true);
+  });
+
+  it("reports malformed JSON locally without calling the server", async () => {
+    await act(() => type(container.querySelector("textarea")!, "{ not json"));
+    await act(() => button(container, "Preview changes").click());
+    expect(previewPolicy).not.toHaveBeenCalled();
+    expect(container.querySelector("[role=alert]")).not.toBeNull();
+  });
+});

@@ -167,6 +167,35 @@ export function GovernanceSummarySection({ companyId, companyPrefix }: { company
           {data.decisionsTruncated && (
             <p className="text-muted-foreground">More blocked tasks exist than are shown, so more decisions may be pending. Open the blocked inbox for the full list.</p>
           )}
+          <h4 className="font-medium">Owner notifications</h4>
+          {data.notifications.length === 0 ? (
+            <p className="text-muted-foreground">
+              No owner notification has been sent for a current limit. Conditions still inside their wait period and tasks you
+              cannot read are not listed, and the check runs about every 15 minutes, so a new limit can take that long to appear.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2" aria-label="Owner notifications">
+              {data.notifications.map(notification => (
+                <li key={notification.id} className="flex flex-col gap-0.5">
+                  <span className={notification.severity === "high" || notification.severity === "critical" ? "text-destructive" : undefined}>
+                    {notification.message}
+                  </span>
+                  <span className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                    <span>
+                      Notified {notification.notifyCount === 1 ? "once" : `${notification.notifyCount} times`}, last{" "}
+                      {formatDateTime(notification.lastNotifiedAt, { includeTimeZone: true })}
+                      {notification.resendAfter
+                        ? `; repeated after ${formatDateTime(notification.resendAfter, { includeTimeZone: true })} if still present`
+                        : "; not repeated"}
+                    </span>
+                    {notification.issueId && <Link className="underline" to={`/${companyPrefix}/issues/${notification.issueId}`}>View task</Link>}
+                    {notification.goalId && <Link className="underline" to={`/${companyPrefix}/goals/${notification.goalId}`}>View goal</Link>}
+                    {notification.agentId && <Link className="underline" to={`/${companyPrefix}/agents/${notification.agentId}`}>View agent</Link>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
     </section>

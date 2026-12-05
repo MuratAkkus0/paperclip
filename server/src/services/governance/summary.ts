@@ -8,6 +8,7 @@ import { listGovernanceObjectives } from "./objectives.js";
 import { getGovernancePolicy } from "./policy.js";
 import { listGovernanceRecovery } from "./recovery.js";
 import { listGovernanceRequests } from "./requests.js";
+import { listGovernanceNotifications } from "./notifications.js";
 
 const DAY_MS = 24 * 60 * 60_000;
 export const GOVERNANCE_SUMMARY_DEFAULT_DAYS = 7;
@@ -27,8 +28,9 @@ export function resolveGovernanceSummaryRange(input: { from?: string; to?: strin
 }
 
 /**
- * Deterministic owner summary composed from native reads. It adds no table, push
- * or LLM call, but it is not read-only: listing requests first closes expired or
+ * Deterministic owner summary composed from native reads and the open owner
+ * notifications (written by the background evaluator, never by this read). It
+ * makes no push or LLM call, but it is not read-only: listing requests first closes expired or
  * policy-superseded governance requests and withdraws their pending native
  * approval cards. Blocked work, requests and recovery use the caller's read access.
  */
@@ -55,7 +57,7 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
   const issuesSvc = issueService(db);
   const readCondition = await issueReadSqlCondition(db, actor);
   const blockedFilters = { attention: "blocked" as const, readCondition };
-  const [current, objectives, blockedRows, blockedTotal, requests, recovery, cost] = await Promise.all([
+  const [current, objectives, blockedRows, blockedTotal, requests, recovery, cost, notifications] = await Promise.all([
     getGovernancePolicy(db, companyId),
     listGovernanceObjectives(db, companyId),
     issuesSvc.list(companyId, { ...blockedFilters, limit: BLOCKED_ROW_LIMIT }),
@@ -63,6 +65,7 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
     listGovernanceRequests(db, companyId, actor),
     listGovernanceRecovery(db, companyId, actor),
     costService(db).summary(companyId, range),
+    listGovernanceNotifications(db, companyId, actor),
   ]);
 
   // The blocked attention list always carries blockedInboxAttention.
@@ -119,5 +122,6 @@ export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor
     },
     decisions,
     decisionsTruncated: blockedTotal > blocked.length,
+    notifications,
   };
 }

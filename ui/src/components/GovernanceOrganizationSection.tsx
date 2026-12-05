@@ -27,7 +27,7 @@ export function GovernanceRetirementResult({ item, companyPrefix }: { item: Gove
     const paused = (result.routinesPaused as Array<{ routineId: string }> | undefined) ?? [];
     return (
       <div className="w-full text-xs text-muted-foreground">
-        <div>{open?.total ?? 0} open tasks stay with the agent to finish. Nothing was reassigned.</div>
+        <div>{open?.total ?? 0} open {(open?.total ?? 0) === 1 ? "task stays" : "tasks stay"} with the agent to finish. Nothing was reassigned.</div>
         {open && Object.entries(open.byStatus).filter(([, entry]) => entry.count > 0).map(([status, entry]) => (
           <div key={status}>
             {status.replaceAll("_", " ")}: {entry.count}{" "}
