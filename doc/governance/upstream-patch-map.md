@@ -427,3 +427,11 @@ For a rebase, these are the files outside fork-owned governance modules that dif
 | New files in upstream-managed directories | `skills/paperclip-governance/SKILL.md` (G5), `tests/e2e/governance.spec.ts` and `tests/e2e/helpers/governance-disposable-db.ts` (G4) | The skill stays in the library but no agent receives it unless selected; its first call returns 403 and it says to stop. The e2e spec only runs in the e2e lane against its throwaway server. |
 
 `packages/paperclip-runner/src/drivers/acpx/provider-failure.ts` and `provider-failure.test.ts` also differ from upstream; they are the owner's own ACPX classification changes, not part of governance.
+
+
+## Native test fixes (after `76318a7ff`)
+
+Test-only patches to two upstream tests; no production file changed. See [progress.md](progress.md#final-verification-and-native-test-fixes-after-76318a7ff).
+
+- `server/src/__tests__/interrupted-preparation-hold-settle.test.ts`: `afterEach` repeats the run-scoped deletes until no late `activity_log` row from the background successor run remains.
+- `server/src/services/retry-workspace-continuity.test.ts`: the `live_source_operation` case stamps `finishedAt` 10 ms in the past to avoid a same-millisecond tie with the Retry request time.

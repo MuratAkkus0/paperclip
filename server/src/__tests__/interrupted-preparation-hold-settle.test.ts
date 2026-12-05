@@ -71,12 +71,23 @@ suite("held interrupted preparations on the shared ownership path", () => {
   }, 30_000);
 
   afterEach(async () => {
-    await db.delete(activityLog);
-    await db.delete(issueRecoveryActions);
-    await db.delete(environmentLeases);
-    await db.delete(executionWorkspaces);
-    await db.delete(heartbeatRunEvents);
-    await db.delete(heartbeatRuns);
+    // A person's Retry starts a successor run in the background that can still write activity rows for its run
+    // while this cleanup runs; such a late row makes the heartbeat_runs delete break
+    // activity_log_run_id_heartbeat_runs_id_fk. Repeat the run-scoped deletes until no late row remains.
+    for (let attempt = 0; ; attempt += 1) {
+      await db.delete(activityLog);
+      await db.delete(issueRecoveryActions);
+      await db.delete(environmentLeases);
+      await db.delete(executionWorkspaces);
+      await db.delete(heartbeatRunEvents);
+      try {
+        await db.delete(heartbeatRuns);
+        break;
+      } catch (error) {
+        if (attempt >= 20) throw error;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
     await db.delete(agentWakeupRequests);
     await db.delete(issues);
   });
