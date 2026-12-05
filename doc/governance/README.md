@@ -29,19 +29,19 @@ Opt-in policy sections, each deny-by-default when missing: `recovery` (with opti
 
 ## Upgrade and setup
 
-Run the normal Paperclip upgrade. Governance adds migrations `0515` to `0523`, seven governance tables in total:
+Run the normal Paperclip upgrade. Governance adds migrations `0519` to `0527` (renumbered from `0515`–`0523` when upstream `0515`–`0518` were merged; the SQL is unchanged, so a database that already applied them recognizes them by content), seven governance tables in total:
 
 | Migration | Change |
 | --- | --- |
-| `0515_glorious_psynapse` | New `governance_policy_revisions` table. |
-| `0516_living_master_chief` | New `governance_requests` table. |
-| `0517_premium_enchantress` | New `governance_objectives` table. |
-| `0518_curious_invisible_woman` | `governance_requests`: new nullable or defaulted columns, three NOT NULL constraints relaxed, partial unique index. No backfill. |
-| `0519_brainy_shen` | New `governance_agent_retirements` table. |
-| `0520_bitter_sugar_man` | New `governance_experiments` table; `governance_requests.requester_run_id` nullable, new `origin` column (default `agent`). |
-| `0521_gorgeous_lord_hawal` | New `governance_lessons` table. |
-| `0522_living_nighthawk` | New `governance_notifications` table (owner notifications). |
-| `0523_thankful_millenium_guard` | `governance_objectives`: four nullable columns (`priority`, `success_criteria`, `stop_criteria`, `budget_cents`). No backfill. |
+| `0519_glorious_psynapse` | New `governance_policy_revisions` table. |
+| `0520_living_master_chief` | New `governance_requests` table. |
+| `0521_premium_enchantress` | New `governance_objectives` table. |
+| `0522_curious_invisible_woman` | `governance_requests`: new nullable or defaulted columns, three NOT NULL constraints relaxed, partial unique index. No backfill. |
+| `0523_brainy_shen` | New `governance_agent_retirements` table. |
+| `0524_bitter_sugar_man` | New `governance_experiments` table; `governance_requests.requester_run_id` nullable, new `origin` column (default `agent`). |
+| `0525_gorgeous_lord_hawal` | New `governance_lessons` table. |
+| `0526_living_nighthawk` | New `governance_notifications` table (owner notifications). |
+| `0527_thankful_millenium_guard` | `governance_objectives`: four nullable columns (`priority`, `success_criteria`, `stop_criteria`, `budget_cents`). No backfill. |
 
 All of them only touch governance tables, write no rows for existing companies and enable nothing. They are forward-only: there are no down migrations (see [Rollback procedures](#rollback-procedures) and the [runbook](runbook.md#7-upgrade-downgrade-and-disable)). The empty policy history resolves to revision 0 with this effective configuration.
 

@@ -487,7 +487,6 @@ export const SETUP_TOKEN_PREFIX = "sk-ant-oat01-";
 // The line that introduces the token. The success screen prints this exact line
 // right before the token block. The token parser binds the token to this anchor.
 export const SETUP_TOKEN_BEFORE_ANCHOR = "Your OAuth token (valid for 1 year):";
-// Local fork: the validity wording varies between Claude Code versions.
 export const SETUP_TOKEN_BEFORE_ANCHOR_RE = /^Your OAuth token \(valid for [^():]{1,40}\):$/;
 
 // The line that follows the token. The success screen prints this exact line
