@@ -10,6 +10,7 @@ import type { GovernancePolicyPreview, GovernancePolicyRevision, GovernanceReque
 const previewPolicy = vi.hoisted(() => vi.fn());
 const save = vi.hoisted(() => vi.fn());
 vi.mock("@/api/governance", () => ({ governanceApi: { previewPolicy, save } }));
+vi.mock("@/api/agents", () => ({ agentsApi: { list: vi.fn().mockResolvedValue([]), adapterModels: vi.fn().mockResolvedValue([]) } }));
 
 import { GovernancePolicyEditor } from "./GovernancePolicyEditor";
 
@@ -121,25 +122,25 @@ describe("GovernancePolicyEditor", () => {
 
   it("edits per-kind request rules in the draft and previews them like any other edit", async () => {
     const textarea = container.querySelector("textarea")!;
-    const allow = container.querySelector<HTMLInputElement>("input[aria-label='Allow worker_hire']")!;
-    expect(allow.checked).toBe(true);
-    await act(() => allow.click());
+    const allow = () => container.querySelector<HTMLButtonElement>("[aria-label='Allow worker_hire']")!;
+    expect(allow().getAttribute("aria-checked")).toBe("true");
+    await act(() => allow().click());
     expect(JSON.parse(textarea.value).requestKinds).toEqual({ worker_hire: { allowed: false } });
-    const roles = container.querySelector<HTMLInputElement>("input[aria-label='Requester roles for routine_pause']")!;
-    await act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(roles, " engineer, qa, engineer ");
-      roles.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    });
+    const rolesInput = () => container.querySelector<HTMLInputElement>("[aria-label='Requester roles for routine_pause'] input")!;
+    for (const role of ["engineer", "qa", "engineer"]) {
+      await act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(rolesInput(), role);
+        rolesInput().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
     expect(JSON.parse(textarea.value).requestKinds).toEqual({
       worker_hire: { allowed: false }, routine_pause: { requesterRoles: ["engineer", "qa"] },
     });
     // Allowed with no roles removes the rule; no rules removes the field.
-    await act(() => container.querySelector<HTMLInputElement>("input[aria-label='Allow worker_hire']")!.click());
-    const cleared = container.querySelector<HTMLInputElement>("input[aria-label='Requester roles for routine_pause']")!;
-    await act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(cleared, "");
-      cleared.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-    });
+    await act(() => allow().click());
+    for (const role of ["Engineer", "QA"]) {
+      await act(() => container.querySelector<HTMLButtonElement>(`[aria-label='Remove ${role}']`)!.click());
+    }
     expect(JSON.parse(textarea.value)).toEqual({ schemaVersion: 1, mode: "approval", emergencyStop: false });
     expect(previewPolicy).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
@@ -149,16 +150,20 @@ describe("GovernancePolicyEditor", () => {
     const textarea = container.querySelector("textarea")!;
     const malformed = JSON.stringify({ schemaVersion: 1, requestKinds: ["worker_hire"], mode: "approval", emergencyStop: false }, null, 2);
     await act(() => type(textarea, malformed));
-    const allow = container.querySelector<HTMLInputElement>("input[aria-label='Allow worker_hire']")!;
-    expect(allow.disabled).toBe(true);
-    expect(container.querySelector<HTMLInputElement>("input[aria-label='Requester roles for routine_pause']")!.disabled).toBe(true);
-    await act(() => allow.click());
+    expect(container.querySelector("[aria-label='Allow worker_hire']")).toBeNull();
+    expect(container.textContent).toContain("requestKinds in the JSON is not an object");
     expect(textarea.value).toBe(malformed);
     // A well-formed field keeps its position in the draft when a rule is edited.
     await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, requestKinds: { routine_pause: { allowed: false } }, mode: "approval" })));
-    await act(() => container.querySelector<HTMLInputElement>("input[aria-label='Allow worker_hire']")!.click());
+    await act(() => container.querySelector<HTMLButtonElement>("[aria-label='Allow worker_hire']")!.click());
     expect(Object.keys(JSON.parse(textarea.value))).toEqual(["schemaVersion", "requestKinds", "mode"]);
     expect(JSON.parse(textarea.value).requestKinds).toEqual({ routine_pause: { allowed: false }, worker_hire: { allowed: false } });
+  });
+
+  it("pauses the form while the JSON is not a valid object", async () => {
+    await act(() => type(container.querySelector("textarea")!, "{ not json"));
+    expect(container.textContent).toContain("the form is paused");
+    expect(container.querySelector("[aria-label='Policy builder']")).toBeNull();
   });
 
   it("reports malformed JSON locally without calling the server", async () => {

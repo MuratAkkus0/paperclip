@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import {
-  GOVERNANCE_REQUEST_ACTIONS, type GovernancePolicy, type GovernancePolicyPreview, type GovernancePolicyRevision, type GovernanceRequest,
-  type GovernanceRequestKindRule,
-} from "@paperclipai/shared";
+import type { GovernancePolicy, GovernancePolicyPreview, GovernancePolicyRevision, GovernanceRequest } from "@paperclipai/shared";
 import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { GovernancePolicyBuilder } from "./GovernancePolicyBuilder";
 
 const EFFECT_LABELS: Record<GovernancePolicyPreview["mode"]["effects"][number], string> = {
   governance_enabled: "Governance turns on: agents can file governed proposals.",
@@ -49,76 +47,6 @@ function parseObject(text: string): Record<string, unknown> | null {
 }
 
 /**
- * Compact per-kind rules (policy.requestKinds, spec 5.1) that edit the JSON draft: unchecking Allowed refuses agent
- * proposals of the kind; roles (comma separated, exact native role text) narrow who may propose it. A kind left
- * allowed with no roles is removed from the draft, so it keeps native governance behaviour. Saved through the same
- * preview-then-save path as any other edit.
- */
-function GovernanceRequestKindRules({ draft, disabled, requestLabels, onChange }: {
-  draft: Record<string, unknown> | null; disabled: boolean; requestLabels: Record<GovernanceRequest["action"], string>;
-  onChange: (next: Record<string, unknown>) => void;
-}) {
-  const raw = draft?.requestKinds;
-  const wellFormed = raw === undefined || (typeof raw === "object" && raw !== null && !Array.isArray(raw));
-  // A malformed requestKinds (array, string, ...) is left for the preview to report, never silently replaced.
-  const editable = Boolean(draft) && wellFormed;
-  const rules = (wellFormed && raw ? raw : {}) as Record<string, GovernanceRequestKindRule>;
-  function setRule(kind: string, rule: GovernanceRequestKindRule) {
-    if (!draft || !editable) return;
-    const next = { ...rules };
-    const roles = rule.requesterRoles ?? [];
-    if (rule.allowed !== false && !roles.length) delete next[kind];
-    else next[kind] = { ...(rule.allowed === false ? { allowed: false } : {}), ...(roles.length ? { requesterRoles: roles } : {}) };
-    if (Object.keys(next).length) {
-      // Spreading keeps an existing requestKinds key in its place in the draft.
-      onChange({ ...draft, requestKinds: next });
-    } else {
-      const { requestKinds: _previous, ...rest } = draft;
-      onChange(rest);
-    }
-  }
-  return (
-    <details className="rounded-md border border-border p-2 text-sm" aria-label="Request kind rules">
-      <summary className="cursor-pointer font-medium">Request kinds ({Object.keys(rules).length} with rules)</summary>
-      <p className="my-1 text-xs text-muted-foreground">
-        Which kinds agents may propose and which native roles may propose them. Roles only narrow the built-in proposer scope;
-        leave a kind allowed with no roles to keep the default. Changes edit the JSON draft; preview and save as usual.
-      </p>
-      {!draft && <p className="text-xs text-muted-foreground">Fix the JSON draft to edit request kinds here.</p>}
-      {draft && !wellFormed && (
-        <p className="text-xs text-muted-foreground">requestKinds in the JSON draft is not an object; fix it in the JSON to edit request kinds here.</p>
-      )}
-      <table className="w-full text-left text-xs">
-        <thead><tr className="text-muted-foreground"><th className="pr-2">Kind</th><th className="pr-2">Allowed</th><th>Requester roles</th></tr></thead>
-        <tbody>
-          {GOVERNANCE_REQUEST_ACTIONS.map(kind => {
-            const rule = rules[kind] ?? {};
-            const roles = (rule.requesterRoles ?? []).join(", ");
-            return (
-              <tr key={kind} className="border-t border-border">
-                <td className="pr-2">{requestLabels[kind]}</td>
-                <td className="pr-2">
-                  <input type="checkbox" aria-label={`Allow ${kind}`} checked={rule.allowed !== false} disabled={disabled || !editable}
-                    onChange={event => setRule(kind, { ...rule, allowed: event.target.checked })} />
-                </td>
-                <td>
-                  <input key={`${kind}:${roles}`} aria-label={`Requester roles for ${kind}`} defaultValue={roles} placeholder="any role"
-                    disabled={disabled || !editable} className="w-full rounded border border-border bg-transparent px-1 font-mono"
-                    onBlur={event => {
-                      const next = [...new Set(event.target.value.split(",").map(role => role.trim()).filter(Boolean))];
-                      if (next.join(", ") !== roles) setRule(kind, { ...rule, requesterRoles: next });
-                    }} />
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </details>
-  );
-}
-
-/**
  * Validated policy editor with a dry-run preview. Save is offered only for the exact text and revision that was
  * previewed and found valid, so the owner always sees what a save closes, re-files or withdraws first.
  */
@@ -135,14 +63,14 @@ export function GovernancePolicyEditor({ companyId, companyPrefix, current, requ
   const [previewed, setPreviewed] = useState<{ text: string; result: GovernancePolicyPreview } | null>(null);
   const result = previewed && previewed.text === text && previewed.result.expectedRevision === current.revision ? previewed.result : null;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const prefillNonce = prefill?.nonce;
   useEffect(() => {
     if (!prefill) return;
     setDraft(JSON.stringify(prefill.policy, null, 2));
     setPreviewed(null);
     setParseError(null);
-    textareaRef.current?.scrollIntoView?.({ block: "center" });
-    textareaRef.current?.focus();
+    containerRef.current?.scrollIntoView?.({ block: "start" });
     // Only a new prefill request replaces the draft.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillNonce]);
@@ -178,33 +106,42 @@ export function GovernancePolicyEditor({ companyId, companyPrefix, current, requ
     preview.mutate({ text, policy: parsed as Record<string, unknown> });
   }
 
+  const dirty = draft !== null;
   return (
-    <div className="flex flex-col gap-2">
-      <h3 className="text-sm font-semibold">Policy editor</h3>
-      <p className="text-sm text-muted-foreground">
-        Edit revision {current.revision} as JSON. Preview the change to see what saving it would do; nothing is saved until you choose Save.
-      </p>
-      <p className="text-xs text-muted-foreground" aria-label="Recovery configuration help">
-        Recovery (Policy autonomy, optional): <span className="font-mono">excludedAgentIds</span> (never retried automatically),{" "}
-        <span className="font-mono">allowedFailureClasses</span> (quota_exhausted, rate_limit),{" "}
-        <span className="font-mono">maxAttemptsPerIncident</span> (1–3), <span className="font-mono">maxRecoveryAgeHours</span> (1–216),{" "}
-        <span className="font-mono">backoffCeilingSeconds</span> (doubles the grace per attempt up to this cap, at least the grace; jitter is added on top) and{" "}
-        <span className="font-mono">jitterSeconds</span> (0–300, stable per incident). Leave them out to keep native behaviour.
-      </p>
-      <Textarea ref={textareaRef} aria-label="Governance policy JSON" className="font-mono text-xs" rows={12} spellCheck={false} value={text}
-        disabled={save.isPending} onChange={event => setDraft(event.target.value)} />
-      <GovernanceRequestKindRules draft={parseObject(text)} disabled={save.isPending} requestLabels={requestLabels}
-        onChange={next => setDraft(JSON.stringify(next, null, 2))} />
-      <div className="flex flex-wrap gap-2">
+    <div ref={containerRef} className="flex flex-col gap-3">
+      <div className="flex flex-col gap-0.5">
+        <h3 className="text-sm font-semibold">Policy</h3>
+        <p className="text-sm text-muted-foreground">
+          Choose what agents may do on their own and what waits for you. Changes stay a draft of revision {current.revision} until you
+          preview and save them.
+        </p>
+      </div>
+      <fieldset disabled={save.isPending} className="contents">
+        <GovernancePolicyBuilder companyId={companyId} draft={parseObject(text)} requestLabels={requestLabels}
+          onChange={next => { setDraft(JSON.stringify(next, null, 2)); setParseError(null); }} />
+        <details className="rounded-lg border border-border p-3 text-sm" open={parseObject(text) === null || undefined}>
+          <summary className="cursor-pointer font-medium">Advanced: edit as JSON</summary>
+          <p className="my-2 text-xs text-muted-foreground">
+            The same draft as the form above. Edits here show in the form as soon as the JSON is a valid object.
+          </p>
+          <Textarea ref={textareaRef} aria-label="Governance policy JSON" className="font-mono text-xs" rows={14} spellCheck={false} value={text}
+            onChange={event => setDraft(event.target.value)} />
+        </details>
+      </fieldset>
+      <div className={"sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/95 p-3 backdrop-blur" +
+        (dirty ? "" : " opacity-90")}>
+        <span className="mr-auto text-sm text-muted-foreground">
+          {dirty ? (result ? "Preview ready. Check it below, then save." : "Unsaved changes.") : "No changes."}
+        </span>
+        {dirty && (
+          <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => { setDraft(null); setPreviewed(null); setParseError(null); }}>
+            Discard
+          </Button>
+        )}
         <Button size="sm" variant="outline" disabled={preview.isPending || save.isPending} onClick={runPreview}>Preview changes</Button>
         <Button size="sm" disabled={!result?.valid || !result.policy || save.isPending} onClick={() => result && save.mutate(result)}>
           Save policy
         </Button>
-        {draft !== null && (
-          <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => { setDraft(null); setPreviewed(null); setParseError(null); }}>
-            Discard
-          </Button>
-        )}
       </div>
       {parseError && <p role="alert" className="text-sm text-destructive">{parseError}</p>}
       {preview.error && <p role="alert" className="text-sm text-destructive">{describeError(preview.error).body}</p>}
