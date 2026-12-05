@@ -18,7 +18,7 @@ const timerLabels: Record<GovernanceCapability["timerHeartbeat"]["classification
 };
 
 /** Short label for each owner notification condition, shown above its message. */
-const governanceNotificationLabels: Record<GovernanceNotificationCondition, string> = {
+export const governanceNotificationLabels: Record<GovernanceNotificationCondition, string> = {
   provider_recovery_manual: "Provider recovery needs a manual retry",
   objective_planning_stalled: "Objective planning stalled",
   experiment_decision_overdue: "Experiment decision overdue",
@@ -43,7 +43,7 @@ function capabilityCost(cost: GovernanceCapability["cost"]) {
   return `At least ${known}${parts.length ? `, ${parts.join(", ")}` : ""}`;
 }
 
-function summaryCost(cost: GovernanceSummary["cost"]) {
+export function summaryCost(cost: GovernanceSummary["cost"]) {
   if (cost.knownSpendCents === null) {
     return cost.pendingRunCount
       ? `Unknown: no cost events recorded yet, ${cost.pendingRunCount} runs awaiting cost accounting.`
