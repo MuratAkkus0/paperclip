@@ -9,6 +9,10 @@ All endpoints require an active company owner using a Board session or local-tru
 | `GET /api/companies/{companyId}/governance/revisions` | Read up to 50 recent revisions in descending order. |
 | `GET /api/companies/{companyId}/governance/recovery` | Inspect native provider-limit holds while governance is enabled. Results respect native task visibility. |
 | `POST /api/companies/{companyId}/governance/recovery/{actionId}/cancel` | Cancel a pending visible automatic retry while governance is enabled. Repeating the cancellation returns 204. A committed retry receipt returns 409. |
+| `GET /api/companies/{companyId}/governance/capabilities` | Read-only agent capabilities while governance is enabled: model (null = unknown), skills, open tasks, 30-day run outcomes and cost with completeness (`unknown`, `partial`, `complete`), and timer heartbeat class (`idle_llm_risk`, `timer_guarded`, `inert_config`, `off`). Never returns adapter or runtime configuration. |
+| `GET /api/companies/{companyId}/governance/summary?from&to` | Deterministic owner summary while governance is enabled. Defaults to the last 7 days, at most 31 days. Cost reports known spend plus unpriced, unknown-billing and pending counts; `complete` is false when any are present or no events exist, and `knownSpendCents` is null when no events exist. `decisionsTruncated` is true when blocked work beyond the displayed rows may hold more decisions. |
+| `GET /api/companies/{companyId}/governance/starter-routines` | List starter routine templates with installed state, routine ID and suggested time zone. Available in any mode. |
+| `POST /api/companies/{companyId}/governance/starter-routines/{templateKey}` | Body `{ "assigneeAgentId"?: uuid \| null, "goalId"?: uuid \| null }`. Creates a paused native routine with a disabled schedule trigger (201). A second install returns 409 `routine_origin_exists`. Never activates anything. |
 
 Example update body
 

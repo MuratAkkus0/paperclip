@@ -1,5 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
-import { governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, updateGovernancePolicySchema } from "@paperclipai/shared";
+import { governanceCapabilitiesSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -14464,6 +14464,37 @@ registry.registerPath({ method: "post", path: governancePath + "/requests/{reque
   summary: "Apply a current governance request approved by the authenticated company owner",
   request: { params: governanceParams.extend({ requestId: z.string().uuid() }) },
   responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+
+registry.registerPath({ method: "get", path: governancePath + "/objectives", tags: ["companies"],
+  summary: "List company objective planning settings and decisions",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.array(governanceObjectiveSchema)), 403: r.forbidden } });
+registry.registerPath({ method: "patch", path: governancePath + "/objectives/{goalId}", tags: ["companies"],
+  summary: "Configure bounded planning for a native goal",
+  request: { params: governanceParams.extend({ goalId: z.string().uuid() }), body: jsonBody(governanceObjectiveInputSchema) },
+  responses: { 200: r.ok(governanceObjectiveSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+
+registry.registerPath({ method: "get", path: governancePath + "/capabilities", tags: ["companies"],
+  summary: "List read-only agent capabilities, 30-day outcomes, cost completeness and timer heartbeat risk",
+  description: "Requires an authenticated company owner session while governance is enabled. Never returns adapter or runtime configuration.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(governanceCapabilitiesSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/summary", tags: ["companies"],
+  summary: "Read the deterministic owner summary for a period of at most 31 days",
+  description: "Requires an authenticated company owner session while governance is enabled. Defaults to the last 7 days.",
+  request: { params: governanceParams, query: governanceSummaryQuerySchema },
+  responses: { 200: r.ok(governanceSummarySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/starter-routines", tags: ["companies"],
+  summary: "List governance starter routine templates and their installed state",
+  description: "Requires an authenticated company owner session.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.array(governanceStarterRoutineSchema)), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/starter-routines/{templateKey}", tags: ["companies"],
+  summary: "Install a starter routine template as a paused routine with a disabled schedule",
+  description: "Requires an authenticated company owner session. Never enables the routine or its trigger.",
+  request: { params: governanceParams.extend({ templateKey: governanceStarterRoutineKeySchema }), body: jsonBody(governanceStarterRoutineInstallSchema) },
+  responses: { 201: r.ok(governanceStarterRoutineInstalledSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden,
+    404: r.notFound, 409: r.conflict, 422: r.unprocessable } });
 
 export function buildOpenApiDocument(): any {
   return applyPluginSettingsVisibility(applyDocumentFixups({

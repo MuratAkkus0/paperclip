@@ -7,6 +7,7 @@ import { issueDisplayStatusSql } from "./issue-display-status.js";
 import { notifyStrandedAgentStatus, notifyActiveRunSilence } from "./live-run-recovery-notifications.js";
 import { finishedIdleWake } from "./idle-work-proof.js";
 import { notifyDeferredExecutionEligibility } from "./deferred-execution-notifications.js";
+import { notifyGovernanceObjectives } from "./governance/objective-notifications.js";
 import { notifyIssueGraphRecovery } from "./issue-recovery-notifications.js";
 import { notifyRunDispatch } from "./run-dispatch-notifications.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
@@ -12486,6 +12487,12 @@ export function issueService(db: Db) {
               (issueData.status === undefined &&
                 (blockedByIssueIds !== undefined || issueData.unblockDescriptor !== undefined)))) {
           patch.statusVersion = sql`${issues.statusVersion} + 1` as unknown as number;
+        }
+        if (patch.status !== undefined && patch.status !== receiptExisting.status || patch.goalId !== undefined) {
+          const objectives = new Set([receiptExisting.goalId, patch.goalId]);
+          for (const goalId of objectives) {
+            if (goalId) await notifyGovernanceObjectives(tx, receiptExisting.companyId, goalId);
+          }
         }
         await notifyStatusCardIssueChange(tx, receiptExisting.companyId);
         if (patch.status !== undefined || patch.completedAt !== undefined || patch.cancelledAt !== undefined) {

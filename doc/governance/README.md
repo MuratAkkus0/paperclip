@@ -41,6 +41,25 @@ Paperclip can request Retry for a native failure with a provider-reported reset 
 
 When a reset is unknown or a retry is refused, open the affected task to inspect its native recovery message. Restore provider capacity or credentials first, reconcile any uncertain side effects, and use the native Retry control when appropriate. Governance never changes provider accounts, credentials, or models.
 
+## Capabilities and owner summary
+
+With governance enabled (any mode except Disabled), **Company settings → AI governance** shows:
+
+- **Owner summary**: recorded cost for the selected period (default the last 7 days; shown as "At least X" with the unpriced, unknown-billing and pending parts listed when pricing is incomplete, and as unknown when no cost events exist), plus the current blocked tasks, open governance requests, active provider recovery incidents, objectives and a deterministic list of decisions that need you. The decision list says so when blocked work beyond the 25 displayed rows may hold more decisions. The API accepts `?from=&to=` (ISO timestamps, at most 31 days).
+- **Capabilities**: one row per agent with model (Unknown if not configured), skills (unresolved if not in the company library), open tasks, 30-day run outcomes with sample size, 30-day cost with completeness, and the timer heartbeat class. **Risk: wakes on a timer without work** means the native scheduler would wake that agent periodically even with no assigned task, which can cost model calls. To remove the risk, turn the agent's timer heartbeat off, or enable *skip timer when no actionable work* in the agent's native settings. Governance never changes agent configuration.
+
+## Starter routines
+
+Owners can install six starter templates in any mode: daily strategy, opportunity discovery, daily summary, learning reflection, weekly optimization and mission continuity. Installing creates a native routine in the **paused** state with a **disabled** schedule trigger, using your workspace time zone (Europe/Berlin if none is recorded). Nothing runs until you activate it. A template can be installed once; archive the routine to install it again.
+
+To activate a template:
+
+1. Open the routine from the **Open routine** link and choose a default agent if none is set.
+2. **Resume the routine first** (status Active).
+3. **Then enable its schedule trigger.** Enabling recomputes the next run from the current time.
+
+Do not enable the trigger while the routine is still paused and resume it much later. Native routine resume does not recompute the trigger's next run, so a stale time would fire once immediately (catch-up is `skip_missed`, so at most once). To stop a template, pause the routine or disable its trigger natively.
+
 ## Rollback
 
 Turn off Observe to remove the view. Clear the company stop to restore native automatic recovery for future post-failure incidents. Existing incidents stopped or cancelled by the owner remain available for human Retry where native rules permit. Downgrading the application leaves the additive policy table and its audit history on disk. A downgrade removes enforcement of this fork's owner stop.

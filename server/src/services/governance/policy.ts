@@ -7,6 +7,7 @@ import {
   type GovernancePolicyRevision,
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound } from "../../errors.js";
+import { notifyGovernanceObjectives } from "./objective-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
 
@@ -102,6 +103,8 @@ export async function saveGovernancePolicy(db: Db, input: {
     if (previous.revision !== input.expectedRevision)
       throw conflict("Governance policy changed. Reload the latest revision and retry.");
     await notifyDeliveryWork(tx, DELIVERY_QUEUES.providerLimitResume, JSON.stringify({ companyId: input.companyId }));
+    if (previous.policy.mode !== policy.mode || previous.policy.emergencyStop !== policy.emergencyStop)
+      await notifyGovernanceObjectives(tx, input.companyId);
     const [revision] = await tx.insert(governancePolicyRevisions).values({
       companyId: input.companyId,
       revision: previous.revision + 1,

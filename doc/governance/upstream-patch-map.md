@@ -28,3 +28,27 @@ On rebase, generate the additive migration again only if the migration sequence 
 | Governance routes, request service, and OpenAPI | Add run-bound API discovery, deduplication, and owner application through the real approval contract. | Native Board route and governance application integration. |
 | Native Retry admission and governance policy | Serialize per-company recovery limits with Retry intent insertion. Reuse existing deadlines for grace and spacing. | Concurrent provider-limit fixtures and real heartbeat completion through a mock adapter. |
 | Company settings | Select company mode, opt into bounded recovery, and navigate to or apply a native approval. | UI typecheck and isolated settings smoke. |
+
+## Phase 2 objective planning
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `governance_objectives`, migration 0517, shared objective contracts | Owner-configured planning bounds keyed to native Goals. | Migration checks, embedded PostgreSQL tests. |
+| `server/src/services/governance/objectives.ts`, `objective-notifications.ts`, governance routes, OpenAPI | Event-driven evaluator and durable deadline owner. Creates and wakes planning work through native issue and assignment services. | `governance-objectives.integration.test.ts`. |
+| `server/src/services/issues.ts`, `goals.ts`, `governance/policy.ts` | One-line transactional notifications when issue status or goal membership, goal status, or policy mode changes. No behavior change otherwise. | Issue and goal service suites. |
+| `server/src/index.ts`, `delivery-work-notifications.ts` | Register the `governance-objectives` delivery queue with the same run gates as provider recovery. | Server typecheck, integration test with a real coordinator. |
+| `ui/src/components/GovernanceObjectivesSection.tsx` | Owner objective form in governance settings. | UI typecheck. |
+
+On rebase, keep the issue update notification inside the issue update transaction, and recheck that `queueIssueAssignmentWakeup` still skips `backlog` and records the issue ID in the wake payload.
+
+## Phase 2 capabilities, summary and starter routines
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `packages/shared/src/governance.ts`, `index.ts` | Capability, summary and starter routine contracts. | Shared typecheck, OpenAPI route test. |
+| `server/src/services/governance/capabilities.ts`, `summary.ts`, `starter-routines.ts`, governance routes, OpenAPI | Read-only composition of native reads, and starter install through native routine service. No new table or migration. | `governance-phase2.integration.test.ts`, `openapi-routes.test.ts`. |
+| `server/src/services/company-skills.ts` | Export `resolveAgentConfiguredModel` (adapter config model, then runtime config model) and use it in the private `snapshotAgentConfig`. Same behavior. | Server typecheck. |
+| `ui/src/components/GovernancePhase2Sections.tsx`, `GovernanceSettingsSection.tsx`, `ui/src/api/governance.ts` | Capabilities table, owner summary and starter routine list in governance settings. | UI typecheck. No browser smoke yet. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files, set to their blob IDs. | Run the sync with `--check` after commit. |
+
+On rebase, recheck that `parseHeartbeatPolicy`, `agentWakesOnItsOwn`, `costService.byAgent`/`summary`, `issueService.list` blocked attention, and `routineService.create`/`createTrigger` origin handling keep their contracts. Recheck whether upstream now recomputes `nextRunAt` when a routine is resumed; if so, the activation-order caveat in the README can be dropped.

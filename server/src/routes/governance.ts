@@ -1,13 +1,20 @@
 import { Router, type Request } from "express";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
-import { governanceRequestInputSchema, updateGovernancePolicySchema } from "@paperclipai/shared";
+import {
+  governanceObjectiveInputSchema, governanceRequestInputSchema, governanceStarterRoutineInstallSchema,
+  governanceStarterRoutineKeySchema, governanceSummaryQuerySchema, updateGovernancePolicySchema,
+} from "@paperclipai/shared";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { badRequest, forbidden } from "../errors.js";
 import { validate } from "../middleware/validate.js";
 import { assertGovernanceOwner, getGovernancePolicy, listGovernancePolicies, saveGovernancePolicy } from "../services/governance/policy.js";
 import { cancelGovernanceRecovery, listGovernanceRecovery } from "../services/governance/recovery.js";
+import { listGovernanceObjectives, saveGovernanceObjective } from "../services/governance/objectives.js";
 import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest } from "../services/governance/requests.js";
+import { listGovernanceCapabilities } from "../services/governance/capabilities.js";
+import { getGovernanceOwnerSummary, resolveGovernanceSummaryRange } from "../services/governance/summary.js";
+import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 
 export function governanceRoutes(db: Db) {
@@ -108,6 +115,54 @@ export function governanceRoutes(db: Db) {
     if (!id.success) throw badRequest("Invalid governance request ID");
     res.json(await applyGovernanceRequest(db, { ...owner, requestId: id.data }, req.actor));
   });
+
+  router.get("/companies/:companyId/governance/objectives", async (req, res) => {
+    const { companyId, userId } = ownerContext(req);
+    await assertGovernanceOwner(db, companyId, userId);
+    res.json(await listGovernanceObjectives(db, companyId));
+  });
+
+  router.patch("/companies/:companyId/governance/objectives/:goalId", validate(governanceObjectiveInputSchema), async (req, res) => {
+    const owner = ownerContext(req);
+    const goalId = z.uuid().safeParse(req.params.goalId);
+    if (!goalId.success) throw badRequest("Invalid objective goal ID");
+    res.json(await saveGovernanceObjective(db, { ...req.body, ...owner, goalId: goalId.data }));
+  });
+
+  /** Owner read that is refused while governance is disabled, like provider recovery. */
+  async function enabledOwnerRead(req: Request, message: string) {
+    const owner = ownerContext(req);
+    await assertGovernanceOwner(db, owner.companyId, owner.userId);
+    if ((await getGovernancePolicy(db, owner.companyId)).policy.mode === "disabled") throw forbidden(message);
+    return owner;
+  }
+
+  router.get("/companies/:companyId/governance/capabilities", async (req, res) => {
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect agent capabilities.");
+    res.json(await listGovernanceCapabilities(db, companyId, req.actor));
+  });
+
+  router.get("/companies/:companyId/governance/summary", async (req, res) => {
+    const query = governanceSummaryQuerySchema.safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid summary period");
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to read the owner summary.");
+    res.json(await getGovernanceOwnerSummary(db, companyId, req.actor, resolveGovernanceSummaryRange(query.data)));
+  });
+
+  router.get("/companies/:companyId/governance/starter-routines", async (req, res) => {
+    const { companyId, userId } = ownerContext(req);
+    await assertGovernanceOwner(db, companyId, userId);
+    res.json(await listGovernanceStarterRoutines(db, companyId, userId));
+  });
+
+  router.post("/companies/:companyId/governance/starter-routines/:templateKey",
+    validate(governanceStarterRoutineInstallSchema), async (req, res) => {
+      const { companyId, userId } = ownerContext(req);
+      const key = governanceStarterRoutineKeySchema.safeParse(req.params.templateKey);
+      if (!key.success) throw badRequest("Unknown starter routine template");
+      await assertGovernanceOwner(db, companyId, userId);
+      res.status(201).json(await installGovernanceStarterRoutine(db, { ...req.body, companyId, userId, key: key.data }));
+    });
 
   return router;
 }

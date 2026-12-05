@@ -7,6 +7,8 @@ import { governanceApi } from "@/api/governance";
 import { NativeSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
+import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
+import { GovernanceCapabilitiesSection, GovernanceStarterRoutinesSection, GovernanceSummarySection } from "./GovernancePhase2Sections";
 
 export function GovernanceSettingsSection({ companyId, companyPrefix }: { companyId: string; companyPrefix: string }) {
   const client = useQueryClient();
@@ -96,10 +98,13 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
             </div>
           )}
           {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
+          <GovernanceStarterRoutinesSection companyId={companyId} companyPrefix={companyPrefix} />
         </>
       )}
       {enabled && (
         <>
+          <GovernanceSummarySection companyId={companyId} companyPrefix={companyPrefix} />
+          <GovernanceCapabilitiesSection companyId={companyId} companyPrefix={companyPrefix} />
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Governance requests</h3>
             <Button size="sm" variant="outline" onClick={() => void requests.refetch()}>Refresh requests</Button>
@@ -120,6 +125,7 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
               )}
             </div>
           ))}
+          <GovernanceObjectivesSection companyId={companyId} companyPrefix={companyPrefix} />
           <h3 className="text-sm font-semibold">Runtime recovery</h3>
           {cancel.error && <p role="alert" className="text-sm text-destructive">{describeError(cancel.error).body}</p>}
           {recovery.isPending && <p role="status" className="text-sm text-muted-foreground">Loading incidents…</p>}
