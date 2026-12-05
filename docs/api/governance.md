@@ -14,8 +14,12 @@ All endpoints require an active company owner using a Board session or local-tru
 | `POST /api/companies/{companyId}/governance/retirements/{retirementId}/reinstate` | Owner-only direct reinstatement in every governance mode. Closes the open retirement, resumes only routines nobody changed since (schedules recomputed from now), closes pending `agent_reinstate` requests for it and audits `governance.agent_reinstated` with `source: owner_direct`. Returns `{ agentId, retirementId, routinesRestored, routinesSkipped }`. `404` unknown retirement, `409` already closed. Never changes agent status. |
 | `GET /api/companies/{companyId}/governance/summary?from&to` | Deterministic owner summary while governance is enabled. Defaults to the last 7 days, at most 31 days. Cost reports known spend plus unpriced, unknown-billing and pending counts; `complete` is false when any are present or no events exist, and `knownSpendCents` is null when no events exist. `decisionsTruncated` is true when blocked work beyond the displayed rows may hold more decisions. |
 | `GET /api/companies/{companyId}/governance/performance?windowDays&agentId&minSample` | Read-only performance registry while governance is enabled (owner session; agents get 403). `windowDays` 1 to 90 (default 30), `minSample` 1 to 1000 (default 10), optional `agentId`. Returns cohorts keyed by agent, configuration revision, configured model and task class, each with run counts, rates with Wilson 95% intervals, wall time p50/p90, issue outcomes, tokens, known cost (null when unknown) and a `missing` list, plus `provenance`. See [Performance registry](#performance-registry). |
+| `GET /api/companies/{companyId}/governance/history?from&to&cursor&limit` | Read-only organizational history while governance is enabled (owner session; agents get 403). Period at most 31 days (default the last 7), `limit` 1 to 50 (default 25), opaque `cursor` from `nextCursor`. See [Organizational history and recommendations](#organizational-history-and-recommendations-phase-5-increment-c). |
+| `GET /api/companies/{companyId}/governance/recommendations` | Read-only, deterministic evolution recommendations while governance is enabled (owner session; agents get 403). Never acts. See [Organizational history and recommendations](#organizational-history-and-recommendations-phase-5-increment-c). |
 | `GET /api/companies/{companyId}/governance/experiments` | Owner list of governed experiments while governance is enabled (agents get 403): state, candidate, baseline values, limits, evaluation and related request ids. See [Controlled experiments](#controlled-experiments). |
 | `POST /api/companies/{companyId}/governance/experiments/{experimentId}/stop` | Owner-only stop in Approval or Policy autonomy mode (403 when disabled or in Observe, which is read-only; edit the agent natively there). Marks a `proposed`, `running` or `evaluating` experiment `stopped`; a live candidate gets a system rollback request for the owner to apply (an agent's pending rollback proposal is superseded and its native card withdrawn). A closed experiment returns 409 `governance_experiment_closed`. |
+| `GET /api/companies/{companyId}/governance/objectives` | Owner list of governance objectives in any mode: goal, planner, metric, target, progress, deadline, hold reason, cooldown, planning limit, revision, `planningCount`, `lastPlanningIssueId`, `lastDecision` (the evaluator's last reason, for example `planning_created`, `planning_cooldown`, `work_remaining`, `policy_disabled`). |
+| `PATCH /api/companies/{companyId}/governance/objectives/{goalId}` | Body `{ expectedRevision, plannerAgentId, metric (1–120), target (> 0), progress (≥ 0), deadline (ISO), holdReason (external_dependency \| awaiting_approval \| budget \| provider \| owner_paused \| null), cooldownMinutes (15–1440), maxPlanningTasks (1–10 per rolling 24 h) }`. Owner only (agents 403). Goal and planner must belong to the company (404 otherwise); a stale `expectedRevision` returns 409; a retiring agent cannot become the planner (409 `governance_planner_retiring`). Revisioned and audited (`governance.objective_configured`). Planning tasks are created only in `policy_autonomy` without an emergency stop (see the [README](../../doc/governance/README.md#objective-planning)). |
 | `GET /api/companies/{companyId}/governance/starter-routines` | List starter routine templates with installed state, routine ID and suggested time zone. Available in any mode. |
 | `POST /api/companies/{companyId}/governance/starter-routines/{templateKey}` | Body `{ "assigneeAgentId"?: uuid \| null, "goalId"?: uuid \| null }`. Creates a paused native routine with a disabled schedule trigger (201). A second install returns 409 `routine_origin_exists`. Never activates anything. |
 
@@ -33,6 +37,43 @@ Example update body
 ```
 
 The implementation accepts `disabled`, `observe`, `approval`, and `policy_autonomy`. A `recovery` object is effective in `policy_autonomy` mode. It accepts `graceSeconds` from 0 to 900, `dailyLimit` from 1 to 50, and optional `minSpacingSeconds` from 0 to 300. A stale revision returns 409. A successful update returns the new revision. See the [operator runbook](../../doc/governance/README.md) for the stop and retry semantics.
+
+## Policy schema
+
+The policy body is the strict zod schema `governancePolicySchema` in `packages/shared/src/governance.ts` (unknown keys are refused). Sections: `schemaVersion` (1), `mode`, `emergencyStop`, optional `recovery`, `routines`, `protectedAgentIds`, `autoApply`, `experiments` (owner catalog: `maxConcurrent`, `allowedModels [{adapterType, model}]`, `allowedSkillKeys`), `hire` (`maxActiveGovernedWorkers`, `maxMonthlyBudgetCents` > 0, `allowedAdapterTypes` ⊆ {claude_local, gemini_local}, `allowedRoles` without `ceo`, `maxHiresPerDay`) and `evolution` (`minSample`, `measurementWindowDays`). A complete example is [`doc/governance/policy-example.json`](../../doc/governance/policy-example.json); `server/src/__tests__/governance-policy-example.test.ts` parses it against the schema. On save the server additionally checks that newly added protected ids are company agents and catalog skill keys are company skills (422).
+
+## Request kinds index
+
+| `action` | Target | Reversible | Can apply automatically | Section |
+| --- | --- | --- | --- | --- |
+| `cancel_provider_recovery` | recovery incident | no | no | [Agent policy read](#agent-policy-read) |
+| `routine_pause` | routine | yes (routine revision restore) | Policy autonomy with `autoApply`, own routine | [Phase 3 increment A](#proposal-kinds-phase-3-increment-a) |
+| `routine_resume` | routine | yes | no | same |
+| `routine_set_schedule` | routine | yes | no | same |
+| `issue_transfer` | issue | no (transfer back natively) | no | same |
+| `agent_soft_retire` | agent | yes (reinstate) | no | [Phase 3 increment B](#proposal-kinds-phase-3-increment-b-soft-retirement) |
+| `agent_reinstate` | agent | no | no | same |
+| `experiment_start` | agent | yes (`experiment_rollback`) | no | [Controlled experiments](#controlled-experiments) |
+| `experiment_rollback` | experiment | – | Policy autonomy with `autoApply`, system decision only | same |
+| `experiment_keep` | experiment | – | no | same |
+| `agent_set_model` | agent | yes (native config rollback) | no | [Phase 5 increment A](#agent-model-and-skills-changes-phase-5-increment-a) |
+| `agent_set_skills` | agent | yes (native config rollback) | no | same |
+| `worker_hire` | agent (pre-allocated id) | no (reject the native hire) | no | [Phase 5 increment B](#bounded-worker-creation-phase-5-increment-b) |
+| `lesson_promote` | lesson | yes (supersede) | no | [Verified shared lessons](#verified-shared-lessons) |
+
+Common rules for every kind: submit needs `approval` or `policy_autonomy` without an emergency stop and a running agent run in the same company; at most five agent proposals per agent per rolling 24 hours; one open request per company, agent, action and params hash; requests expire after 24 hours; apply needs the same owner who approved the native card (system decisions: any active owner session) and re-checks policy revision, payload, target and native revision. Refusals return 400 (schema), 403 (identity, mode, owner), 404 (target outside the proposer's scope or company) or 409/422 with `details.code`. Submissions and applies are audited (`governance.request_submitted`, `governance.request_applied`, `governance.request_auto_applied`, `governance.request_created`). Refusals are audited too, see [Denied attempts](#denied-attempts).
+
+## Denied attempts
+
+Every governance write route (policy `PATCH`, agent `POST /agent-requests`, owner `POST /requests/{id}/apply`, recovery cancel, objective `PATCH`, retirement reinstate, experiment stop, lesson record/verify/reject/supersede, agent lesson record, starter routine install) appends one `activity_log` row with action `governance.request_denied` when it refuses with 403, 409 or 422. For most refusals the row is written after the refused call rolled back, so it is the only write. Exception: an apply refused because the request is expired, rejected, stale (`stale_revision`) or belongs to an older policy revision also closes the request (`invalidatedAt`, `applyResult.invalidated`) and cancels its native card; that closure commits before the denial row is written.
+
+| Field | Value |
+| --- | --- |
+| `actorType` / `actorId` | `agent` / agent id (also `agentId`) for agent credentials; `user` / user id (`board` without one) for Board actors |
+| `entityType` / `entityId` | The route's target when it has one (`governance_request`, `recovery_incident`, `goal`, `governance_retirement`, `governance_experiment`, `governance_lesson`), otherwise `company` / company id |
+| `details` | `attempt` (`policy_update`, `request_submit`, `request_apply`, `recovery_cancel`, `objective_update`, `retirement_reinstate`, `experiment_stop`, `lesson_record`, `lesson_verify`, `lesson_reject`, `lesson_supersede`, `starter_routine_install`), `status`, `reason` (the error message), `code` (`details.code` or null), `actorSource`, `runId` (agents), `policyRevision` (current) |
+
+Not recorded: 400 schema errors and 404s; callers without access to the company (an agent of another company or an authenticated non-member is refused by native company access and never writes into another company's log; a local-trusted Board passes native company access for every company, so its refused attempt is recorded in the targeted company); refusals on native routes such as `POST /approvals/{id}/approve` (native behaviour, unchanged). Auditing is best effort: if the row cannot be written, the original refusal is still returned and a warning is logged.
 
 ## Agent policy read
 
@@ -146,12 +187,12 @@ A governed experiment changes one existing agent's `model` or `desiredSkills` fo
   "experiments": {
     "maxConcurrent": 1,
     "allowedModels": [{ "adapterType": "claude_local", "model": "claude-sonnet-4-6" }],
-    "allowedSkillKeys": ["code-review"]
+    "allowedSkillKeys": ["company/<companyId>/code-review"]
   }
 }
 ```
 
-Without `experiments` every `experiment_start` is refused (`governance_experiment_no_catalog`). `maxConcurrent` (1 to 3, default 1) limits experiments per company that are running or evaluating, or whose candidate is still live (stopped or insufficient evidence before the rollback is applied). Entries must be unique. Each newly added skill key must be a company skill (422). `experiment_rollback` may be listed in `autoApply.kinds` (`policy_autonomy` only).
+Without `experiments` every `experiment_start` is refused (`governance_experiment_no_catalog`). `maxConcurrent` (1 to 3, default 1) limits experiments per company that are running or evaluating, or whose candidate is still live (stopped or insufficient evidence before the rollback is applied). Entries must be unique. Each newly added skill key must be a company skill (422): use the full `company_skills.key` from the skills library (for example `company/<companyId>/<slug>` for a skill created in the company, `<owner>/<repo>/<slug>` for an imported one), not the bare slug. `experiment_rollback` may be listed in `autoApply.kinds` (`policy_autonomy` only).
 
 ### Proposal kinds (Phase 4 increment B)
 
@@ -182,6 +223,74 @@ The experiment's `evaluation` is deterministic and repeats its rules in `provena
 - **Cost.** Known cost is the sum of priced, non-subscription `cost_events` of the agent since `startedAt`, checked every 15 minutes. Reaching `maxCostCents` evaluates early (`trigger: "cost_limit"`) and is a stop criterion: the `cost` guardrail is breached, so the evaluator recommends rollback (applied automatically when `experiment_rollback` is pre-authorized). Unknown cost is null, never zero, and never proves the ceiling. No money is derived from tokens.
 
 States: `proposed` → `running` → `evaluating` (decision pending) or `insufficient_evidence` → `kept` or `rolled_back`; `stopped` from any open state. With governance `disabled` or the emergency stop the evaluator is dormant.
+
+## Agent model and skills changes (Phase 5 increment A)
+
+Two approval-only proposal kinds, submitted through `POST /companies/:companyId/governance/agent-requests` by an agent run in Approval or Policy autonomy. Neither can be listed in `autoApply.kinds`. Both use the experiments catalog (`policy.experiments.allowedModels`, `allowedSkillKeys`); without it they are refused (403, `governance_agent_change_no_catalog`).
+
+| Kind | Body (strict) | Who may propose | Apply |
+| --- | --- | --- | --- |
+| `agent_set_model` | `targetAgentId`, `harness` (the agent's runtime-settings harness), `model`, `expectedModel` (string or null), `expectedConfigurationRevision` (64 hex, `configurationRevision` of `GET /agents/:id/configuration`), `reason` (≤ 500), `acknowledgeSessionReset?` | The target agent or the agent it reports to directly | Owner with `agent_config:update`. Native configuration update in the governance transaction with the bound revision and `recordRevision` source `governance:request:<id>` (createdByUserId = owner). Only `adapterConfig.model` changes. |
+| `agent_set_skills` | `targetAgentId`, `desiredSkills` (complete set of exact company skill keys, unique, ≤ 50), `expectedConfigurationRevision`, `reason` | Same | Same write path for `adapterConfig.paperclipSkillSync.desiredSkills`; governance runs no adapter skill sync (the native sync needs the resolved runtime config, which governance does not resolve). `result.adapterSync` is always `{ status: "deferred", nativeSyncAvailable, detail }`: runtime skills are prepared at the agent's next run, and the native skills page syncs now. |
+
+The server binds `adapterType` (and for skills the sorted set and `previousSkills`) into the approval. The applied request's `preRevisionId` and `postRevisionId` are native `agent_config_revisions` ids; `POST /agents/:id/config-revisions/:preRevisionId/rollback` undoes the change. Native rollback restores the revision's whole snapshot (name, role, `reportsTo`, adapter and runtime config, `budgetMonthlyCents` and its budget policy, metadata), and some native writes such as budget changes record no revision. So both kinds are refused (409 `governance_agent_change_not_reversible`, `details.driftedFields`) unless the latest revision's `afterConfig` equals the snapshot the native update would record for the live agent in every field, checked at proposal and again at apply. Both are sanitized, so they are also refused (`details.lossyFields`) unless the patch native rollback would write from that revision equals the raw live configuration: a revision that stores part of a value redacted (for example a credential-shaped substring in a prompt or command) would otherwise write the redacted text over the real value. Save the agent natively once to record a matching revision. Before rolling back, check that no newer revision exists and that nothing changed after the apply, because rollback reverts those too.
+
+Refusal codes: `governance_model_harness` (409, different harness), `governance_agent_change_catalog`, `governance_model_not_offered`, `governance_model_list_unavailable`, `governance_model_adapter_unsupported`, `governance_model_connection_binding`, `governance_model_session_reset`, `governance_skills_missing`, `governance_skills_restricted`, `governance_skills_reserved`, `governance_skills_version_pins`, `governance_skills_adapter_unsupported`, `governance_agent_change_no_change` (422); `governance_agent_change_state`, `governance_agent_change_protected`, `governance_agent_change_lifecycle`, `governance_agent_change_experiment`, `governance_agent_change_not_reversible`, `governance_stale_revision` (409). An unrelated proposer gets 404. `experiment_start` returns 409 `governance_experiment_agent_change_pending` while a change request on the same agent is open.
+
+## Bounded worker creation (Phase 5 increment B)
+
+`worker_hire` is an approval-only proposal kind submitted through `POST /companies/:companyId/governance/agent-requests`. It cannot be listed in `autoApply.kinds`.
+
+Body (strict): `name` (≤ 100), `role`, `title?`, `capabilities?`, `adapterType`, `model`, `desiredSkills` (exact company skill keys, unique, ≤ 50), `reportsTo` (the caller or an agent above it in its reportsTo chain), `budgetMonthlyCents` (positive integer), `reason` (≤ 500), `idempotencyKey`. The server allocates the worker's id (`params.newAgentId`, also the request target) and binds it into the approval.
+
+Policy (`policy.hire`, all required except `maxHiresPerDay`): `maxActiveGovernedWorkers` (0–50; 0 refuses), `maxMonthlyBudgetCents` (positive, ≤ 10 000 000), `allowedAdapterTypes` (subset of `claude_local`, `gemini_local`), `allowedRoles` (any agent role except `ceo`), `maxHiresPerDay` (1–10, default 1). Model and skills must be in `policy.experiments` (`allowedModels` for the adapter type, `allowedSkillKeys`); the model must also be in the native adapter model list.
+
+Apply (owner with native `agents:create`): creates the agent through the native lifecycle hire with `status: pending_approval` regardless of `requireBoardApprovalForNewAgents`, `permissions.canCreateAgents: false`, `runtimeConfig.heartbeat.enabled: false`, `adapterConfig` = model + desired skills, and metadata `{ governanceRequestId, policyRevision }`; then a native `hire_agent` approval with the native payload shape plus `governanceRequestId` and no requesting agent or user. `result`: `agentId`, `approvalId`, `status`, `budgetMonthlyCents`, `canCreateAgents: false`, `heartbeatEnabled: false`, and the bound values. Approving that native card (Board only) activates the worker and sets the agent budget hard stop. Apply also writes the native `approval.created` activity for the card. After any later policy save, a governed hire still pending native approval is rejected through the native lifecycle, together with every open `hire_agent` card whose `payload.governanceRequestId` names the request (an edited card without `agentId` included) (`result.withdrawn` with `decidedBy` and `approvalIds`, activity `governance.hire_withdrawn` with `policyAuthorizedBy`, `triggeredBy` and `approvalIds`), credited to the owner who authorized the current policy revision while still active, else to the owner who triggered it. `result.withdrawing` is committed before the native rejection and replaced by `result.withdrawn` in the same transaction as the audit row, so `GET …/governance/requests` resumes a half-finished withdrawal and records it once. The post-save sweep never fails the save or the list (failures are logged and retried on the next list read). The coverage view's worker-creation bypasses list governed workers whose row no longer matches the bound parameters (effective role-aware hiring authority, role, heartbeat, budget, adapter type, model, desired skills, manager) and `unboundWorker` agents that carry a worker_hire's `governanceRequestId` but are not its worker. The native model list is read before the transaction, never under the company lock. Replaying a proposal with the same `idempotencyKey` and the same skills in another order returns the original request.
+
+Native edits are not blocked: a Board user can request a revision of the native hire card and resubmit an edited payload, and activation applies it. The capabilities coverage (`worker_creation.bypasses`) then lists every governed worker whose native row no longer matches its bound parameters (`canCreateAgents`, heartbeat, `budgetMonthlyCents`, `adapterType`, model, `reportsTo`). Hiring is enabled only when `policy.hire` allows at least one worker, adapter type and role and `policy.experiments` exists (`governanceHireDisabledReason`, shared by the server, coverage and UI).
+
+Refusal codes: `governance_hire_disabled`, `governance_agent_change_no_catalog` (403); `governance_hire_budget`, `governance_hire_catalog` (`details.field`), `governance_hire_adapter_unavailable`, `governance_model_list_unavailable`, `governance_model_not_offered`, `governance_skills_missing`, `governance_skills_restricted`, `governance_skills_reserved` (422); `governance_hire_worker_cap`, `governance_hire_daily_limit`, `governance_hire_manager_state`, `governance_hire_bounds` (409). A manager outside the chain or another company gets 404; a zero budget or an unknown key is 400.
+
+## Organizational history and recommendations (Phase 5 increment C)
+
+### History
+
+`GET …/governance/history` returns `{ generatedAt, range, limit, entries[], nextCursor, rules }`, newest first by (time, id). Each entry is `{ type: "request", at, request }` or `{ type: "activity", at, activity }`.
+
+- `request`: governance requests applied or invalidated in the period, dated `appliedAt`, else `least(invalidatedAt, expiresAt)`. Fields: `id`, `action`, `origin`, `outcome` (`applied`, `invalidated`), `state` (`applied` or the invalidation reason: `expired`, `rejected`, `policy_changed`, `stale_revision`, `approval_cancelled`, `superseded`), `createdAt`, `proposedByAgentId`, `appliedBy`, `target`, `policyRevision`, `approvalId`, `preRevisionId`, `postRevisionId`, `params` (sanitized), `result` (selected scalar apply-result fields; impact-plan task lists reduced to counts), `relatedActivity[]` (activity naming the request), `measurement`, `redacted`.
+- `activity`: `activity_log` rows of the company in the period whose action starts with `governance.` or `approval.`, or is `agent.updated`, `agent.config_rolled_back`, `agent.skills_synced` or `agent.hire_created`: `id`, `action`, `actorType`, `actorId`, `entityType`, `entityId`, `governanceRequestId`, `details` (sanitized), `redacted`.
+- Privacy: an entry referencing a task the caller cannot read, or one that no longer exists, has `redacted: true` and null `params`, `result`, `details` and task id. Task references are the issue entity, every top-level detail key `issueId`/`issueIds` or ending in `IssueId`/`IssueIds` (for example `linkedIssueIds` on native `approval.*` rows, so an approval unlinked from a task later stays redacted), the named request's task, and the current `issue_approvals` links of approval rows.
+- Reading history never closes stale requests or withdraws approval cards. The owner check runs first (403 for agents, non-owners, other companies and Disabled governance, whatever the query); then 400 for a period over 31 days, an inverted period, a bad cursor or limit.
+
+### Before/after measurement
+
+`request.measurement` is set for applied `agent_set_model`, `agent_set_skills`, `routine_set_schedule`, `routine_pause`, `routine_resume`, `agent_soft_retire` and `worker_hire`:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `measured`, `confounded`, `insufficient_sample`, `no_baseline` (hire), `pending` (after window not open), `not_activated` (native hire not approved), `not_measurable` (routine gone or unassigned). `statusReason` explains it. |
+| `changeAt`, `changeSource` | The native change point: `config_revision` (post-change agent config revision), `routine_revision` (post-change routine revision), `applied_at`, `hire_approval` (native hire approval decision), `none`. |
+| `windowDays`, `exclusionHours`, `minSample` | Each window's length (default 7 days, `policy.evolution.measurementWindowDays`; shortened equally on both sides while the after window is still open), 12 hours excluded on each side of the change, and the minimum runs per side (`policy.evolution.minSample`, default 10). |
+| `before`, `after` | Window metrics from the performance registry for the subject agent (`subjectAgentId`; for routines the assignee recorded in the post-change routine revision, else the current assignee): `runs`, `rates` (success, verified, rework, human intervention, provider failure share, each with Wilson 95% interval), `knownCostCents` (null = unknown), `costCompleteness`, `observedModels` (billed `cost_events.model` → runs), `sample`, `truncated`. |
+| `modelConfirmed`, `modelShare` | `agent_set_model` only: whether the new model appears in the after window's billed models, and its share (0–1) of the after window's billed (run, model) pairs, so mixed usage is visible; both null when nothing was billed with a model. |
+| `delta` | after − before for `successRate`, `providerFailureShare`, `verifiedRate`, `costPerRunCents`; null when withheld. `deltaWithheld` lists why: `insufficient_sample`, `no_baseline`, `cost_incomplete` (either side's cost not complete; a window holding queued or running runs is `partial`), `<rate>_no_data`, `<rate>_insufficient_sample` (that rate's own denominator, such as finished runs for the success rate or completed tasks for the verified rate, is below `minSample` on either side). When the status is `confounded` the deltas are still reported but are not attributable to the change alone, and `deltaWithheld` contains `confounded`. |
+| `confounders` | `{ kind, id, at, runs? }`: other native config revisions of the subject, other revisions of the same routine, other applied governance requests on the subject, the routine or a routine assigned to the subject, task transfers onto (`params.toAgentId`) or off (`applyResult.fromAgentId`) the subject, dated anywhere from the start of the before window to the end of the after window (the 12-hour gaps around the change included; for a hire, from activation to the end of the after window); `registry_truncated`; and, for model/skills changes, `revision_mismatch` (id = post-change revision, `runs` = after-window runs the Phase 4A registry attributes to another revision plus before-window runs attributed to the post-change revision; attribution from the governance run stamp, else inferred by time). Any confounder makes the status `confounded`. |
+
+Policy (optional): `"evolution": { "minSample": 5–1000, "measurementWindowDays": 1–30 }`. Read-only settings; saving them is audited in `governance.policy_revised`.
+
+### Recommendations
+
+`GET …/governance/recommendations` returns `{ generatedAt, window (30 days), minSample, recommendations[], thresholds, unsupported[], truncated }`. Each recommendation has a deterministic `id`, `kind`, `title`, `detail`, `agentIds`, `routineId`, `via { type: governance_request | native_board_control | proposal_only, action, path }`, `sampleSize`, `evidence` and `rule`. At most 20 per kind, strongest evidence first.
+
+| Kind | Rule | Path |
+| --- | --- | --- |
+| `consolidation_candidate` | Two eligible agents with the same role, resolved skill overlap (Jaccard) ≥ 0.5, both below `minSample` runs. | Proposal only (merging is unsupported). |
+| `specialization_candidate` | Agent and task class with ≥ `minSample` runs, ≥ 3 task failures and success Wilson upper bound < 0.5 (provider failures excluded). | `agent_set_skills` (or `issue_transfer`). |
+| `unused_worker` | Eligible, not protected, created before the window, no runs, open assignments (including tasks the caller cannot read, checked as a yes/no without revealing them), active routines or active direct reports. | `agent_soft_retire`. |
+| `routine_frequency` | Active routine with an enabled schedule trigger, ≥ `minSample` runs, ≥ 50% skipped or coalesced. | `routine_set_schedule`. |
+| `resource_allocation` | Positive monthly budget with spend ≥ 80%, or paused by budget. | Native Board-only `PATCH /api/agents/{agentId}/budgets`. |
+
+Eligible agents are not terminated, not pending approval and not in an open soft retirement. `unsupported` lists: `budget_raise`, `permission_or_grant_change`, `agent_termination_or_deletion`, `adapter_harness_environment_connection_change`, `router_pool_change`, `agent_merge`, `auto_apply_structural_change`, `instructions_persona_secrets_policy`.
 
 ## Verified shared lessons
 

@@ -2,6 +2,27 @@
 
 Reviewed at fork revision `7b5e5df1a72cd21460a4de0eeb54e70ee5b4b5ce`, with local upstream merge base `e2e22650854904c45aab5bdac780c347d5a09eb0`. “Source” means the contract was inspected. Test evidence is listed by scope in [progress](progress.md).
 
+## Final status (summary)
+
+This summary is the authoritative list. The phase tables below keep the detailed evidence per increment; where an early table says "not a governance kind", a later increment may have added it (noted in that row). "Implemented" means code plus an automated test in this repository; nothing here is mocked in production code, and provider calls are mocked only in tests.
+
+| Area | Implemented (tested) | Unsupported by design | Planned / not done |
+| --- | --- | --- | --- |
+| Owner control | Modes `disabled`/`observe`/`approval`/`policy_autonomy`, immutable policy revisions with owner attribution, emergency stop, strict policy schema with example | Board API keys or agents changing policy | Dry-run preview of a policy change; deduplicated owner notifications |
+| Provider recovery | Native reset-based Retry with owner stop, per-incident cancel, opt-in grace, daily limit and spacing; five-hour reset wording parsed to one durable Retry intent, and a stored provider-limit incident completed through a mocked model adapter | Switching provider or account to evade a limit; blind replay of ambiguous work | Exact account-level coalescing beyond the company-wide spacing |
+| Objective planning | Event-driven, bounded planning tasks without timer heartbeats, restart reconciliation, no recursion | Planning outside Policy autonomy | – |
+| Routines and tasks | Approval-gated pause/resume/schedule with native revision restore, automatic pause under cap, governed task transfer | Trigger create/delete, webhook or secret changes | Trigger enable/disable kind; transfer with a native run stop; bulk transfer |
+| Organization | Soft retirement enforced at the native assignment check, reinstate, protected agents, coverage report | Termination, deletion, merging agents | – |
+| Agent configuration | Approval-gated `agent_set_model` / `agent_set_skills` through native config revisions, undo by native rollback | Harness, adapter, environment, AI connection, router pool, permission, instructions or secret changes | Agents with AI connection bindings or non-ACPX runner providers |
+| Worker creation | `worker_hire` bridge to the native hire: pending approval, `canCreateAgents: false`, positive capped budget, `claude_local`/`gemini_local` | Hires with budget 0, `ceo` role, hires without native approval | Other adapters once their route-only create logic is a service; default role skills |
+| Measurement | Performance registry, controlled experiments (start, evaluate, keep/rollback), before/after per applied change, history, read-only recommendations | LLM judging; automatic apply of structural changes | Canary on an issue subset; skill set as cohort dimension; splitting windows by the run stamp |
+| Learning | Lesson intake, deterministic verification, approval-gated promotion into the `governance-lessons` skill, supersede | Agent-written skill content without approval | Agent-proposed supersede; measured effect of promoted lessons |
+| Resources | Read-only budget recommendations pointing to native Board-only controls | Any automatic budget increase or company limit change | – |
+| Audit | Activity rows for submissions, applies, automatic applies, system requests, policy revisions, retirements, experiments, lessons, and `governance.request_denied` for every refused governance write (403/409/422, callers with company access); organizational history view | Agents editing or deleting audit | Audit of native approval-route refusals (native behaviour); a searchable audit screen beyond History |
+| UI | Settings sections for every feature (Phase 1 settings smoke-tested in Chrome; later sections typecheck only) | – | Browser smoke of the Phase 2–5 sections |
+
+## Native operation inventory (Phase 0, updated)
+
 | Operation | Native integration and implementation evidence | Authority and scope | Approval and verification |
 | --- | --- | --- | --- |
 | Company plugin activation | `plugin_company_settings` and `buildHostServices.ensurePluginAvailableForCompany` | Host checks the named company and plugin availability. Plugin code is trusted by its operator. | Lifecycle and tenant DB suites exercised. Plugin enablement alone is insufficient for owner authorization of privileged governance operations. |
@@ -17,9 +38,9 @@ Reviewed at fork revision `7b5e5df1a72cd21460a4de0eeb54e70ee5b4b5ce`, with local
 | Provider wait before dispatch | `createProviderLimitWait.deferRunForProviderLimit`, `releaseProviderLimitWaits` | Native heartbeat owns provider/account scope and retry, using existing wakeup and scheduling state. `provider_limit_wait` marks a pre-dispatch cancellation. | Source and native provider cooldown fixtures. Governance should observe this path. |
 | Provider failure after startup or settled turn | `readNativeUsageLimitReset`, `planProviderLimitResume`, `requestProviderLimitResumeRetry`, `registerProviderLimitResumeWork` | Company-scoped hold, known failed native run, and a real accountable user. The audit identifies a system action on that user's behalf. | Isolated five-hour durable-intent race proof. Native execution after intent admission is a separate acceptance check. |
 | Provider reset metadata | `ProviderFailure.retryAt`, `parseProviderQuotaClockReset`, native run events, agent provider cooldown | Prefer typed timestamp, then provider-observed clock text with timezone. Rate limit without a timestamp can use the native cooldown. Quota exhaustion without a reset needs manual review. | Weekly, rate-limit and billing cooldown tests, plus five-hour Berlin time proof. No provider contacted. |
-| Issue assignment and routines | `routes/issues.ts`, issue execution effect/wakeup services, `routes/routines.ts`, routine service | Company and target access, native dependency and assignment checks. Routines have revisions and execution policies. | Source. Objective continuity/coalescing acceptance is pending. |
+| Issue assignment and routines | `routes/issues.ts`, issue execution effect/wakeup services, `routes/routines.ts`, routine service | Company and target access, native dependency and assignment checks. Routines have revisions and execution policies. | Source. Objective continuity is verified in `governance-objectives` and scenario 1 of `governance-demonstration` (see Phase 2 extension). |
 | Budget and performance | `cost_events`, native budget incidents, run usage and accounting, `agent_task_sessions`, `agent_config_revisions` | Authoritative company/agent budget and run ownership remain in Core. | Source. Verified business outcomes, experiment caps and comparable cohorts are governance additions. |
-| Learning and skills | Built-in `reflection-coach` and `summarizer`, managed skill SDK | Company agent and skill lifecycle. | Source. Governance lesson promotion is tested (see Phase 4 increment C below). Independent evaluation and delivery into a real agent run remain unverified. |
+| Learning and skills | Built-in `reflection-coach` and `summarizer`, managed skill SDK | Company agent and skill lifecycle. | Source. Governance lesson promotion is tested (see Phase 4 increment C below). Delivery of the promoted skill into a real agent run (native skill preparation) is not exercised by a governance test. |
 | Soft retirement | Governance-owned `governance_agent_retirements` row, enforced in native `assertAssignableAgent` (see Phase 3 increment B) | Owner-applied, approval-only request. Never changes agent status or lifecycle state. | Supported from Phase 3 increment B while governance is enabled. `governance-phase3b.integration.test.ts`. |
 | Privileged SDK recovery | No native plugin Retry method identified in `PluginIssuesClient` | No plugin machine identity that can safely substitute for missing accountable-user authority. | Unsupported. Keep the existing manual Retry when native recovery refuses. |
 
@@ -28,7 +49,7 @@ Reviewed at fork revision `7b5e5df1a72cd21460a4de0eeb54e70ee5b4b5ce`, with local
 | Operation | Integration | Authority and verification |
 | --- | --- | --- |
 | Propose cancellation of a pending automatic Retry | Scoped governance API discovered by native Runner `search_api` and called by `call_api`. | Active authenticated agent run and visible task assigned to the caller. Embedded PostgreSQL route proof covers wrong owner, native approval denial for agents, request deduplication and exact approval matching. |
-| Apply a governed recovery cancellation | Native `request_board_approval` and `applyGovernanceRequest`. | The company owner who approved the immutable action also applies it. Native Retry and cancellation share the task lock. Integration covers stale policy, changed payload, and concurrent replay. |
+| Apply a governed recovery cancellation | Native `request_board_approval` and `applyGovernanceRequest`. | The company owner who decided the immutable action also applies it (deciding the card itself is native: any Board actor with company access can approve, but only an owner who decided it can apply). Native Retry and cancellation share the task lock. Integration covers stale policy, changed payload, and concurrent replay. |
 | Bound automatic recovery | Native deadline owner and `assertProviderRecoveryEnabled` at the Retry intent transaction. | Explicit company owner opt-in in Policy autonomy mode. Tests cover reset grace, daily concurrency and one completed mocked successor through the actual heartbeat service. |
 
 ## Phase 2 extension
@@ -143,6 +164,78 @@ Reviewed at fork revision `7b5e5df1a72cd21460a4de0eeb54e70ee5b4b5ce`, with local
 | Route-only normalizers | Codex key isolation, mediated persistence normalization, Claude runner options and antigravity coverage run in the native route, not in the transactional export; not re-run because only `model` and `desiredSkills` change. |
 | Rejected agent rollback proposal | Closed at the next deadline check (at most 15 minutes for an open agent proposal); no native approval event wakes the queue sooner. |
 | Browser smoke | Experiments section and Apply recommendation not exercised in a browser. |
+
+## Phase 5 extension (increment A): agent model and skills changes
+
+| Capability | Native source and path | Boundary and evidence |
+| --- | --- | --- |
+| Change an agent's model | `agent_set_model` → native `request_board_approval` → owner apply → `updateAgentConfigurationInTransaction` with `expectedConfigurationRevision` and `recordRevision` source `governance:request:<id>` | Approval-only, never auto-applied. Proposer: the agent or its direct manager. Same harness and adapter type only (no provider switch). Model in the owner catalog (`experiments.allowedModels`) and in the native `listAdapterModels` list (empty list refused). Refused: explicit AI connection bindings (route-local probes), runner model change without `acknowledgeSessionReset`, non-ready lifecycle, protected, built-in, retiring, terminated, pending, experiment-held agents, and agents whose latest native revision cannot restore the live model. Owner needs `agent_config:update`. Tested in `governance-phase5a.integration.test.ts`. |
+| Change an agent's skills | `agent_set_skills` → same path, native `writePaperclipSkillSyncPreference` | Complete desired set of exact catalog keys (`experiments.allowedSkillKeys`) that exist in `company_skills` (direct read). Restricted, connector, runtime-managed keys and existing version pins refused. Governance runs no adapter skill sync; `applyResult.adapterSync.status` is always `deferred` (next run prepares the skills; native skills page syncs now). Tested. |
+| Undo | Native config-revision rollback | `applyResult.preRevisionId` / `postRevisionId`; rollback to `preRevisionId` restores the previous value (tested for model and skills). Rollback restores the whole snapshot, so a proposal is refused unless the latest revision equals the live configuration in every field (`governance_agent_change_not_reversible`, `driftedFields`; e.g. a budget change without a revision, tested). Check that no newer revision or later change exists before rolling back. |
+| Interaction with experiments | `governance_experiments`, open `governance_requests` | Changes refused while an experiment holds the agent; `experiment_start` refused while a change request is open. Tested. |
+| Drift, isolation, dormancy | Bound `configuration:<configurationRevision>` | Any native edit after approval closes the request (`stale_revision`) without a write. Cross-company targets 404, foreign owner 403. Disabled/Observe submit 403, emergency stop apply 409. Tested. |
+
+### Not covered in increment A
+
+| Gap | Note |
+| --- | --- |
+| Agents with AI connection bindings or non-ACPX runner providers | Refused until `validateManagedAgentBinding` and the provider-specific catalogs are available outside the route. |
+| Skill version pins and restricted skills | Refused; change those natively. |
+| Agents without a restorable native revision | Refused; save the agent natively once. Agents whose revision snapshot holds redacted secrets are refused for the same reason. |
+| Hires, budgets, permissions, termination, harness or environment changes | Not kinds (spec and discovery item 7). |
+| Browser smoke | Requests list rendering not exercised in a browser. |
+
+## Phase 5 extension (increment B): bounded worker creation
+
+| Capability | Native source and path | Boundary and evidence |
+| --- | --- | --- |
+| Propose a worker | `worker_hire` → native `request_board_approval` bound to the params hash (incl. the pre-allocated `newAgentId`) | Approval-only, never auto-applied (not in `GOVERNANCE_AUTO_APPLY_KINDS`; schema test). Strict input (no permissions, runtime, environment or id). Caps in `policy.hire`; model and skills from `policy.experiments`. Budget positive and ≤ `maxMonthlyBudgetCents` (0 is 400, over cap 422). Role in `allowedRoles` (never `ceo`), adapter in `allowedAdapterTypes` ⊆ {`claude_local`, `gemini_local`}, enabled natively, model in the catalog and the native `listAdapterModels` (read before the transaction, never under the company lock; `claude_local` discovery tested against a stub). Replays with the same key and skills in another order return the original request. `reportsTo` = proposer or its reportsTo chain, not terminated, pending or retiring. Tested in `governance-phase5b.integration.test.ts`. |
+| Create it | Owner apply → native `agents:create` check → `requestAgentHireInTransaction` (lifecycle hire) → `approvalRecords.create` `hire_agent` | Status forced `pending_approval` (tested with `requireBoardApprovalForNewAgents` false), `permissions.canCreateAgents` false, `runtimeConfig.heartbeat.enabled` false, metadata `{governanceRequestId, policyRevision}`; post-conditions re-checked, any miss rolls back. Native payload shape (`agentId`, adapter/runtime config, `budgetMonthlyCents`, `desiredSkills`, `requestedConfigurationSnapshot`); card has no requesting agent or user. Audit `approval.created` + `agent.hire_created` (source `governance`) + `governance.request_applied`. Idempotent re-apply. Tested. |
+| Activate it | Native `POST /approvals/:id/approve` (Board only) → lifecycle `approveHire` → `setAgentBudget` | The proposer gets 403 on both cards. The native approval activates (native Board behaviour: any Board actor with company access, including non-owner members and Board API keys, can approve; no governance Apply is involved), keeps `canCreateAgents` false and the heartbeat off, and creates the agent budget policy (amount = budget, active, hard stop). Tested. |
+| Caps | Applied `worker_hire` targets or metadata `governanceRequestId`, not terminated; open `worker_hire` requests; applied in the last 24 h | Active + open other requests < `maxActiveGovernedWorkers`, at proposal and again at apply under the company lock (tested both, and the slot frees after a native rejection). `maxHiresPerDay` (default 1) tested. |
+| Invalidation after the native hire exists | `withdrawStaleGovernedHires` → lifecycle `rejectHire` (root connection) after each policy save and on the owner's request list | Pending governed hires applied under an older policy revision are rejected (agent `terminated`/`rejected`; every open `hire_agent` card whose `payload.governanceRequestId` names the request is rejected too, so a Board-edited card without `agentId` cannot later create an agent; approvals `rejected` by the owner who authorized the current revision while still active, else the triggering owner), audited `governance.hire_withdrawn` with `policyAuthorizedBy`, `triggeredBy` and `approvalIds`, `applyResult.withdrawn`; never an approval cancel. Retry-safe: `applyResult.withdrawing` is committed before any native effect, and the outcome plus audit row are written in one transaction under a row lock, so a failure after the native rejection is resumed by the next sweep and recorded once. The post-commit sweep never fails the policy save or the request list (`withdrawStaleGovernedHiresSafely`). Tested with the emergency stop, the request-list retry, an edited card without `agentId`, a resumed half-finished withdrawal and a failing sweep. |
+| Board edit of the native hire card | Native request revision + resubmit (Board) before approval | Not blocked natively: the activated worker then runs with the edited payload. `governedWorkerBoundsDrift` lists such workers (and any later native edit) in the coverage view's worker-creation bypasses: effective (role-aware) hiring authority, role, heartbeat, budget, adapter type, model, desired skills and manager, plus `unboundWorker` for a live agent carrying a worker_hire's `governanceRequestId` that is not that request's worker. Tested (budget 0 and heartbeat on; a resubmitted role `ceo`, which restores hiring authority despite the stored `canCreateAgents: false`; an unbound worker). |
+| Isolation, dormancy | Company lock, owner checks | Foreign manager 404, foreign owner apply 403; Disabled/Observe submit 403; approved request closed by policy saves cannot be applied. Tested. |
+
+### Not covered in increment B
+
+| Gap | Note |
+| --- | --- |
+| `codex_local`, `paperclip_runner`, process/http and other adapters | Refused: their native hire needs route-only defaults or probes (codex sandbox-bypass default and per-agent `CODEX_HOME`, runner resolution and fresh-provider checks, AI connection defaults, host commands) that governance does not reuse. |
+| Default role skills, default instructions bundle, credential inheritance from the hiring agent | Route-only in `routes/agents.ts`; governed hires get none. Add natively after activation. |
+| Native standard grants at activation | The native activation grants the standard new-agent keys to every non-low-trust hire; governance adds none and does not change this. |
+| Withdrawal after a crash between the policy commit and the rejection | Retried on the owner's next request review (credited to the policy's authorizing owner); until then the native hire stays pending and still needs a Board approval. The native approve path does not check the policy revision (no native approval change), so a Board user who approves the card in that window activates the worker under the old bounds; coverage then reports any bound the new policy no longer matches only if the worker's row differs from its bound parameters. |
+| Board edit-and-resubmit of the hire payload | Reported (coverage view), not prevented; preventing it would need a native approval route change. |
+| Browser smoke | Requests list and organization caps line not exercised in a browser. |
+
+## Phase 5 extension (increment C): organizational history, measured results and recommendations
+
+| Capability | Native source and path | Boundary and evidence |
+| --- | --- | --- |
+| Organizational history | `GET /companies/:companyId/governance/history` → `governance_requests` (applied/invalidated) + `activity_log` (`governance.%`, `approval.%`, `agent.updated`, `agent.config_rolled_back`, `agent.skills_synced`, `agent.hire_created`) | Owner session only, refused while Disabled (owner check before query validation, so refused callers get 403 rather than 400); agents 403; other companies 403. Period ≤ 31 days, cursor pages ≤ 50, bounded by the company/created indexes. Read-only (never closes stale requests). Params and details sanitized with the native `sanitizeRecord`; entries referencing unreadable or deleted tasks are redacted (native `decideReads`), including task ids under any `…IssueId(s)` detail key such as native `linkedIssueIds` on approval rows (stays redacted after a native unlink). Tested in `governance-phase5c.integration.test.ts` (Disabled refusal of history and recommendations, owner-first ordering, unlinked-approval redaction). |
+| Before/after per applied structural change | Phase 4A registry (`getGovernancePerformanceWithIssues`) + Phase 4B `mergeWindow`; change point from `agent_config_revisions`, `routine_revisions`, apply time or the native hire approval decision | Equal windows (default 7 days, `policy.evolution.measurementWindowDays`), 12 h excluded each side, sample sizes and Wilson intervals, cost completeness, billed models (`cost_events.model`), `modelConfirmed` and `modelShare` (mixed usage visible); `insufficient_sample` below `policy.evolution.minSample` (default 10), and each rate delta withheld (`<rate>_insufficient_sample`) when its own denominator is below it; no cost delta unless both sides are complete (a window with queued or running runs is `partial`); `confounded` on other revisions, governed changes or task transfers onto or off the subject anywhere from the start of the before window to the end of the after window (exclusion gaps included), a truncated registry, or a `revision_mismatch` (runs attributed by the Phase 4A stamp to another revision after the change, or to the post-change revision before it); confounded deltas are reported but flagged (`deltaWithheld` contains `confounded`); `no_baseline` for hires, `not_activated` until the native hire is approved, `pending` until the after window opens. Tested: model/skills, routine schedule (routine revision; subject = the assignee in the post-change revision snapshot, so a later reassignment does not move the measurement), approved hire, gap confounders on both sides, task-transfer confounders, a thin success denominator, in-flight runs, measured and pending retirement, config-revision, governance-request and revision-mismatch confounders, cost incomplete on either side, and one model change built through the real submit/approve/apply path so the `applyResult` field names are pinned. `registry_truncated` is not covered by a test. |
+| Evolution recommendations | `GET /companies/:companyId/governance/recommendations` → capability registry, performance registry, agents, retirements, routines, triggers, routine runs | Read-only and deterministic; no new mutation kind. Each item names an existing approval-gated kind (`agent_set_skills`, `agent_soft_retire`, `routine_set_schedule`), the native Board-only budget control, or proposal text only, with evidence, sample size and rule. Protected and retiring agents are never retirement candidates. Tested (two reads equal, no requests written). |
+
+### Explicitly unsupported (Phase 5)
+
+| Change | Why |
+| --- | --- |
+| Budget raises or company limit changes | Native Board-only budget controls decide; governance never increases a budget, and recommendations only point to `PATCH /api/agents/:id/budgets`. |
+| Permission or grant changes (including `canCreateAgents: true`) | Outside the optimizer's authority. Governed hires force `canCreateAgents: false`. |
+| Agent termination or deletion | Native mandatory Board workflow only. |
+| Adapter, harness, environment or AI connection changes | Could evade provider limits and has no measurement; model changes stay within the agent's harness. |
+| Router pools | Refused by `agent_set_model`; no measurement for pooled routing. |
+| Merging agents | Consolidation is a read-only recommendation (proposal text only). |
+| Automatic apply of structural changes | Model, skill, hire, retirement and schedule kinds are approval-only; automatic rollback only for pre-authorized `experiment_rollback`. |
+| Instructions, persona, secrets, policy, audit and owners | Never governance kinds. |
+
+### Not covered in increment C
+
+| Gap | Note |
+| --- | --- |
+| Run-to-revision link | Native runs do not record the configuration revision, but the Phase 4A governance stamp does (else the registry infers it by time). Windows are still split by time around the native change point (runs near the change are excluded); the attribution is used only to flag `revision_mismatch`, not to re-split the windows. |
+| Lazily closed requests | A request that expired without being read stays out of history until a request-list read or policy save closes it. |
+| Browser smoke | History and Recommendations sections not exercised in a browser. |
 
 ## Phase 4 extension (increment C): verified shared lessons
 

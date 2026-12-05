@@ -145,6 +145,11 @@ export type GovernancePerformanceIssueOutcome = { completed: boolean; verified: 
 export type GovernancePerformanceIssueDetail = {
   cohortIssues: Record<string, string[]>;
   outcomes: Record<string, GovernancePerformanceIssueOutcome>;
+  /**
+   * Models the provider actually billed (cost_events.model) per cohort key: model -> number of the cohort's runs
+   * with at least one cost event for it. Used to confirm that a changed model was really used (Phase 5C).
+   */
+  observedModels?: Record<string, Record<string, number>>;
 };
 
 /**
@@ -233,6 +238,7 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
       input: sql<string>`coalesce(sum(${costEvents.inputTokens}), 0)`,
       cached: sql<string>`coalesce(sum(${costEvents.cachedInputTokens}), 0)`,
       output: sql<string>`coalesce(sum(${costEvents.outputTokens}), 0)`,
+      models: sql<string[] | null>`array_agg(distinct ${costEvents.model}) filter (where ${costEvents.model} <> '' and ${costEvents.model} <> 'unknown')`,
     }).from(costEvents).where(and(eq(costEvents.companyId, companyId), inArray(costEvents.heartbeatRunId, runIds)))
       .groupBy(costEvents.heartbeatRunId) : none,
     runIds.length ? db.select({ runId: activityLog.runId, count: sql<number>`count(*)::int` }).from(activityLog).where(and(
@@ -291,6 +297,7 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
   const intervened = new Set([...userEdits.map(row => row.issueId), ...userComments.map(row => row.issueId)]);
 
   const cohorts = new Map<string, CohortAcc>();
+  const observedModels: Record<string, Record<string, number>> = {};
   for (const run of runRows) {
     const start = run.startedAt ?? run.createdAt;
     const stamp = readRunAttributionStamp({ [RUN_ATTRIBUTION_CONTEXT_KEY]: run.stamp }, run.id);
@@ -342,6 +349,8 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
     if (run.issueId) acc.issueIds.add(run.issueId);
     const cost = costByRun.get(run.id);
     if (cost) {
+      const observed = observedModels[key] ??= {};
+      for (const model of cost.models ?? []) observed[model] = (observed[model] ?? 0) + 1;
       acc.runsWithUsage += 1;
       acc.input += Number(cost.input); acc.cached += Number(cost.cached); acc.output += Number(cost.output);
       acc.pricedEvents += cost.priced; acc.pricedCents += Number(cost.pricedCents ?? 0);
@@ -464,5 +473,5 @@ export async function getGovernancePerformanceWithIssues(db: Db, companyId: stri
       ],
     },
   };
-  return { performance, issues: { cohortIssues, outcomes } };
+  return { performance, issues: { cohortIssues, outcomes, observedModels } };
 }

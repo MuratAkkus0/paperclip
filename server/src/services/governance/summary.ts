@@ -45,6 +45,9 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   experiment_rollback: "roll back an experiment to its baseline",
   experiment_keep: "keep an experiment's candidate configuration",
   lesson_promote: "promote a verified lesson into the shared lessons skill",
+  agent_set_model: "change an agent's model within its harness",
+  agent_set_skills: "change an agent's desired skills",
+  worker_hire: "create one bounded worker through the native hire approval",
 };
 
 export async function getGovernanceOwnerSummary(db: Db, companyId: string, actor: AuthorizationActor,

@@ -1,5 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
-import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
+import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyRevisionSchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -14457,8 +14457,8 @@ for (const [suffix, description, item] of [
     request: { params: governanceParams }, responses: { 200: r.ok(z.array(item)), 403: r.forbidden } });
 }
 registry.registerPath({ method: "post", path: governancePath + "/agent-requests", tags: ["companies"],
-  summary: "Submit an exact governance proposal for native Board approval: cancel provider recovery, pause, resume or reschedule a routine, transfer a task, soft-retire or reinstate an agent, start, roll back or keep a controlled experiment, or promote a verified lesson",
-  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer, agent_soft_retire, agent_reinstate, experiment_start, experiment_rollback, experiment_keep, lesson_promote. "
+  summary: "Submit an exact governance proposal for native Board approval: cancel provider recovery, pause, resume or reschedule a routine, transfer a task, soft-retire or reinstate an agent, start, roll back or keep a controlled experiment, promote a verified lesson, change an agent's model or skills, or hire one bounded worker",
+  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer, agent_soft_retire, agent_reinstate, experiment_start, experiment_rollback, experiment_keep, lesson_promote, agent_set_model, agent_set_skills, worker_hire. "
     + "Routine kinds are limited to routines assigned to the calling agent and bind to the routine's latestRevisionId. "
     + "issue_transfer moves a task the agent is assigned to or created to another invokable agent and is refused while the task has an active run. "
     + "agent_soft_retire closes new assignments to the calling agent or an agent it manages and pauses its active routines; open tasks stay with it to finish. "
@@ -14466,8 +14466,12 @@ registry.registerPath({ method: "post", path: governancePath + "/agent-requests"
     + "experiment_start proposes a time-sliced experiment on the calling agent or an agent it manages that changes only the configured model and/or desired skills "
     + "within the owner's experiment catalog; experiment_rollback restores only the changed keys; experiment_keep closes an experiment the evaluator recommends keeping. "
     + "lesson_promote publishes one verified lesson the calling agent can fully read into the shared governance-lessons company skill as a new native version. "
+    + "agent_set_model changes only the configured model of the calling agent or an agent reporting directly to it, within its harness, to an owner-catalog model the native adapter list offers; "
+    + "agent_set_skills sets its complete desired company skill set to owner-catalog keys. Both bind the agent's native configurationRevision and record a native config revision (source governance:request:<id>) that native rollback can undo. "
+    + "worker_hire proposes one worker reporting to the calling agent or its manager chain within the owner's hire caps (positive budget, adapter, role, model and skills catalog); "
+    + "apply creates it through the native hire as pending_approval with canCreateAgents false and no timer heartbeat, plus a native hire_agent approval that remains the activation gate. "
     + "The company owner approves the native request_board_approval and then applies. In Policy autonomy an owner may allow routine_pause and experiment_rollback to apply automatically; "
-    + "soft retirement, experiment_start, experiment_keep and lesson_promote always need approval.",
+    + "soft retirement, experiment_start, experiment_keep, lesson_promote, agent_set_model, agent_set_skills and worker_hire always need approval.",
   request: { params: governanceParams, body: jsonBody(governanceRequestInputSchema) },
   responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
 registry.registerPath({ method: "post", path: governancePath + "/requests/{requestId}/apply", tags: ["companies"],
@@ -14573,6 +14577,21 @@ registry.registerPath({ method: "get", path: governancePath + "/summary", tags: 
   description: "Requires an authenticated company owner session while governance is enabled. Defaults to the last 7 days.",
   request: { params: governanceParams, query: governanceSummaryQuerySchema },
   responses: { 200: r.ok(governanceSummarySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/history", tags: ["companies"],
+  summary: "Read organizational history: applied and invalidated governance requests with measured before/after results",
+  description: "Requires an authenticated company owner session while governance is enabled. Read-only. Period of at most 31 days "
+    + "(default the last 7), newest first with cursor pagination. Joins governance requests with relevant native activity. Applied "
+    + "structural changes carry a before/after measurement from the performance registry: equal windows split at the native change point, "
+    + "sample sizes and Wilson intervals, insufficient_sample below the minimum, no cost delta when either side's cost is incomplete, and "
+    + "a confounded flag. Entries referencing tasks the caller cannot read are redacted.",
+  request: { params: governanceParams, query: governanceHistoryQuerySchema },
+  responses: { 200: r.ok(governanceHistorySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/recommendations", tags: ["companies"],
+  summary: "Read deterministic, read-only organizational evolution recommendations with evidence and sample sizes",
+  description: "Requires an authenticated company owner session while governance is enabled. Never acts: each recommendation names an "
+    + "existing approval-gated governance request kind, a native Board-only control, or proposal text only. Lists unsupported changes.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(governanceRecommendationsSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
 registry.registerPath({ method: "get", path: governancePath + "/starter-routines", tags: ["companies"],
   summary: "List governance starter routine templates and their installed state",
   description: "Requires an authenticated company owner session.",

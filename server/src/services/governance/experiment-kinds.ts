@@ -21,7 +21,7 @@
  * `governance:experiment:<id>:start` and `governance:experiment:<id>:rollback`.
  */
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { agentConfigRevisions, agents, approvals, companySkills, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
 import type { GovernanceExperimentConfigValues } from "@paperclipai/db";
 import {
@@ -57,7 +57,7 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-function readModel(adapterConfig: unknown): string | null {
+export function readModel(adapterConfig: unknown): string | null {
   const model = record(adapterConfig).model;
   return typeof model === "string" && model.trim() ? model : null;
 }
@@ -133,7 +133,7 @@ export function experimentRollbackOpen(row: Pick<ExperimentRow, "state" | "resto
     && ["running", "evaluating", "insufficient_evidence", "stopped"].includes(row.state);
 }
 
-function sessionResetNeeded(agent: AgentRow, candidate: { model?: string }) {
+export function sessionResetNeeded(agent: AgentRow, candidate: { model?: string }) {
   return agent.adapterType === "paperclip_runner" && candidate.model !== undefined && candidate.model !== readModel(agent.adapterConfig);
 }
 
@@ -190,9 +190,31 @@ async function assertCandidateAllowed(tx: Transaction, companyId: string, agent:
   }
 }
 
+/** Governance requests that change one agent's configuration outside an experiment (Phase 5A). */
+export const AGENT_CHANGE_ACTIONS = ["agent_set_model", "agent_set_skills"] as const;
+
+/** A request that may still be applied: not applied, not closed, not expired, and its native approval neither rejected nor cancelled. */
+export function governanceRequestStillOpen(request: { appliedAt: Date | null; invalidatedAt: Date | null; expiresAt: Date },
+  approvalStatus: string | null, now = new Date()) {
+  return !request.appliedAt && !request.invalidatedAt && request.expiresAt > now
+    && approvalStatus !== "rejected" && approvalStatus !== "cancelled";
+}
+
+/** Refuse an experiment while an agent_set_model or agent_set_skills request on the same agent is still open. */
+async function assertNoOpenAgentChange(tx: Transaction, companyId: string, agentId: string) {
+  const pending = await tx.select({ request: governanceRequests, approvalStatus: approvals.status }).from(governanceRequests)
+    .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
+    .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.targetId, agentId),
+      inArray(governanceRequests.action, [...AGENT_CHANGE_ACTIONS]), isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt)));
+  const open = pending.find(row => governanceRequestStillOpen(row.request, row.approvalStatus ?? null));
+  if (open) throw conflict("This agent has an open model or skills change request. Decide it before starting an experiment.",
+    { code: "governance_experiment_agent_change_pending", requestId: open.request.id });
+}
+
 /** One experiment per agent, a company cap and repeat prevention. Checked at submit and at apply, under the company lock. */
 async function assertExperimentAdmissible(tx: Transaction, companyId: string, agent: AgentRow, candidateHash: string,
   policy: GovernancePolicy) {
+  await assertNoOpenAgentChange(tx, companyId, agent.id);
   const rows = await tx.select().from(governanceExperiments).where(eq(governanceExperiments.companyId, companyId));
   if (rows.some(row => row.agentId === agent.id && experimentRollbackOpen(row)))
     throw conflict("This agent already has an experiment whose candidate is live.", { code: "governance_experiment_agent_busy" });
@@ -256,7 +278,7 @@ function startRevision(baselineRevisionId: string | null) {
 }
 
 /** Native route check `assertCanUpdateAgent`, re-run because the service skips it. */
-async function assertOwnerCanUpdateAgent(tx: Transaction, by: ApplyBy, companyId: string, agentId: string) {
+export async function assertOwnerCanUpdateAgent(tx: Transaction, by: ApplyBy, companyId: string, agentId: string) {
   if (by.type !== "user") return;
   const decision = await authorizationService(tx as unknown as Db).decide({
     actor: by.actor as Parameters<ReturnType<typeof authorizationService>["decide"]>[0]["actor"],

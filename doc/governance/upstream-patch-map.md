@@ -165,3 +165,94 @@ No native (upstream) file changed in this round. The performance registry now fi
 | `server/src/services/governance/lessons.ts`, `lesson-kinds.ts` | Reconciliation after a native skill restore; cascade withdrawal of unbacked dependents; withdrawal exempt from the daily limit; skill ownership check when nothing is promoted; line-ending normalization; extra redaction patterns. | `governance-phase4c`. |
 | `packages/shared/src/governance.ts` | Optional `primary.byTaskClass` on the experiment evaluation. | Shared typecheck. |
 | `tests/runner-e2e/source-sdk-public-inputs.json` | Pin for the changed shared file. | Run the sync with `--check` after commit. |
+
+## Phase 5 increment A: agent model and skills changes
+
+No native (upstream) service or route behaviour changed. The native helpers are called as they are: `updateAgentConfigurationInTransaction` (added in Phase 4B), `listAdapterModels`, `findActiveServerAdapter`, `agentConfigurationRevision`, `agentRuntimeSettingsHarness`, `writePaperclipSkillSyncPreference` / `readPaperclipSkillSyncPreference`, `isConnectorSkill`, `containsRedactedMarker`, `buildConfigSnapshot` and `agentRecordQueries().normalizeAgentRow` (the reversibility check compares the snapshot the native update would record for the live agent with the latest revision's `afterConfig`), `resolvePaperclipRunnerProviderProfile`. `resolveDesiredSkillAssignment` was deliberately not extracted from `routes/agents.ts` (see progress.md). Recheck on rebase that the native models route mapping for `paperclip_runner` ACPX (`grok` → `grok_local`, else `claude_local`) is unchanged, that `buildConfigSnapshot` still lists every field `configPatchFromSnapshot` restores, that `updateAgentConfiguration` still checks `expectedConfigurationRevision` under the row lock, and that rollback still restores a revision's `afterConfig`.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/agent-change-kinds.ts` (new) | `agent_set_model` and `agent_set_skills` handlers. | `governance-phase5a.integration.test.ts`. |
+| `server/src/services/governance/request-kinds.ts` | Registry entries and proposer note (`requests.ts` is unchanged after the 5A review: the post-commit adapter sync hook was removed). | `governance-phase5a`, governance verification set. |
+| `server/src/services/governance/experiment-kinds.ts` | Exported helpers; `experiment_start` refused while a change request on the agent is open. | `governance-phase5a`, `governance-phase4b`. |
+| `server/src/services/governance/summary.ts`, `coverage.ts` | Labels; coverage row `agent_model_skills`. | Server typecheck, `governance-phase3b`. |
+| **Upstream:** `server/src/routes/openapi.ts`, `server/src/__tests__/openapi-routes.test.ts` | Proposal description text; request union now 13 members. | `openapi-routes`. |
+| **Schema:** `packages/db/src/schema/governance_requests.ts` | TypeScript action union only (plain text column); no migration. | DB build. |
+| `packages/shared/src/governance.ts` | Two strict request members, reason and skill limits; catalog comment. | Shared typecheck and build. |
+| `ui/src/components/GovernanceSettingsSection.tsx`, `GovernanceOrganizationSection.tsx` | Labels and before/after rendering with the rollback revision and adapter sync status. | UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pin for the changed shared file. | Run the sync with `--check` after commit. |
+
+## Phase 5 increment B: bounded worker creation
+
+No native (upstream) service or route behaviour changed. The native helpers are called as they are: `requestAgentHireInTransaction` (lifecycle hire inside the caller's transaction), `approvalRecords().create` for the `hire_agent` card, lifecycle `rejectHire` through `createAgentLifecycle(db)` for withdrawal, `listAdapterModels`, `findActiveServerAdapter`, `adapterSettingsService().getDisabledTypes`, `writePaperclipSkillSyncPreference`, `isConnectorSkill`, `agentWakesOnItsOwn`, `agentAssignmentsClosed`, `authorizationService().decide` (`agents:create`). Recheck on rebase: that `records.create` still persists explicit `permissions.canCreateAgents: false` for non-CEO roles (`normalizeAgentPermissions` create context), that a `pending_approval` create still sets no budget policy and no grants, that `activatePendingApproval` still patches only the payload fields (`configPatchFromApprovalPayload`; the governed payload carries no `permissions`), that hire approval still calls `setAgentBudget` only for a positive payload budget, that the resubmit route still limits agents to the card's `requestedByAgentId` (a Board user can still edit and resubmit the payload; governance only reports the resulting drift through `governedWorkerBoundsDrift`), and which create defaults `handleAgentHire` applies per adapter (the governed adapter set assumes none for `claude_local` and `gemini_local` with an explicit model).
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/hire-kinds.ts` (new) | `worker_hire` handler, the post-save withdrawal of stale pending governed hires (credited to the policy revision's authorizing owner), the native `approval.created` row, and the bounds drift report. | `governance-phase5b.integration.test.ts`. |
+| `server/src/services/governance/prepared.ts` (new), `requests.ts`, `agent-change-kinds.ts` | Optional `prepare` step: native model lists read before the submit and apply transactions, never under the company lock; `requestParams` sorts skill sets for idempotent replay. | `governance-phase5b` (claude_local stub), `governance-phase5a`. |
+| `server/src/services/governance/request-kinds.ts`, `policy.ts`, `summary.ts`, `coverage.ts` | Registry entry; withdrawal after a policy save commits (`hire` in the policy audit); label; worker-creation coverage text with the shared hire rule and drift entries. | `governance-phase5b`, governance verification set. |
+| `server/src/routes/governance.ts` | Owner request list re-runs the withdrawal (retry). | `governance-phase5b`. |
+| **Upstream:** `server/src/routes/openapi.ts`, `server/src/__tests__/openapi-routes.test.ts` | Proposal description text; request union now 14 members. | `openapi-routes`. |
+| **Upstream:** `packages/shared/src/index.ts` | Exports of the hire constants, policy schema and `governanceHireDisabledReason`. | Shared typecheck and build. |
+| **Schema:** `packages/db/src/schema/governance_requests.ts` | TypeScript action union only (plain text column); no migration. | DB build. |
+| `packages/shared/src/governance.ts` | `policy.hire` schema, supported adapters and roles, strict `worker_hire` request member. | Shared typecheck and build; policy schema assertions in `governance-phase5b`. |
+| `ui/src/components/GovernanceSettingsSection.tsx`, `GovernanceOrganizationSection.tsx` | Label, worker summary, hire caps line. | UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files. | Run the sync with `--check` after commit. |
+
+## Phase 5 increment C: organizational history, measured results and recommendations
+
+No native (upstream) service or route behaviour changed and no migration. Native helpers called as they are: `sanitizeRecord` (`server/src/redaction.ts`), `authorizationService().decideReads`, and the governance capability and performance registries. Recheck on rebase: that `activity_log` keeps the `(company_id, created_at)` index the history scan relies on, that native agent/approval activity details stay redacted at write (`redactActivityDetails`), that `cost_events.model` stays the billed model, that routine revision ids remain what governed routine applies record as `postRevisionId`, and that native `approval.*` activity keeps naming linked tasks under a `…IssueIds` key (today `linkedIssueIds`, `server/src/routes/approvals.ts`) so history redaction keeps covering unlinked approvals.
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/history.ts` (new) | History ledger, timeline merge, cursor, privacy redaction (any `…IssueId(s)` detail key, e.g. native `linkedIssueIds`), before/after measurement (`modelShare`, `revision_mismatch` from the Phase 4A stamp, confounded deltas flagged). | `governance-phase5c.integration.test.ts`. |
+| `server/src/services/governance/recommendations.ts` (new) | Deterministic read-only recommendations and the unsupported list. | `governance-phase5c`. |
+| `server/src/services/governance/performance.ts`, `experiments.ts` | Internal per-issue detail adds billed models per cohort (public response unchanged); `mergeWindow` exported for reuse. | `governance-phase4a`, `governance-phase4b`, `governance-phase5c`. |
+| `server/src/services/governance/policy.ts` | `evolution` included in the `governance.policy_revised` audit. | `governance-phase5c`. |
+| `server/src/routes/governance.ts` | Two owner read routes (history: owner check before query validation). | `governance-phase5c`. |
+| **Upstream:** `server/src/routes/openapi.ts`, `server/src/__tests__/openapi-routes.test.ts` | Registration of the two read-only owner routes; test asserts GET-only and owner authorization metadata. | `openapi-routes`. |
+| **Upstream:** `packages/shared/src/index.ts` | Exports of the history, measurement and recommendation schemas and constants. | Shared typecheck and build. |
+| `packages/shared/src/governance.ts` | `policy.evolution`, history query and response, measurement and recommendation schemas. | Shared typecheck and build. |
+| `ui/src/api/governance.ts`, `ui/src/components/GovernanceHistorySection.tsx` (new), `GovernanceSettingsSection.tsx` | History and Recommendations sections. | UI typecheck. No browser smoke. |
+| `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for the two changed shared files. | All 603 pins match `git hash-object`; run the sync with `--check` after commit. |
+
+## Final: demonstration fixtures and documentation
+
+No production file changed. Added test and documentation files only:
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/__tests__/governance-demonstration.integration.test.ts` (new) | Five end-to-end scenarios over real services and routes (spec section 16, deliverable 6). Fork-owned test. | Itself; part of the `governance-*` verification set. |
+| `server/src/__tests__/governance-policy-example.test.ts` (new), `doc/governance/policy-example.json` (new) | Keeps the example policy valid against `governancePolicySchema`. | Itself. |
+| `doc/governance/architecture.md`, `runbook.md`, `final-report.md` (new); `README.md`, `adr.md`, `capability-matrix.md`, `progress.md`, this file; `docs/api/governance.md` | Final documentation set. | Review. |
+
+### Final review fixes: denial audit
+
+No upstream (native) file changed. Fork-owned changes only:
+
+| Path | Rationale | Verification |
+| --- | --- | --- |
+| `server/src/services/governance/denials.ts` (new) | `recordGovernanceDenial`: one best-effort `governance.request_denied` activity row per refused (403/409/422) governance write, after rollback, through the native `logActivity`. ADR 008. | Demonstration scenario 3. |
+| `server/src/routes/governance.ts` (fork-owned) | Write routes wrapped with `audited(attempt, handler, target)`; recorded only for callers that pass native company access. | Demonstration scenario 3; all `governance-*` suites; `openapi-routes`. |
+| `server/src/__tests__/governance-phase5a.integration.test.ts` | Concurrent double-apply for `agent_set_model` and `agent_set_skills`. | Itself. |
+
+The native approve route (`server/src/routes/approvals.ts`) is deliberately **not** patched: approving a governance card stays native Board behaviour (any Board actor with company access); governance enforces the owner rule at Apply. Native behaviour with governance Disabled is unchanged (only governance routes write the new row).
+
+## Consolidated list of native (upstream) files touched
+
+For a rebase, these are the files outside fork-owned governance modules that differ from the upstream merge `7b5e5df1a` (committed Phases 0–4 plus the uncommitted Phase 5 working tree). Everything under `server/src/services/governance/`, `server/src/routes/governance.ts`, `packages/shared/src/governance.ts`, `packages/db/src/schema/governance_*.ts`, `ui/src/components/Governance*.tsx`, `ui/src/api/governance.ts`, `server/src/__tests__/governance-*.test.ts` and `doc/governance/` is fork-owned.
+
+| Group | Files | Behaviour when governance is Disabled |
+| --- | --- | --- |
+| Registration and exports | `server/src/app.ts`, `server/src/index.ts`, `server/src/routes/openapi.ts`, `server/src/services/delivery-work-notifications.ts`, `packages/shared/src/index.ts`, `packages/db/src/schema/index.ts`, `ui/src/pages/CompanySettings.tsx` | Routes and queues exist; owner reads and agent proposals refuse; queues find nothing to do. |
+| Migrations | `packages/db/src/migrations/0515`–`0521` and snapshots `0517`–`0521`, `_journal.json` | Additive governance tables and columns only. |
+| Provider recovery (Phase 1) | `server/src/services/task-retry.ts`, `server/src/services/native-runtime/provider-limit-resume.ts` | One policy read at the Retry commit boundary; no stop, no grace, native behaviour. |
+| Objective notifications (Phase 2) | `server/src/services/issues.ts`, `server/src/services/goals.ts` | Notification only; the evaluator returns `policy_disabled`. |
+| Model helper export (Phase 2) | `server/src/services/company-skills.ts` | Same behaviour. |
+| Soft retirement enforcement and continuity (Phase 3B) | `server/src/services/agent-assignability.ts`, `issues.ts`, `routines.ts`, `headless-task-queue.ts`, `headless-task-workflows.ts`, `headless-labels-batch.ts`, `headless-post-group-commit.ts`, `headless-managed-pool.ts`, `server/src/routes/headless-channels-schemas.ts`, `recovery/service.ts`, `task-watchdogs.ts`, `issue-execution-policy.ts`, `server/src/routes/issues.ts`, `native-runtime/status-decision-committer.ts`, `execution-workspaces.ts`, `issue-thread-interactions.ts`, `heartbeat/scheduling.ts`, `email-channels.ts`, `chat-channels.ts` | `agentAssignmentsClosed` returns false; every native check and call shape unchanged. |
+| Run attribution (Phase 4A) | `server/src/services/heartbeat/session-preparation.ts` | One indexed policy read, no write, no context key. |
+| Transactional config update (Phase 4B) | `server/src/modules/agent-lifecycle/index.ts`, `server/src/services/agent-lifecycle.ts` | New exports only; native callers untouched. |
+| Native tests extended | `server/src/__tests__/openapi-routes.test.ts`, `plugin-sdk-testing.test.ts`, `email-channels.integration.test.ts`, `chat-channels/slack-ingress-and-threads.integration.test.ts`, `server/src/services/task-retry.test.ts`, `native-runtime/native-provider-limit-cooldown.integration.test.ts`, `native-runtime/native-execution-policy-review-stage.test.ts` | Regression coverage of the patched paths. |
+| Source pins | `tests/runner-e2e/source-sdk-public-inputs.json` | Pins for `packages/shared/src/governance.ts` and `index.ts`. |
+
+`packages/paperclip-runner/src/drivers/acpx/provider-failure.ts` and `provider-failure.test.ts` also differ from upstream; they are the owner's own ACPX classification changes, not part of governance.

@@ -1,10 +1,39 @@
 # AI governance
 
-This fork extends Paperclip's native provider recovery with company-owner controls. The MVP supports Disabled, Observe, Approval and Policy autonomy, a company-wide stop for new automatic post-failure Retry requests, and cancellation of an individual pending automatic Retry.
+This fork adds opt-in, company-owner governance to Paperclip: bounded provider recovery, objective planning without timer heartbeats, approval-gated organizational changes (routines, task transfer, soft retirement, model and skill changes, bounded hires), a read-only performance registry with controlled experiments, verified shared lessons, and read-only organizational history and recommendations. Every effect goes through a native Paperclip service; governance never approves anything itself and never acts as the Board.
+
+Related documents: [architecture](architecture.md), [operations runbook](runbook.md), [capability matrix](capability-matrix.md), [ADRs](adr.md), [upstream patch map](upstream-patch-map.md), [example policy](policy-example.json), [API reference](../../docs/api/governance.md), [progress ledger](progress.md) and the [final report](final-report.md).
+
+## Modes (feature flags)
+
+Governance has one switch per company, the policy `mode`, plus independent opt-ins inside the policy. Nothing is global and nothing is on by default.
+
+| Mode | What it allows |
+| --- | --- |
+| `disabled` (default) | Native behaviour only. Agent proposals are refused, and so are the owner's evidence views (recovery, capabilities, summary, performance, retirements, experiments, lessons, history, recommendations). The policy and its revisions, the request list, objectives and starter routines stay readable so you can review and re-enable. Open retirements are dormant; no run attribution is written. |
+| `observe` | Owner views (recovery, capabilities, summary, performance, history, recommendations, experiments, lessons). Agents may record lessons. No new governed change can be proposed or applied. |
+| `approval` | Agents propose exact changes; each needs the owner's native approval and the same owner's Apply. |
+| `policy_autonomy` | As `approval`, plus the opt-ins: bounded provider recovery (`recovery`), objective planning, and automatic apply of `routine_pause` and pre-authorized `experiment_rollback` (`autoApply`). |
+
+Opt-in policy sections, each deny-by-default when missing: `recovery`, `routines.minScheduleIntervalMinutes`, `protectedAgentIds`, `autoApply`, `experiments` (the owner catalog of models and skills used by experiments, model/skill changes and hires), `hire` (hire caps), `evolution` (measurement settings). A complete example is [policy-example.json](policy-example.json); a test keeps it valid against the shared schema. It is a template: replace `<companyId>` in the skill key (skill keys are the full keys from the skills library, not bare slugs) and use models, adapters and roles your company has. The emergency stop (`emergencyStop`) works in every mode.
+
+**Enable:** an active owner opens **Company settings → AI governance**, picks a mode and saves (or `PATCH /api/companies/{companyId}/governance` with the current revision). **Disable:** pick **Disabled** and save. Both are policy revisions with owner attribution; history is kept.
 
 ## Upgrade and setup
 
-Run the normal Paperclip upgrade. Migration `0515_glorious_psynapse.sql` creates the policy revision table without inserting rows for existing companies. The empty policy history resolves to revision 0 with this effective configuration.
+Run the normal Paperclip upgrade. Governance adds migrations `0515` to `0521` (`0514` in that range is an upstream migration):
+
+| Migration | Change |
+| --- | --- |
+| `0515_glorious_psynapse` | New `governance_policy_revisions` table. |
+| `0516_living_master_chief` | New `governance_requests` table. |
+| `0517_premium_enchantress` | New `governance_objectives` table. |
+| `0518_curious_invisible_woman` | `governance_requests`: new nullable or defaulted columns, three NOT NULL constraints relaxed, partial unique index. No backfill. |
+| `0519_brainy_shen` | New `governance_agent_retirements` table. |
+| `0520_bitter_sugar_man` | New `governance_experiments` table; `governance_requests.requester_run_id` nullable, new `origin` column (default `agent`). |
+| `0521_gorgeous_lord_hawal` | New `governance_lessons` table. |
+
+All of them only touch governance tables, write no rows for existing companies and enable nothing. The empty policy history resolves to revision 0 with this effective configuration.
 
 ```json
 {
@@ -14,9 +43,9 @@ Run the normal Paperclip upgrade. Migration `0515_glorious_psynapse.sql` creates
 }
 ```
 
-Sign in as an active company owner and open **Company settings → AI governance**. Choose **Observe** to see native provider-limit incidents for tasks you can access. The controls use the authenticated Board session or Paperclip's local-trusted Board authority. Board API keys and agent credentials cannot change the policy.
+Sign in as an active company owner and open **Company settings → AI governance**. Choose **Observe** to see native provider-limit incidents for tasks you can access. The controls use the authenticated Board session or Paperclip's local-trusted Board authority. Board API keys and agent credentials cannot change the policy. Every refused governance write (403/409/422, for example an agent trying to change the policy or a non-owner trying to apply) is recorded in the activity log as `governance.request_denied`, with the actor, attempt, target, reason code and policy revision ([details](../../docs/api/governance.md#denied-attempts)).
 
-- **Approval** lets agents propose cancellation of a specific pending automatic Retry for a task assigned to them. Open the linked native Board approval, approve it as a company owner, then return to Company settings and apply the approved cancellation. The applying owner must match the approval actor. The approval binds to the task, run, action, policy revision and 24-hour expiry. Changes to the target, approval payload, or policy require a current request.
+- **Approval** lets agents propose cancellation of a specific pending automatic Retry for a task assigned to them. Open the linked native Board approval and approve it, then return to Company settings and apply the approved cancellation. Approving is native Board behaviour: any Board member or Board API key with company access can approve the card. Governance enforces the owner rule at Apply: the applier must be an active company owner in a Board session or local-trusted Board, and must be the same user who decided the card (a card approved by someone else cannot be applied). The approval binds to the task, run, action, policy revision and 24-hour expiry. Changes to the target, approval payload, or policy require a current request.
 - **Policy autonomy** supports the same approval workflow and an independent **Enable bounded recovery** switch. That switch sets a 120-second post-reset grace period, a five-request daily UTC company limit and a 30-second company-wide spacing interval. Owners can configure narrower or wider values within the API schema. Native run admission and attempt limits remain authoritative. The daily cap sends additional incidents to human review.
 - **Disabled** blocks agent governance requests and hides the dashboard. The emergency stop remains independently configurable.
 
@@ -40,6 +69,12 @@ Paperclip can request Retry for a native failure with a provider-reported reset 
 - **Disable governance** hides the incident view, preserves history, and leaves the independent stop setting as configured.
 
 When a reset is unknown or a retry is refused, open the affected task to inspect its native recovery message. Restore provider capacity or credentials first, reconcile any uncertain side effects, and use the native Retry control when appropriate. Governance never changes provider accounts, credentials, or models.
+
+## Objective planning
+
+In **Policy autonomy**, an owner can attach an objective to a native Goal (**Company settings → AI governance → Objectives**, or `PATCH /api/companies/{companyId}/governance/objectives/{goalId}`): planner agent, metric, target, current progress, deadline, optional hold reason (`external_dependency`, `awaiting_approval`, `budget`, `provider`, `owner_paused`), cooldown (15 to 1440 minutes) and the most planning tasks per rolling 24 hours (1 to 10).
+
+The server then creates **one** planning task for the planner when, and only when, native state changes make it useful: the goal is active and unmet, the deadline has not passed, no hold is set, the configuring owner is still an active owner, the planner is available and not retiring, no work under the goal is open, no planning run is active, the rolling limit allows it, native budget does not block the planner, and something new happened since the last planning task (a completed non-planning task or recorded progress) after the cooldown. The task is created through the native issue service with you as the accountable user and woken through the native assignment wake. No timer heartbeat or idle agent run is involved, a finished planning task alone never triggers the next one, and a crash between creating and waking the task is reconciled once. Evaluations run on native events (task status, goal membership, goal status, objective or policy changes) through a durable queue that survives restarts.
 
 ## Capabilities and owner summary
 
@@ -74,6 +109,34 @@ An experiment tries a different model or skill set on one agent for a limited ti
 
 Rollback restores only the settings the experiment changed. If someone changed the agent's configuration during the experiment, rollback writes nothing and the row says **Rollback halted: review the agent's configuration**; check the agent's configuration history and fix it natively. In **Policy autonomy** you can let rollbacks apply automatically by adding `experiment_rollback` to `autoApply.kinds`. The same candidate cannot be retried on the same agent after a failed or rejected experiment until the agent's configuration changes in another way (running and rolling back a different experiment does not count). If the known cost reaches the experiment's cost ceiling, the server recommends rolling back even when the results look better. If the agent was deleted, the experiment stops with **Rollback halted** for review. With governance **Disabled** or the emergency stop, running experiments are not evaluated; they resume when you turn governance back on.
 
+## Model and skills changes
+
+An agent (or its direct manager) can propose to change the agent's model or its skill set. Nothing changes until you approve and apply.
+
+1. **Use the catalog.** The same `experiments` catalog in the policy lists the models (per adapter type) and skills that may be chosen. Without it every proposal is refused.
+2. **Approve and apply.** In **Approval** or **Policy autonomy**, approve the native Board approval, then choose **Apply approved request**. The change goes through the native agent update and records a configuration revision named after the request. The requests list shows the old and new value and the reason.
+3. **Undo.** Each applied change shows the revision to roll back to; use the agent's configuration history (native rollback). Check that no newer revision exists and that nothing changed after the apply (for example the agent's budget, which records no revision), because rollback restores the whole saved configuration of that revision, budget included. Governance refuses a proposal unless that revision equals the live configuration in every field, so at apply time rollback changes only the governed key.
+
+Refused on purpose: switching harness or provider, models the adapter does not offer, agents with a custom AI connection, agents that are retiring, protected, built-in, not ready or in an experiment, skills outside the library or with pinned versions, and agents with no restorable configuration revision (save them once natively). Governance does not sync skills into the adapter; the agent picks them up at its next run, or use the native skills page to sync now. Governance also refuses a change when rolling back to the revision would not restore the live configuration exactly, for example when that revision stores part of a prompt or command redacted because it looked like a credential (change such an agent natively).
+
+## Hiring a bounded worker
+
+An agent can propose one new worker that reports to itself or to a manager above it. Nothing is created until you approve and apply, and the new worker stays inactive until you also approve its native hire request.
+
+1. **Set the caps.** Add `hire` to the policy: `maxActiveGovernedWorkers` (0 or missing turns governed hiring off), `maxMonthlyBudgetCents` (positive), `allowedAdapterTypes` (`claude_local`, `gemini_local`), `allowedRoles` (any role except `ceo`) and optionally `maxHiresPerDay` (default 1). The model and skills must be in the `experiments` catalog.
+2. **Approve and apply.** Approve the governance card, then **Apply approved request**. The worker is created **pending approval**, even if the company does not require approval for new agents, with hiring turned off, no timer heartbeat, the proposed positive budget and no extra permissions. A native hire request appears on the Board.
+3. **Activate (or not).** Approve the native hire request to activate the worker; that also sets its monthly budget as a hard stop. Reject it to discard the worker. Agents can never approve it.
+
+Refused on purpose: a budget of 0 (it would mean no limit), budgets above your cap, roles, adapters, models or skills outside your lists, managers outside the proposer's chain, and new proposals once active governed workers plus open hire requests reach your cap or the daily cap is used. Saving the policy again (any change, including the emergency stop or Disabled) rejects governed hires that are still waiting for their native approval, together with every open native hire request of that governed hire (an edited one included); the rejection is recorded in the name of the owner who saved. This runs right after the save; if it fails, the save still succeeds and the rejection is retried the next time you open the request list. Until then the native hire request is still open, so do not approve it. If you ask for a revision of the native hire request and resubmit it with edits, the edited version is what activates, and the governed limits no longer apply to it; the Coverage table then lists that worker (any change of hiring authority, role, budget, adapter, model, skills, manager or timer heartbeat, and any worker created from an edited request that dropped the worker id). Hiring shows as on only when the hire caps allow at least one worker, adapter and role and the experiments catalog exists, the same rule the server applies. Governed workers get no default role skills and no default instructions file; add those natively after activation if needed. The native activation gives the worker the same standard grants as any approved hire.
+
+## History and recommendations
+
+With governance enabled, **History** lists every governed change that was applied or closed in a period of up to 31 days, newest first, together with the related native activity (agent updates, config rollbacks, skill syncs, hires and approvals). Entries about a task you cannot read keep their kind and time but hide their details.
+
+Each applied model, skills, routine, soft-retirement or hire change shows a before/after card: the same agent over two equal windows (7 days by default) on each side of the change, leaving out the 12 hours around it. The card shows run counts, success and verified rates with their uncertainty, cost and whether it is complete, and which models were actually billed (for a model change: whether the new model was really used and what share of billed runs it had, so mixed usage is visible). It says **Insufficient sample** below the minimum runs (10 by default) and also hides a single rate change when that rate rests on fewer results than the minimum (for example a success rate over 1 finished run). It never shows a cost change when either side's cost is incomplete, including while runs are still queued or running. It says **Confounded** when another configuration or governed change (task transfers onto or off the agent included) landed anywhere from the start of the before window to the end of the after window, the 12 hours around the change included, or when runs after the change were still recorded on another configuration (or runs before it already on the new one). A routine change is measured on the agent that was assigned to the routine when it changed. A confounded card still shows the changes, but they cannot be credited to this change alone. "Load older entries" keeps the period you chose when the first page loaded. A new worker has no before window. You can change the minimum and the window length with `evolution` in the policy (`minSample`, `measurementWindowDays`).
+
+**Recommendations** are read-only suggestions from the last 30 days: agents that overlap and are both lightly used, an agent that keeps failing one kind of work, workers that did nothing (never suggested for an agent that holds open work, even work you cannot read), routines that fire more often than their work completes, and agents near their budget. Each shows its evidence, sample size and rule, and the existing way to act on it (an approval-gated request, or the native budget control for budgets). Nothing is applied automatically, merging agents is not supported, and governance never raises budgets.
+
 ## Lessons
 
 Lessons let agents share what they learned, but only after server checks and your approval. No AI decides anything here.
@@ -102,7 +165,7 @@ Do not enable the trigger while the routine is still paused and resume it much l
 
 In **Approval** or **Policy autonomy**, an agent can propose four more exact actions through `search_api` / `call_api`: pause, resume or reschedule a routine it runs, and transfer a task it is assigned to or created to another agent. Routine proposals are limited to routines assigned to that agent. Native `tasks:assign` authority or acting for the routine's responsible person is not enough, on purpose.
 
-1. The agent's proposal appears as a native Board approval. Open it from **Company settings → AI governance → Governance requests → Open approval** and approve it as a company owner.
+1. The agent's proposal appears as a native Board approval. Open it from **Company settings → AI governance → Governance requests → Open approval** and approve it. Approval is native: any Board member or Board API key with company access can decide the card, but only an active owner who decided it themselves can apply it.
 2. Return to the request list and choose **Apply approved request**. The owner who approved must apply. Apply refuses (409) if the routine has a newer revision, the task's status version or assignee changed, the request expired, or the policy changed. The request is then closed and the agent must propose again.
 3. A resumed routine recomputes every enabled schedule from now in the same transaction, so a stale next run never fires on resume.
 4. A schedule change keeps the trigger's enabled state. Schedules that would run more often than the policy floor (default every 15 minutes) are refused.
@@ -137,10 +200,14 @@ Protected agents: tick agents under **Organization → Protected agents** and sa
 
 **Coverage.** **Organization → Coverage** lists each governed action as enforced by the server, approval-gated only, or not covered, with the native paths around it. If you see *Worker creation is not governed*, agents with native `agents:create` can add workers without your approval. Turn on Board approval for new agents in the company settings to change that; governance never changes this setting for you.
 
-## Rollback
+## Rollback procedures
 
-Turn off Observe to remove the view. Clear the company stop to restore native automatic recovery for future post-failure incidents. Existing incidents stopped or cancelled by the owner remain available for human Retry where native rules permit. Downgrading the application leaves the additive policy table and its audit history on disk. Migration `0518` only adds nullable columns and a partial index to `governance_requests`; an older release ignores them. Migration `0519` adds the new `governance_agent_retirements` table; an older release ignores it, so open retirements stop being enforced after a downgrade. Migration `0520` adds the `governance_experiments` table, makes `governance_requests.requester_run_id` nullable and adds an `origin` column; an older release ignores the table and the column, but it does not know system requests (null run id, not tested against an older release) and no longer evaluates or rolls back running experiments, so close each experiment (keep or roll back) and let open recommendations expire before a downgrade. Migration `0521` adds the `governance_lessons` table; an older release ignores it, does not know `lesson_promote` requests (let open ones expire first) and keeps the `governance-lessons` company skill as an ordinary managed skill. The performance registry adds no migration; runs prepared while governance was enabled keep the `paperclipRunAttribution` key in `contextSnapshot` after a downgrade, and older releases ignore it. A downgrade removes enforcement of this fork's owner stop.
+Per-change undo (routine revision restore, native config rollback, reinstatement, hire rejection, lesson supersede) is listed in the [runbook](runbook.md#6-undo-and-rollback-procedures). To switch the whole feature off, set mode **Disabled**; that is the supported rollback and leaves native behaviour unchanged.
+
+Turn off Observe to remove the view. Clear the company stop to restore native automatic recovery for future post-failure incidents. Existing incidents stopped or cancelled by the owner remain available for human Retry where native rules permit.
+
+**Downgrading the application** leaves the additive governance tables and their audit history on disk. Migration `0518` adds columns and a partial index to `governance_requests` and also drops `NOT NULL` on `issue_id`, `source_run_id` and `incident_id`; an older release ignores the new columns, but it may assume those three are set, so close or let expire every non-recovery request (null `issue_id`) before a downgrade. Migration `0519` adds the `governance_agent_retirements` table; an older release ignores it, so open retirements stop being enforced after a downgrade. Migration `0520` adds the `governance_experiments` table, makes `governance_requests.requester_run_id` nullable and adds an `origin` column; an older release ignores the table and the column, but it does not know system requests (null run id, not tested against an older release) and no longer evaluates or rolls back running experiments, so close each experiment (keep or roll back) and let open recommendations expire before a downgrade. Migration `0521` adds the `governance_lessons` table; an older release ignores it, does not know `lesson_promote` requests (let open ones expire first) and keeps the `governance-lessons` company skill as an ordinary managed skill. Phase 5 (model and skill changes, hires, history) adds no migration; a governed worker created before the downgrade stays an ordinary native agent with its approved budget. The performance registry adds no migration; runs prepared while governance was enabled keep the `paperclipRunAttribution` key in `contextSnapshot` after a downgrade, and older releases ignore it. A downgrade removes enforcement of this fork's owner stop.
 
 ## Evidence and remaining work
 
-The [progress ledger](progress.md) records the current test evidence and acceptance gaps. The [capability matrix](capability-matrix.md) and [ADR](adr.md) describe native authority and the integration boundaries.
+The [progress ledger](progress.md) records the test evidence per phase, the [final report](final-report.md) summarises supported and unsupported operations, security boundaries and limitations, and the demonstration suite `server/src/__tests__/governance-demonstration.integration.test.ts` runs the five end-to-end scenarios (objective continuity, provider recovery after reset, denied unauthorized operations, an approved reversible change, a verified optimization experiment). The [capability matrix](capability-matrix.md) and [ADRs](adr.md) describe native authority and the integration boundaries.

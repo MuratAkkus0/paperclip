@@ -1,0 +1,93 @@
+# Governance operations runbook
+
+For owners and operators of a Paperclip instance running this fork. Feature descriptions are in the [README](README.md); the API is in [docs/api/governance.md](../../docs/api/governance.md).
+
+## 1. Before you start
+
+- Governance is **off for every company** after an upgrade. Nothing changes until an owner saves a policy.
+- Only an active company owner, signed in through a Board session (or local-trusted Board), can change policy or apply requests. Board API keys and agent credentials cannot.
+- **Approving a native card is native Board behaviour, not governance.** Any Board actor with access to the company can approve a governance card, including non-owner members and Board API keys (a key approves as its owning user). Governance enforces the owner rule only at **Apply**: the applier must be an active owner in a Board session or local-trusted Board, and must be the same user who decided the card. So if your own Board API key approves a card, your later session Apply passes; if another member approves it, nobody can apply it (ask the agent to propose again). Agents can never approve (native 403).
+- **A governed hire is activated by its native `hire_agent` approval alone.** Governance only creates the pending worker and its card; approving that card (native lifecycle `approveHire` and budget) needs no governance Apply, so any Board member or Board API key with company access can activate it. Restrict Board membership and API keys accordingly.
+- Refused governance writes (403/409/422 on policy changes, request submit and apply, and the other governance write routes) are recorded as `governance.request_denied` in the activity log for callers that have access to the company. Refusals on the native approval route stay native (no governance row), and so do attempts by callers without access to the company (agents of another company, authenticated non-members). A local-trusted Board passes native company access for every company, so its refused attempt on another company is recorded in that company's log.
+- Keep at least two owners if you plan to promote lessons you wrote yourself (the author cannot apply their own promotion).
+
+## 2. Enable governance
+
+1. **Company settings → AI governance.** Choose a mode:
+
+   | Mode | Agents can propose | Server applies | Use it for |
+   | --- | --- | --- | --- |
+   | Disabled | Nothing | Nothing (native behaviour only) | Default; switch off |
+   | Observe | Lessons only | Nothing new; owner-direct corrections and an existing retirement stay in force | Looking at evidence first |
+   | Approval | Every kind | Only after your native approval and your Apply | Normal operation |
+   | Policy autonomy | Every kind | As Approval, plus opt-in bounded recovery, objective planning and allowlisted automatic `routine_pause` / `experiment_rollback` | Unattended operation within limits |
+
+2. Optional policy sections (see [policy-example.json](policy-example.json), validated by `server/src/__tests__/governance-policy-example.test.ts`): `recovery`, `routines`, `protectedAgentIds`, `autoApply`, `experiments` (the model and skill catalog), `hire`, `evolution`. Every section is deny-by-default: a missing catalog or hire cap refuses that feature. Catalog skill keys must exist as company skills and protected ids must be company agents, or the save is refused (422). A skill key is the full key from the skills library (for example `company/<companyId>/review-checklist` for a skill created in the company, `<owner>/<repo>/<slug>` for an imported one), not the bare slug; replace the example's placeholders (`<companyId>`, models, adapters, roles) with your company's values before saving.
+3. Save. The policy history keeps every revision with the owner who saved it. Every save closes open requests (their native cards are withdrawn), so agents propose again under the new revision.
+
+## 3. Daily operation
+
+| Task | Where | Notes |
+| --- | --- | --- |
+| Approve a proposal | Native approval (link from **Governance requests → Open approval**) | Agents cannot approve (native 403). |
+| Apply an approved proposal | **Governance requests → Apply approved request** | Must be the owner who approved. 409 means the target or policy changed; the request is closed and the agent must propose again. |
+| Apply a system recommendation | **Governance requests → Apply recommendation** | Experiment keep or rollback. Expires after 24 hours and is re-filed. |
+| Review the week | **Owner summary**, **History**, **Recommendations** | Read-only. Unknown cost is shown as unknown, never zero. |
+| Check coverage | **Organization → Coverage** | Lists native paths that bypass governance (for example worker creation while Board approval for new agents is off). |
+
+## 4. Emergency procedures
+
+| Situation | Action | Effect |
+| --- | --- | --- |
+| Stop all automatic provider retries now | **Stop automatic provider retries** (emergency stop) | New automatic post-failure retries are refused; governed applies are refused except experiment rollback and lesson withdrawal; objective planning and experiment evaluation pause. Native pre-dispatch waits, active runs, persisted Retry intents and human Retry continue. |
+| Stop one pending automatic retry | **Runtime recovery → Cancel automatic retry** | Only before a durable Retry receipt exists; afterwards use the task's native controls. |
+| Switch governance off | Mode **Disabled** | Agent proposals and the owner's evidence reads (recovery, capabilities, summary, performance, retirements, history, recommendations, experiments, lessons) are refused; the policy and revisions, the request list, objectives and starter routines stay readable; open retirements become dormant, evaluators stop, run attribution stops. History stays. Native behaviour is unchanged. |
+| An agent keeps proposing noise | Leave proposals unapproved (they expire after 24 h; 5 per agent per day) or reduce the agent's native permissions | Governance never grants anything by itself. |
+| A governed hire should not happen | Reject the native hire card, or save the policy (stale governed hires and every open card bound to them are rejected through the native lifecycle) | The worker stays pending until approved natively. If the post-save rejection fails, the save still succeeds and the rejection is retried when an owner opens the request list; do not approve the card meanwhile. |
+
+## 5. Recovery troubleshooting
+
+| Symptom | Likely cause | What to do |
+| --- | --- | --- |
+| Incident shows **reset unknown** | Provider gave no reset time, or a billing refusal (`insufficient_quota`) | Restore capacity or credentials, then use the native Retry on the task. Billing refusals never retry automatically. |
+| Reset passed but no retry | Still inside the opted-in grace period, emergency stop on (`governance_recovery_stopped`), failure observed before an intervening stop, bounded-recovery daily limit reached (`governance_recovery_daily_limit`), owner cancelled the incident, or the task changed (cancelled, reassigned, completed). Without governance, native recovery retries on its own after the reset. | Check the stop and the bounded-recovery settings; check the incident's native recovery message; retry manually if appropriate. |
+| Retry requested but no new run | Native admission refused (agent paused, budget hard stop, run already active, authority missing) | Open the task's run history; fix the native cause. Governance does not override admission. |
+| Many agents waiting on one provider | Expected coalescing; spacing (`minSpacingSeconds`) throttles resumption | No action; widen `dailyLimit` only if the provider has capacity. |
+| Uncertain side effects of the failed run | Native settlement marks ambiguous work | Reconcile manually, then use native Retry. Governance never replays blindly. |
+
+## 6. Undo and rollback procedures
+
+| Change | Undo |
+| --- | --- |
+| Routine pause, resume or schedule | Restore the routine revision shown on the request (`preRevisionId`) with `POST /api/routines/{id}/revisions/{revisionId}/restore`. Restore re-applies the full snapshot; check for newer revisions first. |
+| Model or skills change | Native agent config rollback to the request's `preRevisionId` (`POST /api/agents/{id}/config-revisions/{revisionId}/rollback`). Governance guaranteed at apply time that this revision equals the previous live configuration; check that nothing changed since. |
+| Experiment | Apply the rollback recommendation, or **Stop experiment** (a rollback recommendation follows). If it says **Rollback halted**, fix the agent natively from its configuration history. |
+| Soft retirement | **Reinstate** on the retirement row (works in every mode). Routines changed in the meantime stay paused and are listed. |
+| Task transfer | Transfer back natively (no automatic undo). |
+| Governed hire | Before activation: reject the native hire card. After activation: native pause/terminate by the Board (governance never terminates). |
+| Promoted lesson | Supersede it (API `POST …/lessons/{lessonId}/supersede`); while Disabled, restore the previous skill version natively. |
+| Policy | Save a new revision with the old values (revisions are append-only). |
+
+## 7. Upgrade, downgrade and disable
+
+- **Upgrade:** run the normal Paperclip upgrade. Governance migrations are `0515` to `0521` (`0514` in the same range is an upstream migration). They create six governance tables and, in `0518` and `0520`, add columns to `governance_requests` and relax four of its NOT NULL constraints (`issue_id`, `source_run_id`, `incident_id`, `requester_run_id`). No migration writes rows for existing companies; there is no backfill and no automatic enablement.
+- **Disable without downgrade:** set mode **Disabled**. This is the supported way to switch governance off.
+- **Downgrade:** first close running experiments (keep or roll back), let open requests expire or save the policy to close them, and reinstate retirements you want lifted. Older releases ignore the governance tables and columns, so open retirements and the owner stop are no longer enforced, system requests are unknown to them, and the `governance-lessons` skill stays as an ordinary managed skill. Runs keep a `paperclipRunAttribution` key in `contextSnapshot`, which older releases ignore.
+- **Never** run `paperclipai update` against a customised live deployment; follow your deployment's own update procedure.
+
+## 8. Verification commands (developers)
+
+Run from the repository root unless noted. All server suites use a disposable embedded PostgreSQL; no provider is contacted.
+
+```sh
+cd server && npx vitest run src/__tests__/governance- src/__tests__/openapi-routes.test.ts \
+  src/services/native-runtime/runner-api-reference.test.ts \
+  src/services/native-runtime/native-provider-limit-cooldown.integration
+pnpm --filter @paperclipai/shared typecheck
+pnpm --filter @paperclipai/server typecheck
+pnpm --filter @paperclipai/ui typecheck
+pnpm --filter @paperclipai/db build        # after schema changes
+node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --check   # after commit
+```
+
+The demonstration suite alone: `cd server && npx vitest run src/__tests__/governance-demonstration.integration.test.ts`. Log lines such as `CONNECTION_ENDED`, `queued heartbeat execution failed` or a failed `agent_instruction_working_copies` query after the suite finishes come from native wakes that run after the test database closed; they do not fail the suite.

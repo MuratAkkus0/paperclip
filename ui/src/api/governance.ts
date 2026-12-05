@@ -1,5 +1,5 @@
 import type {
-  GovernanceCapabilities, GovernanceExperiment, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyRevision,
+  GovernanceCapabilities, GovernanceExperiment, GovernanceHistory, GovernanceRecommendations, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyRevision,
   GovernanceRequest, GovernanceRecoveryIncident, GovernanceRetirement, GovernanceStarterRoutine, GovernanceStarterRoutineInstall,
   GovernanceStarterRoutineInstalled, GovernanceStarterRoutineKey, GovernanceSummary,
 } from "@paperclipai/shared";
@@ -49,6 +49,13 @@ export const governanceApi = {
   rejectLesson: (companyId: string, lessonId: string, reason: string) =>
     api.post<GovernanceLesson>(`${governancePath(companyId)}/lessons/${lessonId}/reject`, { reason }),
   summary: (companyId: string) => api.get<GovernanceSummary>(`${governancePath(companyId)}/summary`),
+  history: (companyId: string, query: { from?: string; to?: string; cursor?: string; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
+    const search = params.toString();
+    return api.get<GovernanceHistory>(`${governancePath(companyId)}/history${search ? `?${search}` : ""}`);
+  },
+  recommendations: (companyId: string) => api.get<GovernanceRecommendations>(`${governancePath(companyId)}/recommendations`),
   starterRoutines: (companyId: string) => api.get<GovernanceStarterRoutine[]>(`${governancePath(companyId)}/starter-routines`),
   installStarterRoutine: (companyId: string, key: GovernanceStarterRoutineKey, input: GovernanceStarterRoutineInstall) =>
     api.post<GovernanceStarterRoutineInstalled>(`${governancePath(companyId)}/starter-routines/${key}`, input),

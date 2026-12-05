@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "mode": "approval",
+  "emergencyStop": false,
+  "recovery": {
+    "graceSeconds": 120,
+    "dailyLimit": 5,
+    "minSpacingSeconds": 30
+  },
+  "routines": {
+    "minScheduleIntervalMinutes": 15
+  },
+  "experiments": {
+    "maxConcurrent": 1,
+    "allowedModels": [
+      { "adapterType": "codex_local", "model": "gpt-5-mini" },
+      { "adapterType": "claude_local", "model": "claude-sonnet-4-5" }
+    ],
+    "allowedSkillKeys": ["company/<companyId>/review-checklist"]
+  },
+  "hire": {
+    "maxActiveGovernedWorkers": 2,
+    "maxMonthlyBudgetCents": 5000,
+    "allowedAdapterTypes": ["claude_local"],
+    "allowedRoles": ["engineer", "qa", "researcher"],
+    "maxHiresPerDay": 1
+  },
+  "evolution": {
+    "minSample": 10,
+    "measurementWindowDays": 7
+  }
+}

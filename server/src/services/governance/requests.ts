@@ -257,6 +257,9 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
   companyId: string; agentId: string; runId: string;
 }, actor: Actor) {
   const { companyId, agentId } = input;
+  // Slow native reads (adapter model discovery) happen here, before the transaction and the company lock.
+  const prepared = input.action === "cancel_provider_recovery" ? undefined
+    : await GOVERNANCE_KIND_HANDLERS[input.action]?.prepare?.(db, { companyId, agentId }, requestParams(input));
   const result = await db.transaction(async tx => {
     await lockCompany(tx, companyId);
     const { policy, revision, authorizedBy } = await getGovernancePolicy(tx, companyId);
@@ -279,7 +282,7 @@ export async function submitGovernanceRequest(db: Db, input: GovernanceRequestIn
     }
 
     const handler = GOVERNANCE_KIND_HANDLERS[input.action]!;
-    const target = await handler.resolveTarget(tx, { companyId, agentId, actor }, requestParams(input), policy);
+    const target = await handler.resolveTarget(tx, { companyId, agentId, actor, prepared }, requestParams(input), policy);
     const targetRef = { type: target.type, id: target.id };
     const paramsHash = governanceParamsHash(input.action, targetRef, target.params);
     const open = await tx.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
@@ -497,6 +500,11 @@ async function submitRecovery(tx: Transaction, input: Extract<GovernanceRequestI
 export async function applyGovernanceRequest(db: Db, input: { companyId: string; userId: string; requestId: string },
   actor: ApplyActor, options: { heartbeat?: IssueAssignmentWakeupDeps } = {}) {
   const { companyId, userId, requestId } = input;
+  // Slow native reads for the bound parameters (immutable once stored) happen before the transaction and the company lock.
+  const [pending] = await db.select({ action: governanceRequests.action, agentId: governanceRequests.agentId, params: governanceRequests.params })
+    .from(governanceRequests).where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.id, requestId)));
+  const prepared = pending ? await GOVERNANCE_KIND_HANDLERS[pending.action]?.prepare?.(db,
+    { companyId, agentId: pending.agentId }, pending.params as Record<string, unknown>) : undefined;
   const result = await db.transaction(async tx => {
     await assertGovernanceOwner(tx, companyId, userId, true);
     await lockCompany(tx, companyId);
@@ -553,7 +561,7 @@ export async function applyGovernanceRequest(db: Db, input: { companyId: string;
     }
     // Re-resolve the target as the requesting agent: scope, visibility and preconditions still hold, and the bound parameters are unchanged.
     const requester = { type: "agent", agentId: request.agentId, companyId, source: "agent_jwt" } as unknown as ReadActor;
-    const target = await handler.resolveTarget(tx, { companyId, agentId: request.agentId, actor: requester }, request.params, policy);
+    const target = await handler.resolveTarget(tx, { companyId, agentId: request.agentId, actor: requester, prepared }, request.params, policy);
     if (governanceParamsHash(request.action, { type: target.type, id: target.id }, target.params) !== request.paramsHash)
       throw conflict("The request parameters no longer match the approval.");
     const outcome: ApplyOutcome = await handler.apply(tx, stored(request), { type: "user", userId, actor }, policy, { db });

@@ -136,7 +136,8 @@ function windowRates(included: GovernancePerformanceCohort[], detail?: Governanc
     humanIntervention: wilsonRate(intervened, touched) };
 }
 
-function mergeWindow(from: Date, to: Date, all: GovernancePerformanceCohort[], included: GovernancePerformanceCohort[],
+/** Merged window metrics over registry cohorts. Also used by the Phase 5C before/after measurement. */
+export function mergeWindow(from: Date, to: Date, all: GovernancePerformanceCohort[], included: GovernancePerformanceCohort[],
   detail?: GovernancePerformanceIssueDetail): Merged {
   const priced = included.filter(cohort => cohort.cost.knownCostCents !== null);
   const knownCostCents = priced.length ? priced.reduce((total, cohort) => total + cohort.cost.knownCostCents!, 0) : null;

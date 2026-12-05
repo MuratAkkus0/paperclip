@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { GovernanceCoverageAction, GovernancePolicyRevision, GovernanceRequest } from "@paperclipai/shared";
+import { governanceHireDisabledReason, type GovernanceCoverageAction, type GovernancePolicyRevision, type GovernanceRequest } from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
 import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
@@ -71,6 +71,59 @@ export function GovernanceRetirementResult({ item, companyPrefix }: { item: Gove
   return null;
 }
 
+/** Before and after values of an agent model or skills change, with the native revisions once applied. */
+export function GovernanceAgentChange({ item, companyPrefix }: { item: GovernanceRequest; companyPrefix: string }) {
+  const params = item.params as Record<string, unknown>;
+  const result = item.result as Record<string, unknown> | null;
+  const skills = (value: unknown) => Array.isArray(value) ? (value.length ? value.join(", ") : "none") : "native default selection";
+  const before = item.action === "agent_set_model"
+    ? String(params.expectedModel ?? "adapter default") : skills(params.previousSkills);
+  const after = item.action === "agent_set_model" ? String(params.model ?? "") : skills(params.desiredSkills);
+  const sync = result?.adapterSync as { status?: string } | undefined;
+  return (
+    <div className="w-full text-xs text-muted-foreground">
+      <div>
+        {item.action === "agent_set_model" ? "Model" : "Skills"}: <span className="font-mono">{before}</span> {"->"}{" "}
+        <span className="font-mono">{after}</span>
+      </div>
+      {typeof params.reason === "string" && <div>Reason: {params.reason}</div>}
+      {item.state === "succeeded" && item.preRevisionId && (
+        <div>
+          To undo, roll back to revision <span className="font-mono">{item.preRevisionId.slice(0, 8)}</span> in the{" "}
+          <Link className="underline" to={`/${companyPrefix}/agents/${item.target.id}`}>agent's configuration history</Link>.
+          Rollback restores that revision's whole saved configuration (budget, manager and runtime settings included), so check that
+          no newer revision exists and nothing changed since the change was applied.
+        </div>
+      )}
+      {sync?.status === "deferred" && <div>Skills are prepared at the agent's next run; sync now from the agent's skills page if needed.</div>}
+    </div>
+  );
+}
+
+/** A governed hire: the bound request, then the created pending agent and its native hire approval once applied. */
+export function GovernanceWorkerHire({ item, companyPrefix }: { item: GovernanceRequest; companyPrefix: string }) {
+  const params = item.params as Record<string, unknown>;
+  const result = item.result as Record<string, unknown> | null;
+  const skills = Array.isArray(params.desiredSkills) && params.desiredSkills.length ? params.desiredSkills.join(", ") : "none";
+  const withdrawn = result?.withdrawn as { reason?: string } | undefined;
+  return (
+    <div className="w-full text-xs text-muted-foreground">
+      <div>
+        Worker: <span className="font-mono">{String(params.name ?? "")}</span> ({String(params.role ?? "")}, {String(params.adapterType ?? "")},{" "}
+        <span className="font-mono">{String(params.model ?? "")}</span>), skills {skills}, budget {String(params.budgetMonthlyCents ?? "")} cents per month.
+      </div>
+      {typeof params.reason === "string" && <div>Reason: {params.reason}</div>}
+      {item.state === "succeeded" && typeof result?.agentId === "string" && (
+        <div>
+          Created <Link className="underline" to={`/${companyPrefix}/agents/${result.agentId}`}>pending approval</Link> with hiring disabled and no timer
+          heartbeat. It activates only when you approve its native hire request, which also sets the budget hard stop.
+        </div>
+      )}
+      {withdrawn && <div>The native hire was rejected because the governance policy changed before it was approved.</div>}
+    </div>
+  );
+}
+
 /**
  * Organization: soft retirements, protected agents, governance coverage and the
  * worker-creation warning. Owner-only like the rest of the governance settings.
@@ -108,6 +161,9 @@ export function GovernanceOrganizationSection({ companyId, companyPrefix, curren
   });
   const coverage = capabilities.data?.coverage;
   const dirty = selected !== null;
+  // The same rule the server enforces for worker_hire proposals.
+  const hireDisabled = governanceHireDisabledReason(current.policy);
+  const hire = current.policy.hire;
 
   return (
     <section className="flex min-w-0 flex-col gap-3" aria-label="Organization">
@@ -118,6 +174,16 @@ export function GovernanceOrganizationSection({ companyId, companyPrefix, curren
           To change this, turn on Board approval for new agents in the company settings.
         </p>
       )}
+      <p className="text-sm text-muted-foreground">
+        {!hireDisabled && hire
+          ? `Governed hiring: at most ${hire.maxActiveGovernedWorkers} active governed workers and ${hire.maxHiresPerDay ?? 1} per day, `
+            + `budget at most ${hire.maxMonthlyBudgetCents} cents per month each, adapters ${hire.allowedAdapterTypes.join(", ")}, `
+            + `roles ${hire.allowedRoles.join(", ")}. Each governed hire still needs your native hire approval. If you edit and resubmit `
+            + "its native hire request before approving, the governed bounds no longer apply; the coverage table lists such workers."
+          : hireDisabled === "catalog"
+            ? "Governed hiring is off: it needs the model and skill catalog (experiments) as well as the hire caps."
+            : "Governed hiring is off: it needs hire caps with a worker cap above 0 and at least one adapter type and role."}
+      </p>
 
       <h4 className="text-sm font-medium">Soft retirements</h4>
       <p className="text-sm text-muted-foreground">

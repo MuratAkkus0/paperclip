@@ -14,7 +14,10 @@ export type GovernanceRequestAction =
   | "experiment_start"
   | "experiment_rollback"
   | "experiment_keep"
-  | "lesson_promote";
+  | "lesson_promote"
+  | "agent_set_model"
+  | "agent_set_skills"
+  | "worker_hire";
 
 export const governanceRequests = pgTable("governance_requests", {
   id: uuid("id").primaryKey().defaultRandom(),

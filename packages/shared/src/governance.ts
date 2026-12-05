@@ -31,6 +31,56 @@ export const governanceExperimentPolicySchema = z.object({
   allowedSkillKeys: z.array(z.string().trim().min(1).max(200)).max(100),
 }).strict();
 
+/**
+ * Adapter types a governed worker_hire may create (Phase 5B). Only adapters whose native hire needs no
+ * route-only defaults or probes governance cannot reuse: codex_local (sandbox-bypass default, per-agent
+ * CODEX_HOME isolation), paperclip_runner (runner resolution, provider checks, task driver, AI connection
+ * defaults), process/http (host commands) and every other adapter are refused.
+ */
+export const GOVERNANCE_HIRE_ADAPTER_TYPES = ["claude_local", "gemini_local"] as const;
+/**
+ * Roles a governed worker_hire may use. "ceo" is never allowed: the native permission normalization keeps
+ * hiring authority on a CEO row unless a Board denial is recorded, so canCreateAgents: false would not hold.
+ */
+export const GOVERNANCE_HIRE_ROLES = [
+  "cto", "cmo", "cfo", "security", "engineer", "designer", "pm", "qa", "devops", "researcher", "general",
+] as const;
+/** Largest monthly budget cap an owner may set for one governed hire (cents). */
+export const GOVERNANCE_HIRE_MAX_BUDGET_CENTS = 10_000_000;
+/** Default rolling 24-hour cap on applied governed hires per company. */
+export const GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT = 1;
+
+/**
+ * Owner caps for governed worker creation (Phase 5B). Missing, or maxActiveGovernedWorkers 0, means hiring
+ * through governance is refused. Model and skills come from the experiments catalog.
+ */
+export const governanceHirePolicySchema = z.object({
+  /** Governed workers (created by an applied worker_hire, not terminated) that may exist at once. 0 disables hiring. */
+  maxActiveGovernedWorkers: z.number().int().min(0).max(50),
+  /** Largest monthly budget one governed hire may carry. Positive: a zero agent budget means no cap natively. */
+  maxMonthlyBudgetCents: z.number().int().positive().max(GOVERNANCE_HIRE_MAX_BUDGET_CENTS),
+  allowedAdapterTypes: z.array(z.enum(GOVERNANCE_HIRE_ADAPTER_TYPES)).max(GOVERNANCE_HIRE_ADAPTER_TYPES.length),
+  allowedRoles: z.array(z.enum(GOVERNANCE_HIRE_ROLES)).max(GOVERNANCE_HIRE_ROLES.length),
+  /** Applied governed hires per rolling 24 hours (default 1). */
+  maxHiresPerDay: z.number().int().min(1).max(10).optional(),
+}).strict();
+
+/** Phase 5C before/after measurement defaults: equal windows each side of a change, minus 12 hours each side (24 hours around it). */
+export const GOVERNANCE_EVOLUTION_DEFAULT_WINDOW_DAYS = 7;
+export const GOVERNANCE_EVOLUTION_MAX_WINDOW_DAYS = 30;
+export const GOVERNANCE_EVOLUTION_EXCLUSION_HOURS = 12;
+
+/**
+ * Owner settings for the read-only Phase 5C measurement and recommendations. Optional; defaults are the
+ * performance registry minimum sample (10 runs) and 7-day windows. Read-only: changes nothing natively.
+ */
+export const governanceEvolutionPolicySchema = z.object({
+  /** Runs each side of a change (and per recommendation cohort) below which results are insufficient_sample. */
+  minSample: z.number().int().min(5).max(1000).optional(),
+  /** Length of each before/after window in days. */
+  measurementWindowDays: z.number().int().min(1).max(GOVERNANCE_EVOLUTION_MAX_WINDOW_DAYS).optional(),
+}).strict();
+
 export const governancePolicySchema = z.object({
   schemaVersion: z.literal(1),
   mode: governanceModeSchema,
@@ -54,8 +104,15 @@ export const governancePolicySchema = z.object({
     kinds: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)).min(1).max(GOVERNANCE_AUTO_APPLY_KINDS.length),
     dailyLimit: z.number().int().min(1).max(20).optional(),
   }).strict().optional(),
-  /** Owner catalog and limits for governed experiments (Phase 4B). */
+  /**
+   * Owner catalog and limits for governed experiments (Phase 4B). The same catalog (allowedModels,
+   * allowedSkillKeys) also bounds the approval-gated agent_set_model and agent_set_skills kinds (Phase 5A).
+   */
   experiments: governanceExperimentPolicySchema.optional(),
+  /** Owner caps for the approval-gated worker_hire kind (Phase 5B); model and skills come from `experiments`. */
+  hire: governanceHirePolicySchema.optional(),
+  /** Read-only measurement settings for organizational history and recommendations (Phase 5C). */
+  evolution: governanceEvolutionPolicySchema.optional(),
 }).strict().superRefine((policy, ctx) => {
   if (policy.autoApply && policy.mode !== "policy_autonomy") {
     ctx.addIssue({ code: "custom", path: ["autoApply"], message: "Automatic apply is accepted only in Policy autonomy mode." });
@@ -74,6 +131,12 @@ export const governancePolicySchema = z.object({
   if (new Set(skills).size !== skills.length) {
     ctx.addIssue({ code: "custom", path: ["experiments", "allowedSkillKeys"], message: "Each skill may be listed once." });
   }
+  if (policy.hire && new Set(policy.hire.allowedAdapterTypes).size !== policy.hire.allowedAdapterTypes.length) {
+    ctx.addIssue({ code: "custom", path: ["hire", "allowedAdapterTypes"], message: "Each adapter type may be listed once." });
+  }
+  if (policy.hire && new Set(policy.hire.allowedRoles).size !== policy.hire.allowedRoles.length) {
+    ctx.addIssue({ code: "custom", path: ["hire", "allowedRoles"], message: "Each role may be listed once." });
+  }
 });
 
 export const updateGovernancePolicySchema = z.object({
@@ -82,6 +145,19 @@ export const updateGovernancePolicySchema = z.object({
 }).strict();
 
 export type GovernancePolicy = z.infer<typeof governancePolicySchema>;
+
+/**
+ * Why governed hiring (worker_hire) is refused under this policy, or null when it is enabled. The single
+ * rule the server enforces (hireCaps) and the UI and coverage report display:
+ * - "hire_caps": no policy.hire, maxActiveGovernedWorkers 0, or no allowed adapter types or roles;
+ * - "catalog": no model and skill catalog (policy.experiments).
+ */
+export function governanceHireDisabledReason(policy: Pick<GovernancePolicy, "hire" | "experiments">): "hire_caps" | "catalog" | null {
+  const hire = policy.hire;
+  if (!hire || hire.maxActiveGovernedWorkers < 1 || !hire.allowedAdapterTypes.length || !hire.allowedRoles.length) return "hire_caps";
+  if (!policy.experiments) return "catalog";
+  return null;
+}
 
 export const DEFAULT_GOVERNANCE_POLICY: Readonly<GovernancePolicy> = Object.freeze({
   schemaVersion: 1,
@@ -118,11 +194,18 @@ export type GovernanceRecoveryIncident = z.infer<typeof governanceRecoveryIncide
 export const GOVERNANCE_REQUEST_ACTIONS = [
   "cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
   "agent_soft_retire", "agent_reinstate", "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote",
+  "agent_set_model", "agent_set_skills", "worker_hire",
 ] as const;
 export const governanceRequestActionSchema = z.enum(GOVERNANCE_REQUEST_ACTIONS);
 export const governanceRequestTargetTypeSchema = z.enum(["recovery_incident", "routine", "issue", "agent", "experiment", "lesson"]);
 /** Most characters in the reason bound to a soft retirement proposal. */
 export const GOVERNANCE_RETIREMENT_REASON_MAX = 500;
+/** Most characters in the reason bound to an agent model or skills change proposal. */
+export const GOVERNANCE_AGENT_CHANGE_REASON_MAX = 500;
+/** Most desired skills one agent_set_skills proposal may name. */
+export const GOVERNANCE_AGENT_SKILLS_MAX = 50;
+/** The native agent configuration revision marker (configurationRevision of GET /agents/:id/configuration). */
+const governanceAgentConfigurationRevision = z.string().regex(/^[a-f0-9]{64}$/);
 
 /** Metrics an experiment may optimize. Each is a rate with a Wilson interval in the performance registry. */
 export const GOVERNANCE_EXPERIMENT_METRICS = ["success_rate", "verified_rate", "rework_rate", "human_intervention_rate"] as const;
@@ -222,6 +305,55 @@ export const governanceRequestInputSchema = z.discriminatedUnion("action", [
   }).strict(),
   z.object({ action: z.literal("experiment_rollback"), experimentId: z.uuid(), idempotencyKey: z.uuid() }).strict(),
   z.object({ action: z.literal("experiment_keep"), experimentId: z.uuid(), idempotencyKey: z.uuid() }).strict(),
+  z.object({
+    action: z.literal("agent_set_model"),
+    /** The agent to change: the caller itself or an agent that reports directly to it. */
+    targetAgentId: z.uuid(),
+    /** The agent's native runtime-settings harness the proposer observed. A different harness (provider switch) is refused. */
+    harness: z.string().trim().min(1).max(64),
+    /** The new model: an owner-catalog entry for the agent's adapter type that the native adapter model list also offers. */
+    model: z.string().trim().min(1).max(200),
+    /** The configured model the proposer observed (null when none is configured). */
+    expectedModel: z.string().trim().min(1).max(200).nullable(),
+    /** The agent's native configurationRevision the proposer observed. Apply refuses any drift. */
+    expectedConfigurationRevision: governanceAgentConfigurationRevision,
+    reason: z.string().trim().min(1).max(GOVERNANCE_AGENT_CHANGE_REASON_MAX),
+    /** Required for a paperclip_runner model change, which deletes the agent's task sessions. */
+    acknowledgeSessionReset: z.boolean().optional(),
+    idempotencyKey: z.uuid(),
+  }).strict(),
+  z.object({
+    action: z.literal("agent_set_skills"),
+    targetAgentId: z.uuid(),
+    /** The complete desired company skill set (exact keys). Each key must be in the owner catalog and the company skill library. */
+    desiredSkills: z.array(z.string().trim().min(1).max(200)).max(GOVERNANCE_AGENT_SKILLS_MAX)
+      .refine(keys => new Set(keys).size === keys.length, { message: "Each skill may be listed once." }),
+    expectedConfigurationRevision: governanceAgentConfigurationRevision,
+    reason: z.string().trim().min(1).max(GOVERNANCE_AGENT_CHANGE_REASON_MAX),
+    idempotencyKey: z.uuid(),
+  }).strict(),
+  z.object({
+    action: z.literal("worker_hire"),
+    /** Requested name; the native hire de-duplicates it. */
+    name: z.string().trim().min(1).max(100),
+    /** Must be in policy.hire.allowedRoles. */
+    role: z.string().trim().min(1).max(32),
+    title: z.string().trim().min(1).max(200).nullable().optional(),
+    capabilities: z.string().trim().min(1).max(2000).nullable().optional(),
+    /** Must be in policy.hire.allowedAdapterTypes. */
+    adapterType: z.string().trim().min(1).max(64),
+    /** An owner-catalog model (policy.experiments.allowedModels) for the adapter type that the native adapter list offers. */
+    model: z.string().trim().min(1).max(200),
+    /** Exact company skill keys, each in policy.experiments.allowedSkillKeys. */
+    desiredSkills: z.array(z.string().trim().min(1).max(200)).max(GOVERNANCE_AGENT_SKILLS_MAX)
+      .refine(keys => new Set(keys).size === keys.length, { message: "Each skill may be listed once." }),
+    /** The manager of the new worker: the calling agent itself or an agent above it in its reportsTo chain. */
+    reportsTo: z.uuid(),
+    /** Positive monthly budget, at most policy.hire.maxMonthlyBudgetCents. Becomes the agent's hard stop when the owner approves the native hire. */
+    budgetMonthlyCents: z.number().int().positive().max(GOVERNANCE_HIRE_MAX_BUDGET_CENTS),
+    reason: z.string().trim().min(1).max(GOVERNANCE_AGENT_CHANGE_REASON_MAX),
+    idempotencyKey: z.uuid(),
+  }).strict(),
   z.object({
     action: z.literal("lesson_promote"),
     /** A verified lesson. The target skill is fixed (the shared governance lessons skill); no other target can be named. */
@@ -843,3 +975,173 @@ export type GovernanceLessonSupersede = z.infer<typeof governanceLessonSupersede
 export type GovernanceLessonQuery = z.infer<typeof governanceLessonQuerySchema>;
 export type GovernanceLessonVerification = z.infer<typeof governanceLessonVerificationSchema>;
 export type GovernanceLesson = z.infer<typeof governanceLessonSchema>;
+
+// ─── Phase 5C: organizational history, measured before/after and read-only recommendations ───
+
+export const GOVERNANCE_HISTORY_MAX_DAYS = 31;
+export const GOVERNANCE_HISTORY_DEFAULT_DAYS = 7;
+export const GOVERNANCE_HISTORY_DEFAULT_LIMIT = 25;
+export const GOVERNANCE_HISTORY_MAX_LIMIT = 50;
+
+export const governanceHistoryQuerySchema = z.object({
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
+  /** Opaque cursor from a previous page's nextCursor. */
+  cursor: z.string().trim().min(1).max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(GOVERNANCE_HISTORY_MAX_LIMIT).optional(),
+}).strict();
+
+/** Kinds whose applied changes get a before/after measurement. */
+export const GOVERNANCE_MEASURED_ACTIONS = [
+  "agent_set_model", "agent_set_skills", "routine_set_schedule", "routine_pause", "routine_resume", "agent_soft_retire", "worker_hire",
+] as const;
+
+export const governanceMeasurementWindowSchema = experimentWindowMetricsSchema.extend({
+  sample: z.enum(["ok", "insufficient_sample"]),
+  /** Models billed in the window (cost_events.model): model -> runs with a cost event for it. */
+  observedModels: z.record(z.string(), z.number().int().nonnegative()),
+  /** The registry read only the newest runs of the window. */
+  truncated: z.boolean(),
+});
+
+export const governanceMeasurementSchema = z.object({
+  status: z.enum(["measured", "confounded", "insufficient_sample", "no_baseline", "pending", "not_activated", "not_measurable"]),
+  /** Why the status is what it is, in plain words. */
+  statusReason: z.string(),
+  subjectAgentId: z.uuid().nullable(),
+  /** The native change point the windows are split at, and where it came from. */
+  changeAt: z.string().datetime().nullable(),
+  changeSource: z.enum(["config_revision", "routine_revision", "applied_at", "hire_approval", "none"]),
+  /** Length of each window in days; 0 while the after window has not opened. */
+  windowDays: z.number().nonnegative(),
+  exclusionHours: z.number().int().nonnegative(),
+  minSample: z.number().int().positive(),
+  before: governanceMeasurementWindowSchema.nullable(),
+  after: governanceMeasurementWindowSchema.nullable(),
+  /**
+   * Other changes inside the windows. `revision_mismatch` (model/skills kinds): runs attributed by the Phase 4A
+   * registry to a revision other than the post-change one in the after window, or to the post-change revision in
+   * the before window; `runs` counts them.
+   */
+  confounders: z.array(z.object({ kind: z.string(), id: z.string(), at: z.string().datetime(),
+    runs: z.number().int().nonnegative().optional() })),
+  /** agent_set_model only: the new model appears in the after window's billed models (null when nothing was billed with a model). */
+  modelConfirmed: z.boolean().nullable(),
+  /**
+   * agent_set_model only: the new model's share of the after window's billed (run, model) pairs, 0..1, so mixed
+   * usage is visible (null when nothing was billed with a model).
+   */
+  modelShare: z.number().min(0).max(1).nullable(),
+  /**
+   * after - before. Each delta is null when withheld; deltaWithheld lists why. When status is `confounded` the
+   * deltas are still reported but are not attributable to this change alone, and deltaWithheld contains `confounded`.
+   */
+  delta: z.object({
+    successRate: z.number().nullable(),
+    providerFailureShare: z.number().nullable(),
+    verifiedRate: z.number().nullable(),
+    costPerRunCents: z.number().nullable(),
+  }),
+  deltaWithheld: z.array(z.string()),
+});
+
+export const governanceHistoryActivitySchema = z.object({
+  id: z.uuid(),
+  action: z.string(),
+  at: z.string().datetime(),
+  actorType: z.string(),
+  actorId: z.string().nullable(),
+  entityType: z.string(),
+  /** Null when redacted. */
+  entityId: z.string().nullable(),
+  governanceRequestId: z.uuid().nullable(),
+  /** Sanitized details; null when redacted. */
+  details: z.record(z.string(), z.unknown()).nullable(),
+  /** The entry references a task the caller cannot read (or one that no longer exists). */
+  redacted: z.boolean(),
+});
+
+export const governanceHistoryRequestSchema = z.object({
+  id: z.uuid(),
+  action: governanceRequestActionSchema,
+  origin: z.enum(["agent", "system"]),
+  outcome: z.enum(["applied", "invalidated"]),
+  /** applied, or the invalidation reason (expired, rejected, policy_changed, stale_revision, approval_cancelled, superseded). */
+  state: z.string(),
+  at: z.string().datetime(),
+  createdAt: z.string().datetime(),
+  proposedByAgentId: z.uuid().nullable(),
+  appliedBy: z.object({ type: z.enum(["user", "system"]), id: z.string() }).nullable(),
+  target: z.object({ type: z.string(), id: z.string().nullable() }),
+  policyRevision: z.number().int(),
+  approvalId: z.uuid().nullable(),
+  preRevisionId: z.uuid().nullable(),
+  postRevisionId: z.uuid().nullable(),
+  /** Sanitized parameters (strings truncated); null when redacted. */
+  params: z.record(z.string(), z.unknown()).nullable(),
+  /** Selected scalar fields of the apply result; null when redacted or invalidated. */
+  result: z.record(z.string(), z.unknown()).nullable(),
+  relatedActivity: z.array(z.object({ id: z.uuid(), action: z.string(), at: z.string().datetime() })),
+  measurement: governanceMeasurementSchema.nullable(),
+  redacted: z.boolean(),
+});
+
+export const governanceHistoryEntrySchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("request"), at: z.string().datetime(), request: governanceHistoryRequestSchema }),
+  z.object({ type: z.literal("activity"), at: z.string().datetime(), activity: governanceHistoryActivitySchema }),
+]);
+
+export const governanceHistorySchema = z.object({
+  generatedAt: z.string().datetime(),
+  range: z.object({ from: z.string().datetime(), to: z.string().datetime() }),
+  limit: z.number().int().positive(),
+  entries: z.array(governanceHistoryEntrySchema),
+  nextCursor: z.string().nullable(),
+  rules: z.record(z.string(), z.string()),
+});
+
+export const GOVERNANCE_RECOMMENDATION_KINDS = [
+  "consolidation_candidate", "specialization_candidate", "unused_worker", "routine_frequency", "resource_allocation",
+] as const;
+
+export const governanceRecommendationSchema = z.object({
+  /** Deterministic id: kind plus the subjects, so the same evidence yields the same id. */
+  id: z.string(),
+  kind: z.enum(GOVERNANCE_RECOMMENDATION_KINDS),
+  title: z.string(),
+  detail: z.string(),
+  agentIds: z.array(z.uuid()),
+  routineId: z.uuid().nullable(),
+  /** The existing path to act on it: a governance request kind, a native Board control, or proposal text only. */
+  via: z.object({
+    type: z.enum(["governance_request", "native_board_control", "proposal_only"]),
+    action: z.string().nullable(),
+    path: z.string().nullable(),
+  }),
+  /** Runs or events the evidence rests on. */
+  sampleSize: z.number().int().nonnegative(),
+  evidence: z.record(z.string(), z.unknown()),
+  rule: z.string(),
+});
+
+export const governanceRecommendationsSchema = z.object({
+  generatedAt: z.string().datetime(),
+  window: z.object({ from: z.string().datetime(), to: z.string().datetime(), days: z.number().int().positive() }),
+  minSample: z.number().int().positive(),
+  recommendations: z.array(governanceRecommendationSchema),
+  thresholds: z.record(z.string(), z.string()),
+  /** Changes governance never makes or proposes as executable kinds. */
+  unsupported: z.array(z.object({ key: z.string(), reason: z.string() })),
+  truncated: z.boolean(),
+});
+
+export type GovernanceEvolutionPolicy = z.infer<typeof governanceEvolutionPolicySchema>;
+export type GovernanceHistoryQuery = z.infer<typeof governanceHistoryQuerySchema>;
+export type GovernanceMeasurementWindow = z.infer<typeof governanceMeasurementWindowSchema>;
+export type GovernanceMeasurement = z.infer<typeof governanceMeasurementSchema>;
+export type GovernanceHistoryActivity = z.infer<typeof governanceHistoryActivitySchema>;
+export type GovernanceHistoryRequest = z.infer<typeof governanceHistoryRequestSchema>;
+export type GovernanceHistoryEntry = z.infer<typeof governanceHistoryEntrySchema>;
+export type GovernanceHistory = z.infer<typeof governanceHistorySchema>;
+export type GovernanceRecommendation = z.infer<typeof governanceRecommendationSchema>;
+export type GovernanceRecommendations = z.infer<typeof governanceRecommendationsSchema>;

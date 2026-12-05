@@ -1,18 +1,20 @@
-import { Router, type Request } from "express";
+import { Router, type Request, type Response } from "express";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
 import {
   governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSupersedeSchema,
-  governanceObjectiveInputSchema, governancePerformanceQuerySchema, governanceRequestInputSchema, governanceStarterRoutineInstallSchema,
+  governanceHistoryQuerySchema, governanceObjectiveInputSchema, governancePerformanceQuerySchema, governanceRequestInputSchema, governanceStarterRoutineInstallSchema,
   governanceStarterRoutineKeySchema, governanceSummaryQuerySchema, updateGovernancePolicySchema,
 } from "@paperclipai/shared";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { badRequest, forbidden } from "../errors.js";
+import { recordGovernanceDenial } from "../services/governance/denials.js";
 import { validate } from "../middleware/validate.js";
 import { assertGovernanceOwner, getGovernancePolicy, listGovernancePolicies, saveGovernancePolicy } from "../services/governance/policy.js";
 import { cancelGovernanceRecovery, listGovernanceRecovery } from "../services/governance/recovery.js";
 import { listGovernanceObjectives, saveGovernanceObjective } from "../services/governance/objectives.js";
 import { applyGovernanceRequest, listGovernanceRequests, submitGovernanceRequest } from "../services/governance/requests.js";
+import { withdrawStaleGovernedHiresSafely } from "../services/governance/hire-kinds.js";
 import { listGovernanceCapabilities } from "../services/governance/capabilities.js";
 import { getGovernancePerformance } from "../services/governance/performance.js";
 import { listGovernanceRetirements } from "../services/governance/retirement-state.js";
@@ -23,6 +25,8 @@ import {
 } from "../services/governance/lessons.js";
 import type { AuthorizationActor } from "../services/authorization.js";
 import { getGovernanceOwnerSummary, resolveGovernanceSummaryRange } from "../services/governance/summary.js";
+import { getGovernanceHistory, resolveGovernanceHistoryRange } from "../services/governance/history.js";
+import { getGovernanceRecommendations } from "../services/governance/recommendations.js";
 import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import type { IssueAssignmentWakeupDeps } from "../services/issue-assignment-wakeup.js";
@@ -44,16 +48,44 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     return { companyId: id.data, userId: req.actor.userId };
   }
 
+  /**
+   * Privileged governance write whose refusals (403/409/422) are audited as governance.request_denied once the
+   * refused call rolled back. Only for a caller with access to the company (a cross-company attempt is refused
+   * natively and writes nothing into the other company's log). Native routes such as approval decisions keep
+   * their native behaviour.
+   */
+  function audited(attempt: string, handler: (req: Request, res: Response) => Promise<void>, targetParam?: [string, string]) {
+    return async (req: Request, res: Response) => {
+      try {
+        await handler(req, res);
+      } catch (error) {
+        const company = z.uuid().safeParse(req.params.companyId);
+        let hasAccess = company.success;
+        if (company.success) {
+          try { assertCompanyAccess(req, company.data); } catch { hasAccess = false; }
+        }
+        const targetId = targetParam ? z.uuid().safeParse(req.params[targetParam[1]]) : undefined;
+        if (hasAccess && company.success) {
+          await recordGovernanceDenial(db, {
+            companyId: company.data, actor: req.actor, attempt, error,
+            target: targetParam && targetId?.success ? { type: targetParam[0], id: targetId.data } : undefined,
+          });
+        }
+        throw error;
+      }
+    };
+  }
+
   router.get("/companies/:companyId/governance", async (req, res) => {
     const { companyId, userId } = ownerContext(req);
     await assertGovernanceOwner(db, companyId, userId);
     res.json(await getGovernancePolicy(db, companyId));
   });
 
-  router.patch("/companies/:companyId/governance", validate(updateGovernancePolicySchema), async (req, res) => {
+  router.patch("/companies/:companyId/governance", validate(updateGovernancePolicySchema), audited("policy_update", async (req, res) => {
     const owner = ownerContext(req);
     res.json(await saveGovernancePolicy(db, { ...req.body, ...owner }));
-  });
+  }));
 
   router.get("/companies/:companyId/governance/revisions", async (req, res) => {
     const { companyId, userId } = ownerContext(req);
@@ -93,13 +125,13 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     res.json(await listGovernanceRecovery(db, companyId, req.actor));
   });
 
-  router.post("/companies/:companyId/governance/recovery/:actionId/cancel", async (req, res) => {
+  router.post("/companies/:companyId/governance/recovery/:actionId/cancel", audited("recovery_cancel", async (req, res) => {
     const owner = ownerContext(req);
     const actionId = z.uuid().safeParse(req.params.actionId);
     if (!actionId.success) throw badRequest("Invalid recovery incident ID");
     await cancelGovernanceRecovery(db, { ...owner, actionId: actionId.data }, req.actor);
     res.status(204).end();
-  });
+  }, ["recovery_incident", "actionId"]));
 
   router.get("/companies/:companyId/governance/agent-recovery", async (req, res) => {
     const { companyId, agentId } = await agentContext(req);
@@ -112,23 +144,24 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     res.json(await listGovernanceRequests(db, companyId, req.actor, agentId));
   });
 
-  router.post("/companies/:companyId/governance/agent-requests", validate(governanceRequestInputSchema), async (req, res) => {
+  router.post("/companies/:companyId/governance/agent-requests", validate(governanceRequestInputSchema), audited("request_submit", async (req, res) => {
     const agent = await agentContext(req);
     res.json(await submitGovernanceRequest(db, { ...req.body, ...agent }, req.actor));
-  });
+  }));
 
   router.get("/companies/:companyId/governance/requests", async (req, res) => {
     const { companyId, userId } = ownerContext(req);
     await assertGovernanceOwner(db, companyId, userId);
+    await withdrawStaleGovernedHiresSafely(db, companyId, userId);
     res.json(await listGovernanceRequests(db, companyId, req.actor));
   });
 
-  router.post("/companies/:companyId/governance/requests/:requestId/apply", async (req, res) => {
+  router.post("/companies/:companyId/governance/requests/:requestId/apply", audited("request_apply", async (req, res) => {
     const owner = ownerContext(req);
     const id = z.uuid().safeParse(req.params.requestId);
     if (!id.success) throw badRequest("Invalid governance request ID");
     res.json(await applyGovernanceRequest(db, { ...owner, requestId: id.data }, req.actor, { heartbeat: assignmentWakeups() }));
-  });
+  }, ["governance_request", "requestId"]));
 
   router.get("/companies/:companyId/governance/objectives", async (req, res) => {
     const { companyId, userId } = ownerContext(req);
@@ -136,12 +169,12 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     res.json(await listGovernanceObjectives(db, companyId));
   });
 
-  router.patch("/companies/:companyId/governance/objectives/:goalId", validate(governanceObjectiveInputSchema), async (req, res) => {
+  router.patch("/companies/:companyId/governance/objectives/:goalId", validate(governanceObjectiveInputSchema), audited("objective_update", async (req, res) => {
     const owner = ownerContext(req);
     const goalId = z.uuid().safeParse(req.params.goalId);
     if (!goalId.success) throw badRequest("Invalid objective goal ID");
     res.json(await saveGovernanceObjective(db, { ...req.body, ...owner, goalId: goalId.data }));
-  });
+  }, ["goal", "goalId"]));
 
   /** Owner read that is refused while governance is disabled, like provider recovery. */
   async function enabledOwnerRead(req: Request, message: string) {
@@ -170,12 +203,12 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
 
   // Owner-only direct reinstatement: closes an open soft retirement as the
   // authenticated owner. Allowed in every mode so a retirement is always reversible.
-  router.post("/companies/:companyId/governance/retirements/:retirementId/reinstate", async (req, res) => {
+  router.post("/companies/:companyId/governance/retirements/:retirementId/reinstate", audited("retirement_reinstate", async (req, res) => {
     const owner = ownerContext(req);
     const id = z.uuid().safeParse(req.params.retirementId);
     if (!id.success) throw badRequest("Invalid retirement ID");
     res.json(await ownerReinstateRetirement(db, { ...owner, retirementId: id.data, actor: req.actor }));
-  });
+  }, ["governance_retirement", "retirementId"]));
 
   router.get("/companies/:companyId/governance/experiments", async (req, res) => {
     const { companyId } = await enabledOwnerRead(req, "Enable governance to inspect experiments.");
@@ -183,12 +216,12 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
   });
 
   // Owner-only stop: records state stopped and files a system rollback request for a live candidate.
-  router.post("/companies/:companyId/governance/experiments/:experimentId/stop", async (req, res) => {
+  router.post("/companies/:companyId/governance/experiments/:experimentId/stop", audited("experiment_stop", async (req, res) => {
     const owner = ownerContext(req);
     const id = z.uuid().safeParse(req.params.experimentId);
     if (!id.success) throw badRequest("Invalid experiment ID");
     res.json(await stopGovernanceExperiment(db, { ...owner, experimentId: id.data }));
-  });
+  }, ["governance_experiment", "experimentId"]));
 
   // Verified shared lessons (Phase 4C). Owner routes; agents use agent-lessons below.
   router.get("/companies/:companyId/governance/lessons", async (req, res) => {
@@ -198,11 +231,11 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     res.json(await listGovernanceLessons(db, companyId, req.actor as AuthorizationActor, query.data, { ownerView: true }));
   });
 
-  router.post("/companies/:companyId/governance/lessons", validate(governanceLessonInputSchema), async (req, res) => {
+  router.post("/companies/:companyId/governance/lessons", validate(governanceLessonInputSchema), audited("lesson_record", async (req, res) => {
     const { companyId, userId } = ownerContext(req);
     res.status(201).json(await recordGovernanceLesson(db, companyId, req.body,
       { type: "user", userId, actor: req.actor as AuthorizationActor }));
-  });
+  }));
 
   function lessonId(req: Request) {
     const id = z.uuid().safeParse(req.params.lessonId);
@@ -210,21 +243,21 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     return id.data;
   }
 
-  router.post("/companies/:companyId/governance/lessons/:lessonId/verify", async (req, res) => {
+  router.post("/companies/:companyId/governance/lessons/:lessonId/verify", audited("lesson_verify", async (req, res) => {
     const owner = ownerContext(req);
     res.json(await verifyGovernanceLesson(db, { ...owner, lessonId: lessonId(req) }));
-  });
+  }, ["governance_lesson", "lessonId"]));
 
-  router.post("/companies/:companyId/governance/lessons/:lessonId/reject", validate(governanceLessonRejectSchema), async (req, res) => {
+  router.post("/companies/:companyId/governance/lessons/:lessonId/reject", validate(governanceLessonRejectSchema), audited("lesson_reject", async (req, res) => {
     const owner = ownerContext(req);
     res.json(await rejectGovernanceLesson(db, { ...owner, lessonId: lessonId(req), reason: req.body.reason }));
-  });
+  }, ["governance_lesson", "lessonId"]));
 
-  router.post("/companies/:companyId/governance/lessons/:lessonId/supersede", validate(governanceLessonSupersedeSchema), async (req, res) => {
+  router.post("/companies/:companyId/governance/lessons/:lessonId/supersede", validate(governanceLessonSupersedeSchema), audited("lesson_supersede", async (req, res) => {
     const owner = ownerContext(req);
     res.status(201).json(await supersedeGovernanceLesson(db, { ...owner, actor: req.actor as AuthorizationActor,
       lessonId: lessonId(req), body: req.body }));
-  });
+  }, ["governance_lesson", "lessonId"]));
 
   router.get("/companies/:companyId/governance/agent-lessons", async (req, res) => {
     const query = governanceLessonQuerySchema.safeParse(req.query);
@@ -234,17 +267,35 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
     res.json(await listGovernanceLessons(db, companyId, req.actor as AuthorizationActor, query.data));
   });
 
-  router.post("/companies/:companyId/governance/agent-lessons", validate(governanceLessonInputSchema), async (req, res) => {
+  router.post("/companies/:companyId/governance/agent-lessons", validate(governanceLessonInputSchema), audited("lesson_record", async (req, res) => {
     const { companyId, agentId, runId } = await agentContext(req);
     res.status(201).json(await recordGovernanceLesson(db, companyId, req.body,
       { type: "agent", agentId, runId, actor: req.actor as AuthorizationActor }));
-  });
+  }));
 
   router.get("/companies/:companyId/governance/summary", async (req, res) => {
     const query = governanceSummaryQuerySchema.safeParse(req.query);
     if (!query.success) throw badRequest("Invalid summary period");
     const { companyId } = await enabledOwnerRead(req, "Enable governance to read the owner summary.");
     res.json(await getGovernanceOwnerSummary(db, companyId, req.actor, resolveGovernanceSummaryRange(query.data)));
+  });
+
+  // Phase 5C: read-only organizational history with before/after measurement, and evolution recommendations.
+  router.get("/companies/:companyId/governance/history", async (req, res) => {
+    // Owner check first, so a non-owner never learns anything from input validation.
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to read organizational history.");
+    const query = governanceHistoryQuerySchema.safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid history query");
+    const range = resolveGovernanceHistoryRange(query.data);
+    const { policy } = await getGovernancePolicy(db, companyId);
+    res.json(await getGovernanceHistory(db, companyId, req.actor as AuthorizationActor, policy,
+      { ...range, cursor: query.data.cursor, limit: query.data.limit }));
+  });
+
+  router.get("/companies/:companyId/governance/recommendations", async (req, res) => {
+    const { companyId } = await enabledOwnerRead(req, "Enable governance to read evolution recommendations.");
+    const { policy } = await getGovernancePolicy(db, companyId);
+    res.json(await getGovernanceRecommendations(db, companyId, req.actor as AuthorizationActor, policy));
   });
 
   router.get("/companies/:companyId/governance/starter-routines", async (req, res) => {
@@ -254,13 +305,13 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
   });
 
   router.post("/companies/:companyId/governance/starter-routines/:templateKey",
-    validate(governanceStarterRoutineInstallSchema), async (req, res) => {
+    validate(governanceStarterRoutineInstallSchema), audited("starter_routine_install", async (req, res) => {
       const { companyId, userId } = ownerContext(req);
       const key = governanceStarterRoutineKeySchema.safeParse(req.params.templateKey);
       if (!key.success) throw badRequest("Unknown starter routine template");
       await assertGovernanceOwner(db, companyId, userId);
       res.status(201).json(await installGovernanceStarterRoutine(db, { ...req.body, companyId, userId, key: key.data }));
-    });
+    }));
 
   return router;
 }

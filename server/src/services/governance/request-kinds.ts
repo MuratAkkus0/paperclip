@@ -14,6 +14,10 @@
  *   and that native read authorization lets it read.
  * - agent_soft_retire / agent_reinstate: only the requesting agent itself or an
  *   agent below it in the native reportsTo chain (see retirement-kinds.ts).
+ * - agent_set_model / agent_set_skills: only the target agent itself or the agent
+ *   it reports to directly (see agent-change-kinds.ts).
+ * - worker_hire: any agent, for a new worker reporting to itself or an agent above
+ *   it in its reportsTo chain, within the owner's hire caps (see hire-kinds.ts).
  * - lesson_promote: any agent that itself passes the lesson's verification
  *   (reads every evidence task and has an independent signal); the target
  *   skill is fixed (see lesson-kinds.ts).
@@ -37,6 +41,11 @@ import { assertOwnerCanAssignTasks, auditActor, routineActor } from "./request-k
 import { agentReinstateHandler, agentSoftRetireHandler } from "./retirement-kinds.js";
 import { experimentKeepHandler, experimentRollbackHandler, experimentStartHandler } from "./experiment-kinds.js";
 import { lessonPromoteHandler } from "./lesson-kinds.js";
+import { agentSetModelHandler, agentSetSkillsHandler } from "./agent-change-kinds.js";
+import { workerHireHandler } from "./hire-kinds.js";
+import type { KindPrepared } from "./prepared.js";
+
+export type { KindPrepared } from "./prepared.js";
 
 export type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type ReadActor = Parameters<ReturnType<typeof authorizationService>["decideReads"]>[0];
@@ -82,8 +91,10 @@ export interface ApplyOutcome {
 
 export interface KindHandler<A extends GovernanceRequestAction = GovernanceRequestAction> {
   targetType: TargetType;
+  /** Optional native reads done before the transaction (see KindPrepared); passed to resolveTarget as ctx.prepared. */
+  prepare?(db: Db, ctx: { companyId: string; agentId: string }, params: Record<string, unknown>): Promise<KindPrepared>;
   /** Resolve the target in company scope and check the requesting agent may propose this. */
-  resolveTarget(tx: Transaction, ctx: { companyId: string; agentId: string; actor: ReadActor },
+  resolveTarget(tx: Transaction, ctx: { companyId: string; agentId: string; actor: ReadActor; prepared?: KindPrepared },
     params: Record<string, unknown>, policy: GovernancePolicy): Promise<ResolvedTarget>;
   /** The native revision marker apply compares with the expected one. */
   currentRevision(tx: Transaction, companyId: string, targetId: string): Promise<string | null>;
@@ -438,11 +449,18 @@ export const GOVERNANCE_KIND_HANDLERS: Partial<Record<GovernanceRequestAction, K
   experiment_rollback: experimentRollbackHandler,
   experiment_keep: experimentKeepHandler,
   lesson_promote: lessonPromoteHandler,
+  agent_set_model: agentSetModelHandler,
+  agent_set_skills: agentSetSkillsHandler,
+  worker_hire: workerHireHandler,
 };
 
 /** Bound parameters of a proposal: the input without its action and idempotency key. */
 export function requestParams(input: GovernanceRequestInput & { companyId?: string; agentId?: string; runId?: string }): Record<string, unknown> {
   // Route context (company, agent, run) is merged into the body by the route; it is not a parameter.
   const { action: _action, idempotencyKey: _key, companyId: _company, agentId: _agent, runId: _run, ...params } = input;
+  // Skill lists are sets (duplicates are refused by the input schema) and kinds bind them sorted, so an
+  // idempotent replay in a different order compares equal to the bound parameters.
+  if (Array.isArray((params as Record<string, unknown>).desiredSkills))
+    return { ...params, desiredSkills: [...(params as { desiredSkills: string[] }).desiredSkills].sort() };
   return params;
 }

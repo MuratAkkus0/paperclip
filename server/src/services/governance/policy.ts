@@ -11,6 +11,7 @@ import { notifyGovernanceObjectives } from "./objective-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
 import { invalidateStaleGovernanceRequests } from "./request-invalidation.js";
+import { withdrawStaleGovernedHiresSafely } from "./hire-kinds.js";
 
 export async function assertGovernanceOwner(db: Pick<Db, "select">, companyId: string, userId: string, lock = false) {
   const membership = db.select({ id: companyMemberships.id }).from(companyMemberships).where(and(
@@ -145,10 +146,14 @@ export async function saveGovernancePolicy(db: Db, input: {
       action: "governance.policy_revised", entityType: "company", entityId: input.companyId,
       details: { beforeRevision: previous.revision, afterRevision: revision.revision,
         mode: policy.mode, emergencyStop: policy.emergencyStop, autoApplyKinds: policy.autoApply?.kinds ?? [],
-        protectedAgentIds: policy.protectedAgentIds ?? [], experiments: policy.experiments ?? null },
+        protectedAgentIds: policy.protectedAgentIds ?? [], experiments: policy.experiments ?? null, hire: policy.hire ?? null,
+        evolution: policy.evolution ?? null },
     });
     return { policy: projectPolicy(revision), publication: audit.publication };
   });
   publishActivity(result.publication);
+  // Governed hires still pending native approval belong to the closed policy revision: reject them natively
+  // (lifecycle rejectHire) after the save commits. A failure is retried on the owner's next request review.
+  await withdrawStaleGovernedHiresSafely(db, input.companyId, input.userId);
   return result.policy;
 }

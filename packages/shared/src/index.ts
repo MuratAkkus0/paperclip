@@ -3263,6 +3263,10 @@ export {
   type GovernanceExperimentMetric, type GovernanceExperimentPolicy, type GovernanceExperimentState,
 } from "./governance.js";
 export {
+  GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_MAX_BUDGET_CENTS, GOVERNANCE_HIRE_ROLES,
+  governanceHirePolicySchema, governanceHireDisabledReason,
+} from "./governance.js";
+export {
   GOVERNANCE_LESSON_APPLICABILITY_MAX, GOVERNANCE_LESSON_EVIDENCE_TYPES, GOVERNANCE_LESSON_KINDS, GOVERNANCE_LESSON_MAX_EVIDENCE,
   GOVERNANCE_LESSON_STATEMENT_MAX, GOVERNANCE_LESSON_STATES, GOVERNANCE_LESSON_TITLE_MAX, GOVERNANCE_LESSONS_SKILL_SLUG,
   governanceLessonApplicabilitySchema, governanceLessonEvidenceInputSchema, governanceLessonEvidenceTypeSchema,
@@ -3270,4 +3274,15 @@ export {
   governanceLessonSchema, governanceLessonStateSchema, governanceLessonSupersedeSchema, governanceLessonVerificationSchema,
   type GovernanceLesson, type GovernanceLessonInput, type GovernanceLessonKind, type GovernanceLessonQuery, type GovernanceLessonState,
   type GovernanceLessonSupersede, type GovernanceLessonVerification,
+} from "./governance.js";
+export {
+  GOVERNANCE_EVOLUTION_DEFAULT_WINDOW_DAYS, GOVERNANCE_EVOLUTION_EXCLUSION_HOURS, GOVERNANCE_EVOLUTION_MAX_WINDOW_DAYS,
+  GOVERNANCE_HISTORY_DEFAULT_DAYS, GOVERNANCE_HISTORY_DEFAULT_LIMIT, GOVERNANCE_HISTORY_MAX_DAYS, GOVERNANCE_HISTORY_MAX_LIMIT,
+  GOVERNANCE_MEASURED_ACTIONS, GOVERNANCE_RECOMMENDATION_KINDS,
+  governanceEvolutionPolicySchema, governanceHistoryActivitySchema, governanceHistoryEntrySchema, governanceHistoryQuerySchema,
+  governanceHistoryRequestSchema, governanceHistorySchema, governanceMeasurementSchema, governanceMeasurementWindowSchema,
+  governanceRecommendationSchema, governanceRecommendationsSchema,
+  type GovernanceEvolutionPolicy, type GovernanceHistory, type GovernanceHistoryActivity, type GovernanceHistoryEntry,
+  type GovernanceHistoryQuery, type GovernanceHistoryRequest, type GovernanceMeasurement, type GovernanceMeasurementWindow,
+  type GovernanceRecommendation, type GovernanceRecommendations,
 } from "./governance.js";

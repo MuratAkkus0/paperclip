@@ -8,11 +8,14 @@ import { NativeSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/lib/utils";
 import { GovernanceObjectivesSection } from "./GovernanceObjectivesSection";
-import { GovernanceOrganizationSection, GovernanceRetirementResult } from "./GovernanceOrganizationSection";
+import {
+  GovernanceAgentChange, GovernanceOrganizationSection, GovernanceRetirementResult, GovernanceWorkerHire,
+} from "./GovernanceOrganizationSection";
 import { GovernanceCapabilitiesSection, GovernanceStarterRoutinesSection, GovernanceSummarySection } from "./GovernancePhase2Sections";
 import { GovernancePerformanceSection } from "./GovernancePerformanceSection";
 import { GovernanceExperimentsSection } from "./GovernanceExperimentsSection";
 import { GovernanceLessonsSection } from "./GovernanceLessonsSection";
+import { GovernanceHistorySection, GovernanceRecommendationsSection } from "./GovernanceHistorySection";
 
 const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   cancel_provider_recovery: "Cancel automatic retry",
@@ -26,6 +29,9 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   experiment_rollback: "Roll back experiment",
   experiment_keep: "Keep experiment candidate",
   lesson_promote: "Promote lesson",
+  agent_set_model: "Change agent model",
+  agent_set_skills: "Change agent skills",
+  worker_hire: "Hire bounded worker",
 };
 
 /** Automatic apply is accepted only in Policy autonomy, so leaving that mode drops it. */
@@ -151,6 +157,8 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
           <GovernancePerformanceSection companyId={companyId} companyPrefix={companyPrefix} />
           <GovernanceExperimentsSection companyId={companyId} companyPrefix={companyPrefix} />
           <GovernanceLessonsSection companyId={companyId} companyPrefix={companyPrefix} />
+          <GovernanceHistorySection companyId={companyId} companyPrefix={companyPrefix} />
+          <GovernanceRecommendationsSection companyId={companyId} companyPrefix={companyPrefix} />
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Governance requests</h3>
             <Button size="sm" variant="outline" onClick={() => void requests.refetch()}>Refresh requests</Button>
@@ -191,8 +199,12 @@ export function GovernanceSettingsSection({ companyId, companyPrefix }: { compan
                   Check that no newer revision exists first.
                 </span>
               )}
-              {item.state === "succeeded" && item.target.type === "agent" && (
+              {item.state === "succeeded" && item.target.type === "agent" && item.action !== "worker_hire" && (
                 <GovernanceRetirementResult item={item} companyPrefix={companyPrefix} />
+              )}
+              {item.action === "worker_hire" && <GovernanceWorkerHire item={item} companyPrefix={companyPrefix} />}
+              {(item.action === "agent_set_model" || item.action === "agent_set_skills") && (
+                <GovernanceAgentChange item={item} companyPrefix={companyPrefix} />
               )}
             </div>
           ))}
