@@ -11,7 +11,7 @@ import { agents, type Db } from "@paperclipai/db";
 import {
   GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, governanceProposalLimits, GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT,
   GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT,
-  GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES, GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_REQUEST_RISK, governanceCatalogEntryCoversRuntime,
+  GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES, governanceOwnerDecisionSettings, GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_REQUEST_RISK, governanceCatalogEntryCoversRuntime,
   governanceHireDisabledReason, governanceModelRuntime,
   governanceRequestKindRefusal,
   type GovernanceAgentCapabilities, type GovernanceAgentMetricsQuery, type GovernanceAgentPolicy, type GovernancePerformance,
@@ -95,6 +95,11 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
       return { ...profile, models: runtime ? [...new Set(catalog!.allowedModels
         .filter(entry => governanceCatalogEntryCoversRuntime(entry, runtime) && offered.has(entry.model)).map(entry => entry.model))] : [] };
     })) : [];
+  // Delegation only counts while governance is on and not stopped, like every other fork behaviour.
+  const delegation = governanceOwnerDecisionSettings(policy);
+  const delegationOn = delegation.enabled && policy.mode !== "disabled" && !policy.emergencyStop && delegation.deciderAgentId !== null;
+  const ownerDecisionsView = { enabled: delegationOn, isDecider: delegationOn && delegation.deciderAgentId === agentId,
+    waitHours: delegation.waitHours, kinds: delegation.kinds };
   const hireUsage = hireEnabled ? await governedHireCapUsage(db, companyId, policy, new Date()) : null;
   return {
     revision, mode: policy.mode, emergencyStop: policy.emergencyStop, proposalsOpen: gate === null, kinds,
@@ -139,6 +144,7 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
       ...(policy.recovery.jitterSeconds !== undefined ? { jitterSeconds: policy.recovery.jitterSeconds } : {}),
     } : null,
     callerProtected: (policy.protectedAgentIds ?? []).includes(agentId),
+    ownerDecisions: ownerDecisionsView,
   };
 }
 

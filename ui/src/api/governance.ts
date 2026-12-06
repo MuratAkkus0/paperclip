@@ -1,5 +1,5 @@
 import type {
-  GovernanceCapabilities, GovernanceExperiment, GovernanceHistory, GovernanceHistoryFilters, GovernanceRecommendations, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyPreview, GovernancePolicyRevision, GovernancePolicyRevisionHistoryEntry,
+  GovernanceOwnerDecisionKind, GovernanceCapabilities, GovernanceExperiment, GovernanceHistory, GovernanceHistoryFilters, GovernanceRecommendations, GovernanceLesson, GovernanceObjective, GovernancePerformance, GovernanceObjectiveInput, GovernancePolicy, GovernancePolicyPreview, GovernancePolicyRevision, GovernancePolicyRevisionHistoryEntry,
   GovernanceRequest, GovernanceRecoveryIncident, GovernanceRetirement, GovernanceStarterRoutine, GovernanceStarterRoutineInstall,
   GovernanceStarterRoutineInstalled, GovernanceStarterRoutineKey, GovernanceSummary, GovernanceHealthMetrics,
 } from "@paperclipai/shared";
@@ -10,6 +10,59 @@ export interface GovernanceRetirementReinstateResult {
   retirementId: string;
   routinesRestored: Array<{ routineId: string; preRevisionId: string; postRevisionId: string | null; triggersRecomputed: number }>;
   routinesSkipped: Array<{ routineId: string; reason: string }>;
+}
+
+/** One question, confirmation, verdict list, task suggestion or decision card addressed to the owner and routed to the decider agent. */
+export interface GovernanceOwnerDecisionItem {
+  itemType: "interaction" | "decision";
+  itemId: string;
+  kind: GovernanceOwnerDecisionKind;
+  nativeKind: string;
+  issueId: string | null;
+  issueIdentifier: string | null;
+  issueTitle: string | null;
+  createdByAgentId: string | null;
+  createdByAgentName: string | null;
+  title: string | null;
+  prompt: string | null;
+  details: unknown;
+  createdAt: string;
+  dueAt: string;
+  routedAt: string | null;
+  expiresAt: string | null;
+}
+
+export type GovernanceOwnerDecisionState = "answered" | "escalated" | "refused" | "skipped";
+
+/** An outcome of the past 30 days. `kind` and `title` are null when the card behind it is gone; `rationale` is agent-written text. */
+export interface GovernanceOwnerDecisionOutcome {
+  id: string;
+  itemType: "interaction" | "decision";
+  itemId: string;
+  issueId: string | null;
+  kind: GovernanceOwnerDecisionKind | null;
+  title: string | null;
+  createdByAgentId: string | null;
+  state: GovernanceOwnerDecisionState;
+  reason: string | null;
+  rationale: string | null;
+  deciderAgentId: string | null;
+  accountableUserId: string | null;
+  routedAt: string | null;
+  resolvedAt: string | null;
+  outcome: unknown;
+}
+
+export interface GovernanceOwnerDecisions {
+  enabled: boolean;
+  /** True only while delegation is in force (switched on, with a usable decider). */
+  active: boolean;
+  deciderAgentId: string | null;
+  waitHours: number;
+  kinds: GovernanceOwnerDecisionKind[];
+  items: GovernanceOwnerDecisionItem[];
+  waiting: GovernanceOwnerDecisionItem[];
+  recent: GovernanceOwnerDecisionOutcome[];
 }
 
 function governancePath(companyId: string) {
@@ -66,5 +119,7 @@ export const governanceApi = {
   starterRoutines: (companyId: string) => api.get<GovernanceStarterRoutine[]>(`${governancePath(companyId)}/starter-routines`),
   installStarterRoutine: (companyId: string, key: GovernanceStarterRoutineKey, input: GovernanceStarterRoutineInstall) =>
     api.post<GovernanceStarterRoutineInstalled>(`${governancePath(companyId)}/starter-routines/${key}`, input),
+  /** Owner view of decision delegation: settings, items with the decider, items still in the owner's wait, recent outcomes. */
+  ownerDecisions: (companyId: string) => api.get<GovernanceOwnerDecisions>(`${governancePath(companyId)}/owner-decisions`),
   cancelRecovery: (companyId: string, actionId: string) => api.post<void>(`${governancePath(companyId)}/recovery/${actionId}/cancel`, {}),
 };

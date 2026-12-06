@@ -51,5 +51,11 @@
   "requestKinds": {
     "worker_hire": { "requesterRoles": ["ceo", "cto"] },
     "issue_transfer": { "allowed": false }
+  },
+  "ownerDecisions": {
+    "enabled": true,
+    "deciderAgentId": "22222222-2222-4222-8222-222222222222",
+    "waitHours": 0,
+    "kinds": ["questions", "confirmations", "verdicts", "task_suggestions", "decisions"]
   }
 }

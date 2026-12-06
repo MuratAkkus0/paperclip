@@ -27,6 +27,21 @@ export function governanceProposalLimits(policy: { proposals?: { dailyLimitPerAg
     expiryHours: policy.proposals?.expiryHours ?? GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS,
   };
 }
+/** Item kinds an owner may delegate to the decider agent (policy.ownerDecisions.kinds). */
+export const GOVERNANCE_OWNER_DECISION_KINDS = ["questions", "confirmations", "verdicts", "task_suggestions", "decisions"] as const;
+export type GovernanceOwnerDecisionKind = (typeof GOVERNANCE_OWNER_DECISION_KINDS)[number];
+export const GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS = 720;
+/** The effective owner decision delegation settings of a policy (default: off, route at once, every kind). */
+export function governanceOwnerDecisionSettings(policy: {
+  ownerDecisions?: { enabled?: boolean; deciderAgentId?: string | null; waitHours?: number; kinds?: readonly GovernanceOwnerDecisionKind[] };
+}) {
+  return {
+    enabled: policy.ownerDecisions?.enabled ?? false,
+    deciderAgentId: policy.ownerDecisions?.deciderAgentId ?? null,
+    waitHours: policy.ownerDecisions?.waitHours ?? 0,
+    kinds: [...(policy.ownerDecisions?.kinds ?? GOVERNANCE_OWNER_DECISION_KINDS)],
+  };
+}
 /** Default minimum interval between two runs of a governed routine schedule. */
 export const GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES = 15;
 /** Default rolling 24-hour cap on automatically applied governance requests per company. */
@@ -328,7 +343,25 @@ export const governancePolicySchema = z.object({
    * check and apply; system-origin requests (experiment evaluator, owner stop) are not subject to it.
    */
   requestKinds: z.record(z.string().min(1).max(64), governanceRequestKindRuleSchema).optional(),
+  /**
+   * Owner decision delegation: a decider agent answers questions, confirmations, verdicts, task suggestions and
+   * decision cards on the owner's behalf (it may hand an item back). Absent or disabled: the owner decides everything.
+   * The decider must be an agent of the company (checked on save).
+   */
+  ownerDecisions: z.object({
+    enabled: z.boolean().default(false),
+    deciderAgentId: z.uuid().nullable().default(null),
+    /** Hours the owner gets first; 0 routes at once. */
+    waitHours: z.number().int().min(0).max(GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS).default(0),
+    kinds: z.array(z.enum(GOVERNANCE_OWNER_DECISION_KINDS)).min(1).default([...GOVERNANCE_OWNER_DECISION_KINDS]),
+  }).strict().optional(),
 }).strict().superRefine((policy, ctx) => {
+  if (policy.ownerDecisions?.enabled && !policy.ownerDecisions.deciderAgentId) {
+    ctx.addIssue({ code: "custom", path: ["ownerDecisions", "deciderAgentId"], message: "A decider agent is required when owner decision delegation is enabled." });
+  }
+  if (policy.ownerDecisions && new Set(policy.ownerDecisions.kinds).size !== policy.ownerDecisions.kinds.length) {
+    ctx.addIssue({ code: "custom", path: ["ownerDecisions", "kinds"], message: "Each kind may be listed once." });
+  }
   if (policy.requestKinds && Object.keys(policy.requestKinds).length > GOVERNANCE_MAX_REQUEST_KIND_RULES) {
     ctx.addIssue({ code: "custom", path: ["requestKinds"], message: `At most ${GOVERNANCE_MAX_REQUEST_KIND_RULES} kinds may be listed.` });
   }
@@ -1710,12 +1743,12 @@ export const governancePolicyPreviewInputSchema = z.object({
 
 export const GOVERNANCE_POLICY_PREVIEW_ISSUE_CODES = [
   "schema", "stale_revision", "unknown_protected_agents", "unknown_skill_keys", "unknown_recovery_excluded_agents",
-  "unknown_coverage_agents", "unknown_request_kinds",
+  "unknown_coverage_agents", "unknown_request_kinds", "unknown_owner_decider",
 ] as const;
 
 export const GOVERNANCE_POLICY_PREVIEW_EFFECTS = [
   "governance_enabled", "governance_disabled", "observe_read_only", "emergency_stop_engaged", "emergency_stop_released",
-  "objectives_notified",
+  "objectives_notified", "owner_decisions_enabled", "owner_decisions_disabled", "owner_decisions_decider_changed",
 ] as const;
 
 const governancePolicyPreviewAgentSchema = z.object({ id: z.uuid(), name: z.string().nullable() });
@@ -1918,6 +1951,13 @@ export const governanceAgentPolicySchema = z.object({
   }).nullable(),
   /** True when the owner protected the caller from governed soft retirement. Other agents' protection is not shown. */
   callerProtected: z.boolean(),
+  /** Owner decision delegation: whether it is on, whether the caller is the decider, and the owner's settings. */
+  ownerDecisions: z.object({
+    enabled: z.boolean(),
+    isDecider: z.boolean(),
+    waitHours: z.number().int().nonnegative(),
+    kinds: z.array(z.enum(GOVERNANCE_OWNER_DECISION_KINDS)),
+  }).optional(),
 });
 
 export const governanceAgentMetricsQuerySchema = z.object({

@@ -66,6 +66,7 @@ export const DELIVERY_QUEUES = {
   governanceObjectives: "governance-objectives",
   governanceExperiments: "governance-experiments",
   governanceNotifications: "governance-notifications",
+  governanceOwnerDecisions: "governance-owner-decisions",
   executionReplacement: "execution-replacement",
   executionContinuation: "execution-continuation",
   executionStatus: "execution-status",

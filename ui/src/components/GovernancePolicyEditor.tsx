@@ -16,6 +16,9 @@ const EFFECT_LABELS: Record<GovernancePolicyPreview["mode"]["effects"][number], 
   emergency_stop_engaged: "Emergency stop: automatic provider retries, automatic apply and experiment evaluation stop.",
   emergency_stop_released: "Emergency stop released: automatic behaviour allowed by the policy resumes.",
   objectives_notified: "Objective planners are notified of the mode or emergency stop change.",
+  owner_decisions_enabled: "An agent starts deciding in your place: new questions, confirmations and decisions you did not answer go to it.",
+  owner_decisions_disabled: "No agent decides in your place any more: everything addressed to you waits for you again.",
+  owner_decisions_decider_changed: "A different agent decides in your place from now on.",
 };
 
 const EXPERIMENT_EFFECT_LABELS: Record<GovernancePolicyPreview["experiments"][number]["effect"], string> = {

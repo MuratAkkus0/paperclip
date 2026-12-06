@@ -6,12 +6,15 @@ import {
   GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS, GOVERNANCE_HIRE_RUNNER_PROFILES,
   GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_AGE_HOURS, GOVERNANCE_RECOVERY_MAX_ATTEMPTS,
   GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS, GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS, GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT,
-  GOVERNANCE_REQUEST_ACTIONS, governanceHireRunnerProfile, type Agent, type GovernanceRequest,
+  GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_OWNER_DECISION_KINDS, GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS, governanceHireRunnerProfile,
+  type GovernanceOwnerDecisionKind, type Agent, type GovernanceRequest,
 } from "@paperclipai/shared";
 import { adaptersApi } from "@/api/adapters";
 import { agentsApi } from "@/api/agents";
 import { companySkillsApi } from "@/api/companySkills";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { NativeSelect } from "@/components/ui/select";
 import { GovernancePicker } from "./GovernancePicker";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { queryKeys } from "@/lib/queryKeys";
@@ -76,10 +79,10 @@ function roleLabel(role: string) {
 
 // ─── Small form parts ───────────────────────────────────────────────────────
 
-function Section({ title, description, enabled, onEnabledChange, toggleLabel, note, explain, children }: {
+function Section({ title, description, enabled, onEnabledChange, toggleLabel, switchLabel, note, explain, children }: {
   title: string; description: string; enabled?: boolean; onEnabledChange?: (next: boolean) => void;
   /** Words next to the switch, when "on" needs saying (for example "Use my own limits"). */
-  toggleLabel?: string; note?: ReactNode;
+  toggleLabel?: string; /** Accessible name of the switch when it should read as a sentence instead of "<title>: on". */ switchLabel?: string; note?: ReactNode;
   /** Plain-language "how it works" lines, folded away by default. */
   explain?: ReactNode[]; children?: ReactNode;
 }) {
@@ -94,7 +97,7 @@ function Section({ title, description, enabled, onEnabledChange, toggleLabel, no
         {onEnabledChange && (
           <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
             {toggleLabel}
-            <ToggleSwitch aria-label={`${title}: ${enabled ? "on" : "off"}`} checked={!!enabled} onCheckedChange={onEnabledChange} />
+            <ToggleSwitch aria-label={switchLabel ?? `${title}: ${enabled ? "on" : "off"}`} checked={!!enabled} onCheckedChange={onEnabledChange} />
           </label>
         )}
       </div>
@@ -786,6 +789,73 @@ function HiringSection({ draft, onChange, runtimes }: SectionProps & { runtimes:
   );
 }
 
+const OWNER_DECISION_KIND_LABELS: Record<GovernanceOwnerDecisionKind, { label: string; hint: string }> = {
+  questions: { label: "Questions", hint: "An agent asks you to choose between answers." },
+  confirmations: { label: "Confirmations", hint: "An agent asks you to accept or reject something." },
+  verdicts: { label: "Item-by-item verdicts", hint: "An agent asks for a verdict on each item of a list." },
+  task_suggestions: { label: "Suggested tasks", hint: "An agent suggests tasks and asks which ones to create." },
+  decisions: { label: "Decision cards", hint: "An agent puts a decision card in front of you." },
+};
+
+function OwnerDecisionsSection({ draft, onChange, agentOptions }: SectionProps) {
+  const current = asObject(draft.ownerDecisions) ?? {};
+  const enabled = current.enabled === true;
+  const deciderId = typeof current.deciderAgentId === "string" ? current.deciderAgentId : "";
+  const kinds = Array.isArray(current.kinds) ? asStrings(current.kinds) : [...GOVERNANCE_OWNER_DECISION_KINDS];
+  const waitHours = asNumber(current.waitHours);
+  const set = (key: string, value: unknown) => onChange(withKey(draft, "ownerDecisions", withKey(current, key, value)));
+  const known = agentOptions.some(option => option.value === deciderId);
+  return (
+    <Section title="Deciding in your place" switchLabel="Let an agent decide in my place"
+      description="Name one agent to answer in your name when other agents ask you something. It can also hand an item back to you."
+      enabled={enabled}
+      onEnabledChange={on => onChange(withKey(draft, "ownerDecisions", {
+        enabled: on, deciderAgentId: deciderId || null, waitHours: waitHours ?? 0, kinds,
+      }))}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Agent that decides for me" hint="Pick one agent of your company.">
+          <NativeSelect aria-label="Agent that decides for me" value={deciderId}
+            onChange={event => set("deciderAgentId", event.target.value || null)}>
+            <option value="">Choose an agent…</option>
+            {!known && deciderId && <option value={deciderId}>Chosen agent (not in the list)</option>}
+            {agentOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </NativeSelect>
+        </Field>
+        <Field label="Hours to wait for me first" hint={`0 means the agent decides at once. Up to ${GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS} hours (30 days).`}>
+          <NumberInput value={waitHours} min={0} max={GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS} placeholder="0"
+            onChange={value => set("waitHours", value)} />
+        </Field>
+      </div>
+      {!deciderId && (
+        <p role="alert" className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+          Choose the agent that decides for you. Without one this cannot be saved.
+        </p>
+      )}
+      <Field group label="What the agent may decide for me" hint="Keep at least one ticked.">
+        <div className="flex flex-col gap-1.5" role="group" aria-label="What the agent may decide for me">
+          {GOVERNANCE_OWNER_DECISION_KINDS.map(kind => {
+            const on = kinds.includes(kind);
+            return (
+              <label key={kind} className="flex items-start gap-2 text-sm">
+                <Checkbox className="mt-0.5" checked={on} disabled={on && kinds.length <= 1} aria-label={OWNER_DECISION_KIND_LABELS[kind].label}
+                  onCheckedChange={next => set("kinds", GOVERNANCE_OWNER_DECISION_KINDS.filter(item => item === kind ? next === true : kinds.includes(item)))} />
+                <span className="flex flex-col">
+                  <span>{OWNER_DECISION_KIND_LABELS[kind].label}</span>
+                  <span className="text-xs text-muted-foreground">{OWNER_DECISION_KIND_LABELS[kind].hint}</span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </Field>
+      <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+        These always stay with you: approvals for tool permissions and secrets, questions written to you directly in a chat,
+        requests to connect an account, native approvals, and anything the agent hands back.
+      </p>
+    </Section>
+  );
+}
+
 function MeasurementSection({ draft, onChange }: SectionProps) {
   const evolution = asObject(draft.evolution) ?? {};
   const set = (key: string, value: unknown) => {
@@ -840,6 +910,7 @@ export function GovernancePolicyBuilder({ companyId, draft, onChange, requestLab
     <div className="flex flex-col gap-3" aria-label="Policy builder">
       <ProposalsSection {...props} requestLabels={requestLabels} />
       <AutomaticActionsSection {...props} />
+      <OwnerDecisionsSection {...props} />
       <ModelsSection {...props} companyId={companyId} runtimes={runtimes} />
       <HiringSection {...props} runtimes={runtimes} />
       <ProtectionsSection {...props} />

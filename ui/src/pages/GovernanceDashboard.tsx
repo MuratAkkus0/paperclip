@@ -26,6 +26,7 @@ import { GovernanceObjectivesSection } from "../components/GovernanceObjectivesS
 import { GovernanceOrganizationTab } from "../components/GovernanceOrganizationTab";
 import { GovernanceStarterRoutinesSection, governanceNotificationLabels, summaryCost } from "../components/GovernancePhase2Sections";
 import { GovernanceImprovementTab } from "../components/GovernanceImprovementTab";
+import { GovernanceOwnerDecisionsSection } from "../components/GovernanceOwnerDecisionsSection";
 import { GovernanceHistorySection } from "../components/GovernanceHistorySection";
 import { GovernanceHealthPanel, GovernancePolicyRevisionsSection } from "../components/GovernanceOwnerPanels";
 
@@ -376,7 +377,10 @@ export function GovernanceDashboard() {
             {summary.data && <OverviewTab companyId={companyId} summary={summary.data} onOpenTab={openTab} />}
           </TabsContent>
           <TabsContent value="requests" className="mt-4">
-            <SectionCard><GovernanceRequestsPanel companyId={companyId} companyPrefix={companyPrefix} current={current} /></SectionCard>
+            <div className="flex min-w-0 flex-col gap-4">
+              <SectionCard><GovernanceRequestsPanel companyId={companyId} companyPrefix={companyPrefix} current={current} /></SectionCard>
+              <GovernanceOwnerDecisionsSection companyId={companyId} companyPrefix={companyPrefix} />
+            </div>
           </TabsContent>
           <TabsContent value="recovery" className="mt-4">
             <SectionCard><GovernanceRecoveryPanel companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>

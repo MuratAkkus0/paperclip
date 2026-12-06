@@ -200,6 +200,7 @@ import {
   type GitHubPullRequestReference,
   type PullRequestMergeState,
 } from "./github-pull-request-merge.js";
+import { notifyGovernanceOwnerDecision } from "./governance/owner-decision-notify.js";
 
 export { extractGitHubPullRequestReferences } from "./github-pull-request-merge.js";
 export type { GitHubPullRequestReference } from "./github-pull-request-merge.js";
@@ -5668,6 +5669,7 @@ export function issueThreadInteractionService(
             .returning();
 
           await options.afterInsertInTransaction?.(tx as unknown as Db, row);
+          await notifyGovernanceOwnerDecision(tx as unknown as Db, { itemType: "interaction", row });
           if (row.addresseeAgentId || row.addresseeUserId) {
             const [privacyIssue] = await tx.select().from(issues).where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId)));
             await ensureAssignmentIssueAccessGrant(tx, { ...privacyIssue!,

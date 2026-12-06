@@ -14,6 +14,7 @@ import { registerNativeCancellationDelivery } from "./services/native-runtime/na
 import { registerNativeRuntimeResponseDelivery } from "./services/native-runtime/native-runtime-response-delivery.js";
 import { attentionRetentionService, registerAttentionRetentionWork } from "./services/attention-retention.js";
 import { registerGovernanceObjectiveWork } from "./services/governance/objectives.js";
+import { registerGovernanceOwnerDecisionWork } from "./services/governance/owner-decisions.js";
 import { registerGovernanceExperimentWork } from "./services/governance/experiments.js";
 import { registerGovernanceNotificationWork } from "./services/governance/notifications.js";
 import { registerRoutineExecutionStatusWork } from "./services/routine-execution-status-work.js";
@@ -1943,6 +1944,8 @@ async function startServerWithDatabaseTeardown(
       await pass("GovernanceExperiments", () => registerGovernanceExperimentWork(db, deliveryWork,
         () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
       await pass("GovernanceNotifications", () => registerGovernanceNotificationWork(db, deliveryWork,
+        () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
+      await pass("GovernanceOwnerDecisions", () => registerGovernanceOwnerDecisionWork(db, heartbeat, deliveryWork,
         () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
       await pass("RunDispatch", async () => {
         const work = heartbeat.registerRunDispatchWork(deliveryWork,

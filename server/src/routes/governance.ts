@@ -37,6 +37,13 @@ import { getGovernanceHistory, pickGovernanceHistoryFilters, resolveGovernanceHi
 import { getGovernanceRecommendations } from "../services/governance/recommendations.js";
 import { installGovernanceStarterRoutine, listGovernanceStarterRoutines } from "../services/governance/starter-routines.js";
 import { heartbeatService } from "../services/heartbeat.js";
+import { createDecisionWakeOriginAgent } from "../services/decision-wakeup.js";
+import {
+  governanceOwnerDecisionAnswerSchema, governanceOwnerDecisionEscalateSchema, ownerDecisionService, OWNER_DECISION_ITEM_TYPES,
+  type OwnerDecisionItemType,
+} from "../services/governance/owner-decisions.js";
+import { questionResponseDeliveryService } from "../services/question-response-delivery.js";
+import { deliverNativeQuestionResponse } from "../services/native-runtime/native-question-bridge.js";
 import type { IssueAssignmentWakeupDeps } from "../services/issue-assignment-wakeup.js";
 import { assertBoard, assertCompanyAccess } from "./authz.js";
 
@@ -365,6 +372,59 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
       await assertGovernanceOwner(db, companyId, userId);
       res.status(201).json(await installGovernanceStarterRoutine(db, { ...req.body, companyId, userId, key: key.data }));
     }));
+
+  /**
+   * Owner decision delegation. Built on first use: it pulls in the interaction and decision services and the native
+   * continuation wake of routes/issues.ts, none of which the rest of this router needs.
+   */
+  let ownerDecisionsPending: Promise<ReturnType<typeof ownerDecisionService>> | undefined;
+  const ownerDecisions = () => ownerDecisionsPending ??= (async () => {
+    // The application passes the real heartbeat service; the delivery and continuation helpers use only its wakeup and cancelRun.
+    const runtime = assignmentWakeups() as ReturnType<typeof heartbeatService>;
+    const { queueResolvedInteractionContinuationWakeup } = await import("./issues.js");
+    const deliveries = questionResponseDeliveryService(db, {
+      heartbeat: runtime, resolveNativeQuestion: interaction => deliverNativeQuestionResponse(db, interaction),
+    });
+    return ownerDecisionService(db, {
+      heartbeat: runtime,
+      resolvedInteractionWakeup: input => queueResolvedInteractionContinuationWakeup({ db, heartbeat: runtime, ...input }),
+      decisionOptions: { wakeOriginAgent: createDecisionWakeOriginAgent(runtime.wakeup) },
+      deliverQuestionResponse: id => deliveries.deliver(id),
+    });
+  })();
+
+  function ownerDecisionItem(req: Request) {
+    const itemType = z.enum(OWNER_DECISION_ITEM_TYPES).safeParse(req.params.itemType);
+    const itemId = z.uuid().safeParse(req.params.itemId);
+    if (!itemType.success || !itemId.success) throw badRequest("Invalid owner decision item");
+    return { itemType: itemType.data as OwnerDecisionItemType, itemId: itemId.data };
+  }
+
+  // Items waiting for the decider agent; the owner reads the same list with its settings, the items still in the owner's wait
+  // and the recent outcomes.
+  router.get("/companies/:companyId/governance/owner-decisions", async (req, res) => {
+    if (req.actor.type === "agent") {
+      res.json(await (await ownerDecisions()).listForDecider(await agentContext(req)));
+      return;
+    }
+    const { companyId, userId } = ownerContext(req);
+    await assertGovernanceOwner(db, companyId, userId);
+    res.json(await (await ownerDecisions()).listForOwner(companyId));
+  });
+
+  router.post("/companies/:companyId/governance/owner-decisions/:itemType/:itemId/answer", validate(governanceOwnerDecisionAnswerSchema),
+    audited("owner_decision_answer", async (req, res) => {
+      const caller = await agentContext(req);
+      const { itemType, itemId } = ownerDecisionItem(req);
+      res.json(await (await ownerDecisions()).answer(caller, itemType, itemId, req.body));
+    }, ["owner_decision_item", "itemId"]));
+
+  router.post("/companies/:companyId/governance/owner-decisions/:itemType/:itemId/escalate", validate(governanceOwnerDecisionEscalateSchema),
+    audited("owner_decision_escalate", async (req, res) => {
+      const caller = await agentContext(req);
+      const { itemType, itemId } = ownerDecisionItem(req);
+      res.json(await (await ownerDecisions()).escalate(caller, itemType, itemId, req.body.reason));
+    }, ["owner_decision_item", "itemId"]));
 
   return router;
 }

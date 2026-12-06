@@ -166,6 +166,11 @@ export function GovernanceControls({ companyId, current }: { companyId: string; 
           Switching to another mode clears that list.
         </p>
       )}
+      <p className="text-sm text-muted-foreground">
+        {current.policy.ownerDecisions?.enabled
+          ? "An agent decides in your place when other agents ask you something. Change it under AI Governance, Policy, \"Deciding in your place\"."
+          : "No agent decides in your place: everything agents ask you waits for you."}
+      </p>
       {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
     </div>
   );

@@ -321,6 +321,7 @@ export { governancePolicyRevisions } from "./governance_policy_revisions.js";
 export { governanceRequests } from "./governance_requests.js";
 export { governanceObjectives } from "./governance_objectives.js";
 export { governanceNotifications } from "./governance_notifications.js";
+export { governanceOwnerDecisions } from "./governance_owner_decisions.js";
 export {
   governanceAgentRetirements,
   type GovernanceAgentRetirementState,

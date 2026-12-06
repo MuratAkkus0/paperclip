@@ -103,6 +103,10 @@ function modeEffects(before: GovernancePolicy, after: GovernancePolicy): Preview
   if (before.emergencyStop && !after.emergencyStop) effects.push("emergency_stop_released");
   // The save wakes objective planners under exactly this condition.
   if (before.mode !== after.mode || before.emergencyStop !== after.emergencyStop) effects.push("objectives_notified");
+  const wasOn = before.ownerDecisions?.enabled === true, isOn = after.ownerDecisions?.enabled === true;
+  if (!wasOn && isOn) effects.push("owner_decisions_enabled");
+  if (wasOn && !isOn) effects.push("owner_decisions_disabled");
+  if (wasOn && isOn && before.ownerDecisions?.deciderAgentId !== after.ownerDecisions?.deciderAgentId) effects.push("owner_decisions_decider_changed");
   return effects;
 }
 

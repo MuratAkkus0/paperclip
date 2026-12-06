@@ -5,8 +5,8 @@ import * as schema from "@paperclipai/db";
 import {
   GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT,
   GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS, GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT,
-  GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, GOVERNANCE_REQUEST_ACTIONS, governanceModeSchema, governancePolicySchema,
-  governanceRequestSchema,
+  GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, GOVERNANCE_OWNER_DECISION_KINDS, GOVERNANCE_REQUEST_ACTIONS, governanceModeSchema,
+  governanceOwnerDecisionSettings, governancePolicySchema, governanceRequestSchema,
 } from "@paperclipai/shared";
 import { getTableName } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -32,6 +32,22 @@ const SEAMS: Array<[string, string, string, RegExp[]]> = [
   ["server/src/index.ts", "Phase 2 objective planning, Phase 4 increment B, Spec 10 owner notifications",
     "register the governance-objectives, governance-experiments and governance-notifications delivery queues",
     [/registerGovernanceObjectiveWork\(db,/, /registerGovernanceExperimentWork\(db,/, /registerGovernanceNotificationWork\(db,/]],
+  ["server/src/index.ts", "Owner decision delegation", "register the governance-owner-decisions delivery queue worker",
+    [/registerGovernanceOwnerDecisionWork\(db,/]],
+  ["server/src/services/delivery-work-notifications.ts", "Owner decision delegation", "name the governance-owner-decisions delivery queue",
+    [/governanceOwnerDecisions: "governance-owner-decisions"/]],
+  ["server/src/services/issue-thread-interactions.ts", "Owner decision delegation",
+    "file a new delegable interaction for the decider inside the create transaction",
+    [/import \{ notifyGovernanceOwnerDecision \} from "\.\/governance\/owner-decision-notify\.js"/,
+      /notifyGovernanceOwnerDecision\(tx as unknown as Db, \{ itemType: "interaction", row \}\)/]],
+  ["server/src/services/decisions.ts", "Owner decision delegation", "file a new decision card for the decider after it is created",
+    [/import \{ notifyGovernanceOwnerDecision \} from "\.\/governance\/owner-decision-notify\.js"/,
+      /notifyGovernanceOwnerDecision\(dbOrTx, \{ itemType: "decision", row: created \}\)/]],
+  ["server/src/routes/issues.ts", "Owner decision delegation",
+    "export queueResolvedInteractionContinuationWakeup (the decider's answer reproduces the native continuation wake)",
+    [/export async function queueResolvedInteractionContinuationWakeup\(/]],
+  ["server/src/routes/openapi.ts", "Owner decision delegation", "register the owner-decisions paths and their agent-or-owner security",
+    [/registerGovernanceOwnerDecisionPaths\(registry, governancePath,/, /applyGovernanceOwnerDecisionSecurity\(operation, method, path, governancePath,/]],
   ["server/src/services/delivery-work-notifications.ts", "Phase 2 objective planning, Phase 4 increment B",
     "name the three governance delivery queues",
     [/governanceObjectives: "governance-objectives"/, /governanceExperiments: "governance-experiments"/, /governanceNotifications: "governance-notifications"/]],
@@ -141,6 +157,7 @@ const ROUTES = [
   "GET /companies/:companyId/governance/history",
   "GET /companies/:companyId/governance/lessons",
   "GET /companies/:companyId/governance/objectives",
+  "GET /companies/:companyId/governance/owner-decisions",
   "GET /companies/:companyId/governance/performance",
   "GET /companies/:companyId/governance/recommendations",
   "GET /companies/:companyId/governance/recovery",
@@ -159,6 +176,8 @@ const ROUTES = [
   "POST /companies/:companyId/governance/lessons/:lessonId/reject",
   "POST /companies/:companyId/governance/lessons/:lessonId/supersede",
   "POST /companies/:companyId/governance/lessons/:lessonId/verify",
+  "POST /companies/:companyId/governance/owner-decisions/:itemType/:itemId/answer",
+  "POST /companies/:companyId/governance/owner-decisions/:itemType/:itemId/escalate",
   "POST /companies/:companyId/governance/policy/preview",
   "POST /companies/:companyId/governance/recovery/:actionId/cancel",
   "POST /companies/:companyId/governance/requests/:requestId/apply",
@@ -185,6 +204,11 @@ describe("governance upgrade guard: route surface", () => {
       expect(operation, `${route} is missing from the OpenAPI document (server/src/routes/openapi.ts, upstream-patch-map: Phase 1 increment); agents discover governance through it`).toBeDefined();
       if (path.includes("/governance/agent-")) {
         expect(JSON.stringify(operation!.security), `${route} must require agent run auth in OpenAPI (openapi.ts governancePath/agent- branch)`).toMatch(/AGENT_RUN|agent/i);
+      }
+      if (path.includes("/governance/owner-decisions")) {
+        // The decider agent run, plus the owner session for the list only (upstream-patch-map: Owner decision delegation).
+        const schemes = (operation!.security as Array<Record<string, unknown>>).flatMap(requirement => Object.keys(requirement));
+        expect(schemes, `${route} OpenAPI security`).toEqual(method === "GET" ? ["AgentRunAuth", "BoardSessionAuth"] : ["AgentRunAuth"]);
       }
     }
   }, 60_000);
@@ -217,7 +241,7 @@ describe("governance upgrade guard: shared contracts (packages/shared/src/govern
   it("keeps the policy top-level keys and parses the minimal and the documented full policy", () => {
     const keys = Object.keys((governancePolicySchema as unknown as { shape: Record<string, unknown> }).shape).sort();
     expect(keys, "governancePolicySchema top-level keys changed: update doc/governance/policy-example.json and docs/api/governance.md too").toEqual([
-      "autoApply", "emergencyStop", "evolution", "experiments", "hire", "mode", "proposals", "protectedAgentIds", "recovery",
+      "autoApply", "emergencyStop", "evolution", "experiments", "hire", "mode", "ownerDecisions", "proposals", "protectedAgentIds", "recovery",
       "requestKinds", "requiredCoverage", "routines", "schemaVersion",
     ]);
     expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "disabled", emergencyStop: false }).success,
@@ -225,6 +249,21 @@ describe("governance upgrade guard: shared contracts (packages/shared/src/govern
     const example = JSON.parse(read("doc/governance/policy-example.json")) as Record<string, unknown>;
     expect(Object.keys(example).filter(key => !keys.includes(key)), "doc/governance/policy-example.json uses a section the policy schema no longer has").toEqual([]);
     expect(governancePolicySchema.safeParse(example).success, "doc/governance/policy-example.json no longer parses").toBe(true);
+  });
+
+  it("pins the owner decision delegation policy contract (default off, strict, decider required)", () => {
+    expect([...GOVERNANCE_OWNER_DECISION_KINDS], "policy.ownerDecisions.kinds changed: the skill, docs/api/governance.md and the item scope depend on it")
+      .toEqual(["questions", "confirmations", "verdicts", "task_suggestions", "decisions"]);
+    expect(governanceOwnerDecisionSettings({}), "delegation must stay off by default").toEqual({
+      enabled: false, deciderAgentId: null, waitHours: 0, kinds: [...GOVERNANCE_OWNER_DECISION_KINDS] });
+    const base = { schemaVersion: 1, mode: "observe", emergencyStop: false } as const;
+    const decider = "11111111-1111-4111-8111-111111111111";
+    expect(governancePolicySchema.parse({ ...base, ownerDecisions: { enabled: true, deciderAgentId: decider } }).ownerDecisions)
+      .toEqual({ enabled: true, deciderAgentId: decider, waitHours: 0, kinds: [...GOVERNANCE_OWNER_DECISION_KINDS] });
+    for (const bad of [{ enabled: true }, { enabled: true, deciderAgentId: decider, waitHours: 721 },
+      { enabled: true, deciderAgentId: decider, kinds: ["questions", "questions"] }, { enabled: true, deciderAgentId: decider, amount: 5 }]) {
+      expect(governancePolicySchema.safeParse({ ...base, ownerDecisions: bad }).success, JSON.stringify(bad)).toBe(false);
+    }
   });
 
   it("has a kind handler for every request action except the recovery cancel", () => {
@@ -239,7 +278,8 @@ describe("governance upgrade guard: database", () => {
     const tables = {
       governanceAgentRetirements: "governance_agent_retirements", governanceExperiments: "governance_experiments",
       governanceLessons: "governance_lessons", governanceNotifications: "governance_notifications",
-      governanceObjectives: "governance_objectives", governancePolicyRevisions: "governance_policy_revisions",
+      governanceObjectives: "governance_objectives", governanceOwnerDecisions: "governance_owner_decisions",
+      governancePolicyRevisions: "governance_policy_revisions",
       governanceRequests: "governance_requests",
     };
     for (const [exportName, tableName] of Object.entries(tables)) {
@@ -250,10 +290,12 @@ describe("governance upgrade guard: database", () => {
   });
 
   it("keeps the governance migrations and lists them in order in the journal", () => {
-    // Upstream owns 0515-0518; the fork's governance migrations were renumbered to 0519-0527 when upstream took those slots.
+    // Upstream owns 0515-0518; the fork's governance migrations were renumbered to 0519-0527 when upstream took those slots;
+    // 0528 adds governance_owner_decisions (owner decision delegation).
     const tags = [
       "0519_glorious_psynapse", "0520_living_master_chief", "0521_premium_enchantress", "0522_curious_invisible_woman",
       "0523_brainy_shen", "0524_bitter_sugar_man", "0525_gorgeous_lord_hawal", "0526_living_nighthawk", "0527_thankful_millenium_guard",
+      "0528_graceful_iron_lad",
     ];
     const folder = "packages/db/src/migrations";
     for (const tag of tags) {

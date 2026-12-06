@@ -103,7 +103,7 @@ export async function assertProviderRecoveryEnabled(db: Pick<Db, "select">, comp
 }
 
 export type GovernancePolicyReferenceIssue = {
-  code: "unknown_protected_agents" | "unknown_skill_keys" | "unknown_recovery_excluded_agents" | "unknown_coverage_agents" | "unknown_request_kinds"; path: string; message: string; details: Record<string, unknown>;
+  code: "unknown_protected_agents" | "unknown_skill_keys" | "unknown_recovery_excluded_agents" | "unknown_coverage_agents" | "unknown_request_kinds" | "unknown_owner_decider"; path: string; message: string; details: Record<string, unknown>;
 };
 
 /**
@@ -163,6 +163,14 @@ export async function governancePolicyReferenceIssues(db: Pick<Db, "select">, co
   const unknownKinds = Object.keys(policy.requestKinds ?? {}).filter(kind => !previousKinds.has(kind) && !registered.has(kind));
   if (unknownKinds.length) issues.push({ code: "unknown_request_kinds", path: "requestKinds",
     message: "Request kind rules must name registered governance request kinds.", details: { unknownKinds } });
+  // A newly enabled or changed decider must be an agent of this company (an unchanged one is carried as-is, so an agent
+  // deleted natively later never blocks a save such as Disabled or the emergency stop).
+  const decider = policy.ownerDecisions?.enabled ? policy.ownerDecisions.deciderAgentId : null;
+  if (decider && (!previous.ownerDecisions?.enabled || previous.ownerDecisions.deciderAgentId !== decider)) {
+    const [found] = await db.select({ id: agents.id }).from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, decider)));
+    if (!found) issues.push({ code: "unknown_owner_decider", path: "ownerDecisions.deciderAgentId",
+      message: "The owner decision decider must be an agent of this company.", details: { unknownAgentIds: [decider] } });
+  }
   return issues;
 }
 
@@ -218,7 +226,7 @@ export async function saveGovernancePolicy(db: Db, input: {
       details: { beforeRevision: previous.revision, afterRevision: revision.revision,
         mode: policy.mode, emergencyStop: policy.emergencyStop, autoApplyKinds: policy.autoApply?.kinds ?? [],
         protectedAgentIds: policy.protectedAgentIds ?? [], experiments: policy.experiments ?? null, hire: policy.hire ?? null,
-        evolution: policy.evolution ?? null,
+        evolution: policy.evolution ?? null, ownerDecisions: policy.ownerDecisions ?? null,
         // Bounded summary of the optional required-coverage rule (it can block agent_soft_retire): labels and counts.
         requiredCoverage: (policy.requiredCoverage ?? []).map(entry => ({
           label: entry.label, agentCount: entry.agentIds?.length ?? 0, roleCount: entry.roles?.length ?? 0,

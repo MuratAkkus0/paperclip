@@ -1,4 +1,5 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
+import { applyGovernanceOwnerDecisionSecurity, registerGovernanceOwnerDecisionPaths } from "./governance-owner-decisions-openapi.js";
 import { governanceAgentCapabilitiesSchema, governanceAgentMetricsQuerySchema, governanceAgentPolicySchema, governanceRequestCheckSchema } from "@paperclipai/shared";
 import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHealthMetricsSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema, governancePolicyRevisionSchema, governancePolicyRevisionHistoryEntrySchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
@@ -1932,6 +1933,7 @@ function applyDocumentFixups(document: any): any {
         operation.security = [securityRequirement(BOARD_SESSION_AUTH_SCHEME)];
         operation["x-paperclip-authorization"] = { actor: "board", sessionBound: true, companyOwner: true };
       }
+      applyGovernanceOwnerDecisionSecurity(operation, method, path, governancePath, { board: securityRequirement(BOARD_SESSION_AUTH_SCHEME), agentRun: securityRequirement(AGENT_RUN_AUTH_SCHEME) });
 
       const key = operationKey(method, path);
       // The setup token is only ever valid or not (401); it has no permissions to be refused.
@@ -14713,6 +14715,7 @@ registry.registerPath({ method: "post", path: governancePath + "/starter-routine
   request: { params: governanceParams.extend({ templateKey: governanceStarterRoutineKeySchema }), body: jsonBody(governanceStarterRoutineInstallSchema) },
   responses: { 201: r.ok(governanceStarterRoutineInstalledSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden,
     404: r.notFound, 409: r.conflict, 422: r.unprocessable } });
+registerGovernanceOwnerDecisionPaths(registry, governancePath, r, jsonBody);
 
 export function buildOpenApiDocument(): any {
   return applyPluginSettingsVisibility(applyDocumentFixups({

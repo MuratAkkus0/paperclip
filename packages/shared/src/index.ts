@@ -3347,7 +3347,8 @@ export {
 } from "./governance.js";
 export {
   GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS,
-  GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, governanceProposalLimits, GOVERNANCE_DECISION_OUTCOMES, governanceAgentCapabilitiesSchema, governanceAgentMetricsQuerySchema,
+  GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, governanceProposalLimits,
+  GOVERNANCE_OWNER_DECISION_KINDS, GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS, governanceOwnerDecisionSettings, type GovernanceOwnerDecisionKind, GOVERNANCE_DECISION_OUTCOMES, governanceAgentCapabilitiesSchema, governanceAgentMetricsQuerySchema,
   governanceAgentPolicyKindSchema, governanceAgentPolicySchema, governanceDecisionOutcomeSchema, governanceRequestCheckSchema,
   type GovernanceAgentCapabilities, type GovernanceAgentMetricsQuery, type GovernanceAgentPolicy, type GovernanceAgentPolicyKind,
   type GovernanceDecisionOutcome, type GovernanceRequestCheck,

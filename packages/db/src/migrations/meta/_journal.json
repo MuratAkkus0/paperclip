@@ -3683,6 +3683,13 @@
       "when": 1796498514388,
       "tag": "0527_thankful_millenium_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 528,
+      "version": "7",
+      "when": 1796553517234,
+      "tag": "0528_graceful_iron_lad",
+      "breakpoints": true
     }
   ]
 }
