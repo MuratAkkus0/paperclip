@@ -10,6 +10,7 @@ import type { GovernancePolicyPreview, GovernancePolicyRevision, GovernanceReque
 const previewPolicy = vi.hoisted(() => vi.fn());
 const save = vi.hoisted(() => vi.fn());
 vi.mock("@/api/governance", () => ({ governanceApi: { previewPolicy, save } }));
+vi.mock("@/api/adapters", () => ({ adaptersApi: { list: vi.fn().mockResolvedValue([]) } }));
 vi.mock("@/api/agents", () => ({ agentsApi: { list: vi.fn().mockResolvedValue([]), adapterModels: vi.fn().mockResolvedValue([]) } }));
 
 import { GovernancePolicyEditor } from "./GovernancePolicyEditor";

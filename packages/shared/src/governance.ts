@@ -44,12 +44,30 @@ export const governanceExperimentPolicySchema = z.object({
 }).strict();
 
 /**
- * Adapter types a governed worker_hire may create (Phase 5B). Only adapters whose native hire needs no
- * route-only defaults or probes governance cannot reuse: codex_local (sandbox-bypass default, per-agent
- * CODEX_HOME isolation), paperclip_runner (runner resolution, provider checks, task driver, AI connection
- * defaults), process/http (host commands) and every other adapter are refused.
+ * Adapter types a governed worker_hire may create (Phase 5B). claude_local and gemini_local need no route-only
+ * defaults. paperclip_runner is hired by runtime profile (GOVERNANCE_HIRE_RUNNER_PROFILES): the worker takes the
+ * inheritable runner settings and the AI connection of a working company agent that already uses the same profile
+ * (the native inheritRuntimeFrom rules), so governance invents no connection or environment. codex_local
+ * (sandbox-bypass default, per-agent CODEX_HOME isolation), process/http (host commands) and every other adapter
+ * are refused.
  */
-export const GOVERNANCE_HIRE_ADAPTER_TYPES = ["claude_local", "gemini_local"] as const;
+export const GOVERNANCE_HIRE_ADAPTER_TYPES = ["claude_local", "gemini_local", "paperclip_runner"] as const;
+/**
+ * Runner profiles a governed paperclip_runner hire may use, with the native adapter whose model list verifies the
+ * model (the native models route mapping). Other providers and ACP harnesses have route-only catalogs or checks.
+ */
+export const GOVERNANCE_HIRE_RUNNER_PROFILES = [
+  { provider: "acpx", acpxAgent: "claude", modelAdapterType: "claude_local", label: "Claude" },
+  { provider: "acpx", acpxAgent: "grok", modelAdapterType: "grok_local", label: "Grok" },
+  { provider: "codex", acpxAgent: null, modelAdapterType: "codex_local", label: "Codex" },
+  { provider: "opencode", acpxAgent: null, modelAdapterType: "opencode_local", label: "OpenCode" },
+] as const;
+export type GovernanceHireRunnerProfile = (typeof GOVERNANCE_HIRE_RUNNER_PROFILES)[number];
+/** The governed runner profile for a provider and ACP harness, or null when governance cannot hire into it. */
+export function governanceHireRunnerProfile(provider: unknown, acpxAgent: unknown): GovernanceHireRunnerProfile | null {
+  return GOVERNANCE_HIRE_RUNNER_PROFILES.find(profile => profile.provider === provider
+    && (profile.acpxAgent === null || profile.acpxAgent === (acpxAgent ?? "claude"))) ?? null;
+}
 /**
  * Roles a governed worker_hire may use. "ceo" is never allowed: the native permission normalization keeps
  * hiring authority on a CEO row unless a Board denial is recorded, so canCreateAgents: false would not hold.
@@ -520,6 +538,13 @@ export const governanceRequestInputSchema = z.discriminatedUnion("action", [
     capabilities: z.string().trim().min(1).max(2000).nullable().optional(),
     /** Must be in policy.hire.allowedAdapterTypes. */
     adapterType: z.string().trim().min(1).max(64),
+    /**
+     * paperclip_runner only (required there, refused elsewhere): the runner provider, one of
+     * GOVERNANCE_HIRE_RUNNER_PROFILES. A working company agent must already use the same profile.
+     */
+    provider: z.string().trim().min(1).max(64).optional(),
+    /** paperclip_runner with provider "acpx" only: the ACP harness ("claude" by default). */
+    acpxAgent: z.string().trim().min(1).max(64).optional(),
     /** An owner-catalog model (policy.experiments.allowedModels) for the adapter type that the native adapter list offers. */
     model: z.string().trim().min(1).max(200),
     /** Exact company skill keys, each in policy.experiments.allowedSkillKeys. */
@@ -1763,6 +1788,11 @@ export const governanceAgentPolicySchema = z.object({
     maxMonthlyBudgetCents: z.number().int().positive(),
     maxHiresPerDay: z.number().int().positive(),
     models: z.array(governanceExperimentModelSchema),
+    /**
+     * paperclip_runner hires only: the runner runtimes a hire can name now (a working company agent uses each).
+     * Send them as `provider` and `acpxAgent`. Empty when Runner hires are not allowed or no agent uses a supported runtime.
+     */
+    runnerRuntimes: z.array(z.object({ provider: z.string(), acpxAgent: z.string().nullable() })).optional(),
   }).nullable(),
   /** Company provider-recovery bounds that apply to the caller's runs (Policy autonomy only; null otherwise). */
   recovery: z.object({

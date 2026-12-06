@@ -18,6 +18,7 @@ import {
 } from "@paperclipai/shared";
 import type { AuthorizationActor } from "../authorization.js";
 import { listGovernanceCapabilities } from "./capabilities.js";
+import { availableRunnerHireProfiles } from "./hire-kinds.js";
 import { getGovernancePerformance } from "./performance.js";
 import { getGovernancePolicy } from "./policy.js";
 import { agentProposalsSince, governanceProposalRefusal } from "./requests.js";
@@ -78,6 +79,8 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
   const adapterType = caller?.adapterType ?? null;
   const catalog = policy.experiments;
   const hireEnabled = governanceHireDisabledReason(policy) === null && policy.hire && catalog;
+  const runnerRuntimes = hireEnabled && (policy.hire!.allowedAdapterTypes as string[]).includes("paperclip_runner")
+    ? await availableRunnerHireProfiles(db, companyId) : [];
   return {
     revision, mode: policy.mode, emergencyStop: policy.emergencyStop, proposalsOpen: gate === null, kinds,
     autoApply: {
@@ -101,6 +104,7 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
       maxHiresPerDay: policy.hire!.maxHiresPerDay ?? GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT,
       models: catalog!.allowedModels.filter(entry => (policy.hire!.allowedAdapterTypes as string[]).includes(entry.adapterType))
         .map(entry => ({ adapterType: entry.adapterType, model: entry.model })),
+      runnerRuntimes,
     } : null,
     // Same rule as the recovery read: the owner's bounds apply only in Policy autonomy.
     recovery: policy.mode === "policy_autonomy" && policy.recovery ? {

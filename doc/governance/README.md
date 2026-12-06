@@ -143,7 +143,7 @@ Refused on purpose: switching harness or provider, models the adapter does not o
 
 An agent can propose one new worker that reports to itself or to a manager above it. Nothing is created until you approve and apply, and the new worker stays inactive until you also approve its native hire request.
 
-1. **Set the caps.** Add `hire` to the policy: `maxActiveGovernedWorkers` (0 or missing turns governed hiring off), `maxMonthlyBudgetCents` (positive), `allowedAdapterTypes` (`claude_local`, `gemini_local`), `allowedRoles` (any role except `ceo`) and optionally `maxHiresPerDay` (default 1). The model and skills must be in the `experiments` catalog.
+1. **Set the caps.** Add `hire` to the policy: `maxActiveGovernedWorkers` (0 or missing turns governed hiring off), `maxMonthlyBudgetCents` (positive), `allowedAdapterTypes` (`claude_local`, `gemini_local`, `paperclip_runner`; a Runner hire names a runtime a working agent of the company already uses and takes its runner settings), `allowedRoles` (any role except `ceo`) and optionally `maxHiresPerDay` (default 1). The model and skills must be in the `experiments` catalog.
 2. **Approve and apply.** Approve the governance card, then **Apply approved request**. The worker is created **pending approval**, even if the company does not require approval for new agents, with hiring turned off, no timer heartbeat, the proposed positive budget and no extra permissions. A native hire request appears on the Board.
 3. **Activate (or not).** Approve the native hire request to activate the worker; that also sets its monthly budget as a hard stop. Reject it to discard the worker. Agents can never approve it.
 

@@ -1,12 +1,13 @@
 import { useId, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Plus, X } from "lucide-react";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { ChevronRight, Plus, X } from "lucide-react";
 import {
   AGENT_ROLE_LABELS, AGENT_ROLES, GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES,
-  GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_AGE_HOURS, GOVERNANCE_RECOVERY_MAX_ATTEMPTS,
+  GOVERNANCE_HIRE_RUNNER_PROFILES, GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_AGE_HOURS, GOVERNANCE_RECOVERY_MAX_ATTEMPTS,
   GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS, GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS, GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT,
-  GOVERNANCE_REQUEST_ACTIONS, type Agent, type GovernanceRequest,
+  GOVERNANCE_REQUEST_ACTIONS, governanceHireRunnerProfile, type Agent, type GovernanceRequest,
 } from "@paperclipai/shared";
+import { adaptersApi } from "@/api/adapters";
 import { agentsApi } from "@/api/agents";
 import { companySkillsApi } from "@/api/companySkills";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,8 @@ import { cn } from "@/lib/utils";
  * Form view of the governance policy. It edits the same JSON draft as the advanced JSON editor: every change here
  * rewrites the draft, and nothing is saved until the owner previews and saves it. Validation stays on the server's
  * preview, so the form only offers values inside the schema bounds and leaves the final word to the preview.
+ *
+ * Each section says in plain words what it does; rarely needed fields sit under "More options".
  */
 
 type Draft = Record<string, unknown>;
@@ -48,11 +51,11 @@ const AUTO_APPLY_LABELS: Record<(typeof GOVERNANCE_AUTO_APPLY_KINDS)[number], { 
 };
 
 const FAILURE_CLASS_LABELS: Record<(typeof GOVERNANCE_RECOVERY_FAILURE_CLASSES)[number], string> = {
-  quota_exhausted: "Quota used up",
-  rate_limit: "Rate limit",
+  quota_exhausted: "Usage limit used up",
+  rate_limit: "Too many requests (rate limit)",
 };
 
-const ADAPTER_LABELS: Record<string, string> = { claude_local: "Claude (local)", gemini_local: "Gemini (local)" };
+const RUNNER = "paperclip_runner";
 
 function roleLabel(role: string) {
   return (AGENT_ROLE_LABELS as Record<string, string>)[role] ?? role;
@@ -60,24 +63,51 @@ function roleLabel(role: string) {
 
 // ─── Small form parts ───────────────────────────────────────────────────────
 
-function Section({ title, description, enabled, onEnabledChange, note, children }: {
-  title: string; description: string; enabled?: boolean; onEnabledChange?: (next: boolean) => void; note?: ReactNode; children?: ReactNode;
+function Section({ title, description, enabled, onEnabledChange, toggleLabel, note, explain, children }: {
+  title: string; description: string; enabled?: boolean; onEnabledChange?: (next: boolean) => void;
+  /** Words next to the switch, when "on" needs saying (for example "Use my own limits"). */
+  toggleLabel?: string; note?: ReactNode;
+  /** Plain-language "how it works" lines, folded away by default. */
+  explain?: ReactNode[]; children?: ReactNode;
 }) {
   const open = enabled === undefined || enabled;
   return (
     <section className="flex flex-col gap-3 rounded-lg border border-border p-4" aria-label={title}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-1">
           <h4 className="text-sm font-semibold">{title}</h4>
-          <p className="text-xs text-muted-foreground">{description}</p>
+          <p className="text-sm text-muted-foreground">{description}</p>
         </div>
         {onEnabledChange && (
-          <ToggleSwitch aria-label={`${title}: ${enabled ? "on" : "off"}`} checked={!!enabled} onCheckedChange={onEnabledChange} />
+          <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+            {toggleLabel}
+            <ToggleSwitch aria-label={`${title}: ${enabled ? "on" : "off"}`} checked={!!enabled} onCheckedChange={onEnabledChange} />
+          </label>
         )}
       </div>
+      {explain && explain.length > 0 && (
+        <Fold label="How this works">
+          <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
+            {explain.map((line, index) => <li key={index}>{line}</li>)}
+          </ul>
+        </Fold>
+      )}
       {note && <p className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">{note}</p>}
       {open && children}
     </section>
+  );
+}
+
+/** A folded block: "How this works" text or rarely needed fields. */
+function Fold({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <details className={cn("group", className)}>
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />
+        {label}
+      </summary>
+      <div className="mt-2 flex flex-col gap-3 border-l-2 border-border pl-3">{children}</div>
+    </details>
   );
 }
 
@@ -86,7 +116,7 @@ function Section({ title, description, enabled, onEnabledChange, note, children 
  * because a click on a label activates its first button, which would remove a chip.
  */
 function Field({ label, hint, children, className, group = false }: {
-  label: string; hint?: string; children: ReactNode; className?: string; group?: boolean;
+  label: string; hint?: ReactNode; children: ReactNode; className?: string; group?: boolean;
 }) {
   const Tag = group ? "div" : "label";
   return (
@@ -203,6 +233,83 @@ function MultiPicker({ selected, options, onChange, placeholder, allowCustom = f
   );
 }
 
+// ─── Runtimes (adapter, or Runner provider) ─────────────────────────────────
+
+/**
+ * One way an agent runs: a native adapter, or a provider inside the Paperclip Runner adapter. The catalog stores only
+ * the adapter type and the model, so a Runner runtime is a view over "paperclip_runner" entries: it picks the right
+ * model list and tells the owner which agents the models are for.
+ */
+interface Runtime {
+  key: string; adapterType: string; provider?: string; acpxAgent?: string; label: string;
+  /** Working agents that use it. */
+  agents: number;
+  /** Governed hiring can create a worker on it (a Runner runtime also needs a working agent that uses it). */
+  hireable: boolean;
+}
+
+function runnerKey(provider: string, acpxAgent?: string | null) {
+  return `${RUNNER}:${provider}:${acpxAgent ?? ""}`;
+}
+
+function runnerRuntime(provider: string, acpxAgent: string | undefined, agents: number): Runtime {
+  const profile = governanceHireRunnerProfile(provider, acpxAgent);
+  const harness = profile?.acpxAgent ?? acpxAgent;
+  return {
+    key: runnerKey(provider, harness), adapterType: RUNNER, provider, ...(harness ? { acpxAgent: harness } : {}),
+    label: `Runner · ${profile?.label ?? [provider, acpxAgent].filter(Boolean).join(" / ")}`, agents, hireable: !!profile && agents > 0,
+  };
+}
+
+/**
+ * Runtimes to offer, most relevant first: what the company's agents use now, then the other Runner providers
+ * governance supports, then every other adapter Paperclip has enabled (its own adapter list, never a fixed one).
+ */
+function buildRuntimes(liveAgents: Agent[], adapters: { type: string; label: string; disabled: boolean }[]): Runtime[] {
+  const adapterLabel = (type: string) => adapters.find(adapter => adapter.type === type)?.label ?? type;
+  const byKey = new Map<string, Runtime>();
+  for (const agent of liveAgents) {
+    const type = agent.adapterType as string;
+    const provider = type === RUNNER ? asObject(agent.adapterConfig)?.provider : undefined;
+    const acpxAgent = asObject(agent.adapterConfig)?.acpxAgent;
+    const runtime = type === RUNNER && typeof provider === "string"
+      ? runnerRuntime(provider, typeof acpxAgent === "string" ? acpxAgent : undefined, 1)
+      : { key: type, adapterType: type, label: adapterLabel(type), agents: 1,
+          hireable: type !== RUNNER && (GOVERNANCE_HIRE_ADAPTER_TYPES as readonly string[]).includes(type) };
+    const known = byKey.get(runtime.key);
+    if (known) { known.agents += 1; known.hireable = runtime.hireable; } else byKey.set(runtime.key, runtime);
+  }
+  const runnerAvailable = [...byKey.values()].some(runtime => runtime.adapterType === RUNNER)
+    || adapters.some(adapter => adapter.type === RUNNER && !adapter.disabled);
+  if (runnerAvailable) {
+    for (const profile of GOVERNANCE_HIRE_RUNNER_PROFILES) {
+      const key = runnerKey(profile.provider, profile.acpxAgent);
+      if (!byKey.has(key)) byKey.set(key, runnerRuntime(profile.provider, profile.acpxAgent ?? undefined, 0));
+    }
+  }
+  for (const adapter of adapters) {
+    if (adapter.disabled || adapter.type === RUNNER || adapter.type === "process" || adapter.type === "http" || byKey.has(adapter.type)) continue;
+    byKey.set(adapter.type, { key: adapter.type, adapterType: adapter.type, label: adapter.label, agents: 0,
+      hireable: (GOVERNANCE_HIRE_ADAPTER_TYPES as readonly string[]).includes(adapter.type) });
+  }
+  return [...byKey.values()].sort((a, b) => Number(b.agents > 0) - Number(a.agents > 0));
+}
+
+/** Adapter types a hire may use: those of the allowed models that governed hiring supports. Kept in step by the form. */
+function hireAdapterTypes(draft: Draft) {
+  const models = asObject(draft.experiments)?.allowedModels;
+  return GOVERNANCE_HIRE_ADAPTER_TYPES.filter(type => Array.isArray(models) && models.some(entry => asObject(entry)?.adapterType === type));
+}
+
+/** Hires follow the allowed models: the adapter list of the hiring caps is derived, never picked by hand. */
+function syncHireAdapters(previous: Draft, next: Draft): Draft {
+  const hire = asObject(next.hire);
+  if (!hire || (next.hire === previous.hire && next.experiments === previous.experiments)) return next;
+  const types = hireAdapterTypes(next);
+  if (JSON.stringify(types) === JSON.stringify(asStrings(hire.allowedAdapterTypes))) return next;
+  return withKey(next, "hire", withKey(hire, "allowedAdapterTypes", types));
+}
+
 // ─── Sections ───────────────────────────────────────────────────────────────
 
 interface SectionProps {
@@ -223,8 +330,8 @@ function AutomaticActionsSection({ draft, onChange }: SectionProps) {
   }
   return (
     <Section title="Done without asking you" enabled={autonomy || !!autoApply}
-      description="Actions an agent's proposal applies on its own, without an approval card. Everything else waits for you."
-      note={autonomy ? undefined : "Works only in Policy autonomy mode. In other modes every change waits for your approval."}>
+      description="Low-risk actions an agent's proposal may apply at once. Everything else becomes an approval card and waits for you."
+      note={autonomy ? undefined : "Works only in Policy autonomy mode. In the current mode every change waits for your approval."}>
       <div className="flex flex-col gap-2">
         {GOVERNANCE_AUTO_APPLY_KINDS.map(kind => (
           <label key={kind} className="flex items-start gap-2.5 text-sm">
@@ -240,7 +347,7 @@ function AutomaticActionsSection({ draft, onChange }: SectionProps) {
         ))}
       </div>
       {kinds.length > 0 && (
-        <Field label="Daily limit" hint="Most automatic applies per 24 hours for the whole company (1–20). Empty: 3." className="max-w-56">
+        <Field label="At most per day" hint="Automatic applies per 24 hours for the whole company (1–20). Empty: 3." className="max-w-56">
           <NumberInput value={asNumber(autoApply?.dailyLimit)} min={1} max={20} placeholder="3"
             onChange={value => update(kinds, value)} />
         </Field>
@@ -263,11 +370,18 @@ function ProposalsSection({ draft, onChange, roleOptions, requestLabels }: Secti
   }
   return (
     <Section title="What agents may propose"
-      description="Turn a kind off to refuse every agent proposal of it. Pick roles to let only agents with those roles propose it; no roles keeps the default.">
+      description="Every kind of change an agent can ask for. Switch one off to refuse it for everyone."
+      explain={[
+        "A proposal changes nothing by itself: it becomes an approval card for you, unless it is listed under \"Done without asking you\".",
+        "\"Only these roles\" is optional. Leave it empty and any agent may propose that kind. Fill it and only agents carrying one of those role labels may.",
+      ]}>
       {!wellFormed ? (
         <p className="text-xs text-muted-foreground">requestKinds in the JSON is not an object; fix it in the JSON editor.</p>
       ) : (
         <div className="flex flex-col divide-y divide-border">
+          <div className="hidden grid-cols-[minmax(0,14rem)_auto_minmax(0,1fr)] gap-4 pb-1.5 text-xs text-muted-foreground sm:grid">
+            <span>Kind of change</span><span className="w-9 text-center">Allowed</span><span>Only these roles (optional)</span>
+          </div>
           {GOVERNANCE_REQUEST_ACTIONS.map(kind => {
             const rule = rules[kind] ?? {};
             const allowed = rule.allowed !== false;
@@ -278,8 +392,8 @@ function ProposalsSection({ draft, onChange, roleOptions, requestLabels }: Secti
                 <ToggleSwitch aria-label={`Allow ${kind}`} checked={allowed} onCheckedChange={next => setRule(kind, next, roles)} />
                 {allowed ? (
                   <MultiPicker ariaLabel={`Requester roles for ${kind}`} selected={roles} options={roleOptions} allowCustom
-                    placeholder="Any role" onChange={next => setRule(kind, allowed, next)} />
-                ) : <span className="text-xs text-muted-foreground">Refused</span>}
+                    placeholder="Any agent" onChange={next => setRule(kind, allowed, next)} />
+                ) : <span className="text-xs text-muted-foreground">Refused for everyone</span>}
               </div>
             );
           })}
@@ -296,47 +410,60 @@ function RecoverySection({ draft, onChange, agentOptions }: SectionProps) {
   const classes = recovery?.allowedFailureClasses === undefined
     ? [...GOVERNANCE_RECOVERY_FAILURE_CLASSES] : asStrings(recovery.allowedFailureClasses);
   return (
-    <Section title="Automatic recovery" enabled={!!recovery}
-      description="When a provider limit stops a task, retry it automatically after the limit resets, within these bounds. Off: native recovery limits apply."
-      note={recovery && !autonomy ? "These bounds are used in Policy autonomy mode." : undefined}
+    <Section title="Retry after a provider limit" enabled={!!recovery} toggleLabel="Use my own limits"
+      description="When an AI provider stops a task because its usage limit ran out, Paperclip waits until the limit resets and then retries the task once."
+      explain={[
+        "It never retries in a loop. It reads the reset time the provider reports, waits until then, and asks for one retry.",
+        "If the provider reports no reset time: a rate limit is retried after one hour; a used-up allowance waits for a person.",
+        `One task is retried at most ${GOVERNANCE_RECOVERY_MAX_ATTEMPTS} times in a row without a successful run. A reset more than 8 days away is never waited for.`,
+        "This built-in behaviour runs even with the switch off. The switch only adds your own, tighter limits on top, and they apply in Policy autonomy mode.",
+      ]}
+      note={recovery && !autonomy ? "Your limits below are saved, but they are only used in Policy autonomy mode. Until then the built-in behaviour applies." : undefined}
       onEnabledChange={on => onChange(withKey(draft, "recovery", on ? { graceSeconds: 120, dailyLimit: 5, minSpacingSeconds: 30 } : undefined))}>
       {recovery && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Wait after reset (seconds)" hint="0–900">
-            <NumberInput value={asNumber(recovery.graceSeconds)} min={0} max={900} onChange={value => set("graceSeconds", value ?? 0)} />
-          </Field>
-          <Field label="Retries per day" hint="Per UTC day, whole company (1–50)">
-            <NumberInput value={asNumber(recovery.dailyLimit)} min={1} max={50} onChange={value => set("dailyLimit", value ?? 1)} />
-          </Field>
-          <Field label="Gap between retries (seconds)" hint="0–300. Empty: no gap">
-            <NumberInput value={asNumber(recovery.minSpacingSeconds)} min={0} max={300} onChange={value => set("minSpacingSeconds", value)} />
-          </Field>
-          <Field label="Retries in a row per task" hint={`1–${GOVERNANCE_RECOVERY_MAX_ATTEMPTS}. Empty: native (${GOVERNANCE_RECOVERY_MAX_ATTEMPTS})`}>
-            <NumberInput value={asNumber(recovery.maxAttemptsPerIncident)} min={1} max={GOVERNANCE_RECOVERY_MAX_ATTEMPTS}
-              placeholder={String(GOVERNANCE_RECOVERY_MAX_ATTEMPTS)} onChange={value => set("maxAttemptsPerIncident", value)} />
-          </Field>
-          <Field label="Give up after (hours)" hint={`1–${GOVERNANCE_RECOVERY_MAX_AGE_HOURS}. Empty: native`}>
-            <NumberInput value={asNumber(recovery.maxRecoveryAgeHours)} min={1} max={GOVERNANCE_RECOVERY_MAX_AGE_HOURS}
-              onChange={value => set("maxRecoveryAgeHours", value)} />
-          </Field>
-          <Field label="Growing wait, up to (seconds)" hint={`Doubles the wait per attempt up to this cap (0–${GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS}). Empty: off`}>
-            <NumberInput value={asNumber(recovery.backoffCeilingSeconds)} min={0} max={GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS}
-              onChange={value => set("backoffCeilingSeconds", value)} />
-          </Field>
-          <Field label="Random extra wait (seconds)" hint={`0–${GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS}. Spreads retries apart. Empty: none`}>
-            <NumberInput value={asNumber(recovery.jitterSeconds)} min={0} max={GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS}
-              onChange={value => set("jitterSeconds", value)} />
-          </Field>
-          <Field group label="Retry these failures" className="sm:col-span-2" hint="At least one. Other failures are never retried automatically.">
-            <ChipGroup ariaLabel="Failure classes" options={GOVERNANCE_RECOVERY_FAILURE_CLASSES} selected={classes} minSelected={1}
-              labels={value => FAILURE_CLASS_LABELS[value]}
-              onChange={next => set("allowedFailureClasses", next.length === GOVERNANCE_RECOVERY_FAILURE_CLASSES.length ? undefined : next)} />
-          </Field>
-          <Field group label="Never retry these agents automatically" className="sm:col-span-3" hint="A person can still press Retry.">
-            <MultiPicker ariaLabel="Excluded agents" selected={asStrings(recovery.excludedAgentIds)} options={agentOptions}
-              placeholder="Add an agent…" onChange={next => set("excludedAgentIds", next.length ? next : undefined)} />
-          </Field>
-        </div>
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Extra wait after the reset (seconds)" hint="0–900. A safety margin before the retry. Example: 120 retries two minutes after the reset.">
+              <NumberInput value={asNumber(recovery.graceSeconds)} min={0} max={900} onChange={value => set("graceSeconds", value ?? 0)} />
+            </Field>
+            <Field label="Automatic retries per day" hint="1–50, for the whole company per day (UTC). Past it, tasks wait for a person.">
+              <NumberInput value={asNumber(recovery.dailyLimit)} min={1} max={50} onChange={value => set("dailyLimit", value ?? 1)} />
+            </Field>
+          </div>
+          <Fold label="More options">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Retries in a row per task" hint={`1–${GOVERNANCE_RECOVERY_MAX_ATTEMPTS}. Empty: ${GOVERNANCE_RECOVERY_MAX_ATTEMPTS}.`}>
+                <NumberInput value={asNumber(recovery.maxAttemptsPerIncident)} min={1} max={GOVERNANCE_RECOVERY_MAX_ATTEMPTS}
+                  placeholder={String(GOVERNANCE_RECOVERY_MAX_ATTEMPTS)} onChange={value => set("maxAttemptsPerIncident", value)} />
+              </Field>
+              <Field label="Give up after (hours)" hint={`1–${GOVERNANCE_RECOVERY_MAX_AGE_HOURS}. No retry for a failure older than this. Empty: built-in.`}>
+                <NumberInput value={asNumber(recovery.maxRecoveryAgeHours)} min={1} max={GOVERNANCE_RECOVERY_MAX_AGE_HOURS}
+                  onChange={value => set("maxRecoveryAgeHours", value)} />
+              </Field>
+              <Field label="Gap between two retries (seconds)" hint="0–300. Keeps several waiting tasks from restarting at the same moment. Empty: no gap.">
+                <NumberInput value={asNumber(recovery.minSpacingSeconds)} min={0} max={300} onChange={value => set("minSpacingSeconds", value)} />
+              </Field>
+              <Field label="Longer wait on each retry, up to (seconds)"
+                hint={`0–${GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS}. Doubles the extra wait on every retry of the same task, up to this. Empty: same wait every time.`}>
+                <NumberInput value={asNumber(recovery.backoffCeilingSeconds)} min={0} max={GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS}
+                  onChange={value => set("backoffCeilingSeconds", value)} />
+              </Field>
+              <Field label="Random extra wait, up to (seconds)" hint={`0–${GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS}. Spreads retries apart. Empty: none.`}>
+                <NumberInput value={asNumber(recovery.jitterSeconds)} min={0} max={GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS}
+                  onChange={value => set("jitterSeconds", value)} />
+              </Field>
+              <Field group label="Retry after these limits" hint="At least one. Other failures are never retried automatically.">
+                <ChipGroup ariaLabel="Failure classes" options={GOVERNANCE_RECOVERY_FAILURE_CLASSES} selected={classes} minSelected={1}
+                  labels={value => FAILURE_CLASS_LABELS[value]}
+                  onChange={next => set("allowedFailureClasses", next.length === GOVERNANCE_RECOVERY_FAILURE_CLASSES.length ? undefined : next)} />
+              </Field>
+              <Field group label="Never retry these agents automatically" className="sm:col-span-2" hint="You can still press Retry on their tasks yourself.">
+                <MultiPicker ariaLabel="Excluded agents" selected={asStrings(recovery.excludedAgentIds)} options={agentOptions}
+                  placeholder="Add an agent…" onChange={next => set("excludedAgentIds", next.length ? next : undefined)} />
+              </Field>
+            </div>
+          </Fold>
+        </>
       )}
     </Section>
   );
@@ -352,157 +479,236 @@ function ProtectionsSection({ draft, onChange, agentOptions, roleOptions }: Sect
     setCoverage(coverage.map((entry, position) => position === index ? withKey(entry, key, value) : entry));
   }
   return (
-    <Section title="Protections" description="Limits that hold whatever agents propose.">
-      <Field group label="Agents that can never be retired" hint="Governed retirement of these agents is refused.">
+    <Section title="Protections" description="Limits that hold whatever agents propose. All of them are optional."
+      explain={[
+        "Agents may propose to retire another agent. These rules refuse a retirement you would not want.",
+        "A job is any name you choose (for example \"Planning\" or \"Code review\"), with the agents that can do it. A retirement is refused when it would leave a job with no working agent.",
+      ]}>
+      <Field group label="Agents that can never be retired" hint="A proposal to retire one of them is refused.">
         <MultiPicker ariaLabel="Protected agents" selected={asStrings(draft.protectedAgentIds)} options={agentOptions}
           placeholder="Add an agent…" onChange={next => onChange(withKey(draft, "protectedAgentIds", next.length ? next : undefined))} />
       </Field>
-      <Field label="Shortest routine schedule (minutes)" hint="A governed schedule change may not run a routine more often (5–1440). Empty: 15." className="max-w-72">
-        <NumberInput value={asNumber(routines?.minScheduleIntervalMinutes)} min={5} max={1440} placeholder="15"
-          onChange={value => onChange(withKey(draft, "routines", value === undefined ? undefined : { minScheduleIntervalMinutes: value }))} />
-      </Field>
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-0.5">
-          <span className="text-sm font-medium">Must always be covered</span>
-          <span className="text-xs text-muted-foreground">
-            A retirement is refused when it would leave a job below with no other working agent. An agent covers a job when it is listed or has a listed role.
-          </span>
+          <span className="text-sm font-medium">Jobs that must always have an agent</span>
+          <span className="text-xs text-muted-foreground">Name the job and pick the agents that can do it. One of them must always stay working.</span>
         </div>
         {coverage.map((entry, index) => (
-          <div key={index} className="grid gap-2 rounded-md border border-border p-3 sm:grid-cols-[12rem_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-start">
-            <Field label="Job">
-              <input className={inputClass} value={typeof entry.label === "string" ? entry.label : ""} placeholder="Planning" maxLength={60}
-                onChange={event => setEntry(index, "label", event.target.value)} />
-            </Field>
-            <Field group label="Agents">
-              <MultiPicker ariaLabel={`Agents covering ${String(entry.label ?? "")}`} selected={asStrings(entry.agentIds)} options={agentOptions}
-                placeholder="Add an agent…" onChange={next => setEntry(index, "agentIds", next.length ? next : undefined)} />
-            </Field>
-            <Field group label="Roles">
-              <MultiPicker ariaLabel={`Roles covering ${String(entry.label ?? "")}`} selected={asStrings(entry.roles)} options={roleOptions}
-                allowCustom placeholder="Add a role…" onChange={next => setEntry(index, "roles", next.length ? next : undefined)} />
-            </Field>
-            <Button type="button" size="sm" variant="ghost" className="sm:mt-6" aria-label="Remove coverage rule"
-              onClick={() => setCoverage(coverage.filter((_, position) => position !== index))}>
-              <X className="h-4 w-4" />
-            </Button>
+          <div key={index} className="flex flex-col gap-2 rounded-md border border-border p-3">
+            <div className="grid gap-2 sm:grid-cols-[12rem_minmax(0,1fr)_auto] sm:items-start">
+              <Field label="Job">
+                <input className={inputClass} value={typeof entry.label === "string" ? entry.label : ""} placeholder="Planning" maxLength={60}
+                  onChange={event => setEntry(index, "label", event.target.value)} />
+              </Field>
+              <Field group label="Agents that can do it">
+                <MultiPicker ariaLabel={`Agents covering ${String(entry.label ?? "")}`} selected={asStrings(entry.agentIds)} options={agentOptions}
+                  placeholder="Add an agent…" onChange={next => setEntry(index, "agentIds", next.length ? next : undefined)} />
+              </Field>
+              <Button type="button" size="sm" variant="ghost" className="sm:mt-6" aria-label="Remove this job"
+                onClick={() => setCoverage(coverage.filter((_, position) => position !== index))}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <Fold label={asStrings(entry.roles).length ? `Also by role label (${asStrings(entry.roles).length})` : "Also by role label"}>
+              <Field group label="Role labels" hint="Optional. Every agent that carries one of these role labels also counts for this job, including agents added later.">
+                <MultiPicker ariaLabel={`Roles covering ${String(entry.label ?? "")}`} selected={asStrings(entry.roles)} options={roleOptions}
+                  placeholder="Add a role…" onChange={next => setEntry(index, "roles", next.length ? next : undefined)} />
+              </Field>
+            </Fold>
           </div>
         ))}
         <Button type="button" size="sm" variant="outline" className="w-fit"
           onClick={() => setCoverage([...coverage, { label: "" }])}>
-          <Plus className="h-3.5 w-3.5" /> Add a job to cover
+          <Plus className="h-3.5 w-3.5" /> Add a job
         </Button>
       </div>
+      <Fold label="More options">
+        <Field label="Shortest routine schedule (minutes)" className="max-w-80"
+          hint="5–1440. An agent may not propose running a routine more often than this. Empty: 15.">
+          <NumberInput value={asNumber(routines?.minScheduleIntervalMinutes)} min={5} max={1440} placeholder="15"
+            onChange={value => onChange(withKey(draft, "routines", value === undefined ? undefined : { minScheduleIntervalMinutes: value }))} />
+        </Field>
+      </Fold>
     </Section>
   );
 }
 
-function ModelRow({ companyId, adapterTypes, entry, onChange, onRemove }: {
-  companyId: string; adapterTypes: string[]; entry: Draft; onChange: (next: Draft) => void; onRemove: () => void;
-}) {
-  const listId = useId();
-  const adapterType = typeof entry.adapterType === "string" ? entry.adapterType : "";
-  const models = useQuery({
-    queryKey: ["governance-builder", companyId, "adapter-models", adapterType],
-    queryFn: () => agentsApi.adapterModels(companyId, adapterType),
-    enabled: !!adapterType,
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-  return (
-    <div className="grid gap-2 sm:grid-cols-[14rem_minmax(0,1fr)_auto] sm:items-end">
-      <Field label="Adapter">
-        <select className={inputClass} value={adapterType} onChange={event => onChange(withKey(entry, "adapterType", event.target.value))}>
-          <option value="">Choose…</option>
-          {[...new Set([...adapterTypes, ...(adapterType ? [adapterType] : [])])].map(type => (
-            <option key={type} value={type}>{ADAPTER_LABELS[type] ?? type}</option>
-          ))}
-        </select>
-      </Field>
-      <Field label="Model">
-        <input className={inputClass} list={listId} value={typeof entry.model === "string" ? entry.model : ""} placeholder="Model id"
-          onChange={event => onChange(withKey(entry, "model", event.target.value))} />
-        <datalist id={listId}>
-          {(models.data ?? []).map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
-        </datalist>
-      </Field>
-      <Button type="button" size="sm" variant="ghost" aria-label="Remove model" onClick={onRemove}><X className="h-4 w-4" /></Button>
-    </div>
-  );
-}
+const OTHER_RUNNER_KEY = `${RUNNER}:?`;
 
-function ModelsSection({ draft, onChange, companyId, adapterTypes }: SectionProps & { companyId: string; adapterTypes: string[] }) {
+function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & { companyId: string; runtimes: Runtime[] }) {
   const experiments = asObject(draft.experiments);
-  const models = Array.isArray(experiments?.allowedModels) ? experiments.allowedModels.map(entry => asObject(entry) ?? {}) : [];
+  const [opened, setOpened] = useState<string[]>([]);
+  const entries = Array.isArray(experiments?.allowedModels) ? experiments.allowedModels.map(entry => asObject(entry) ?? {}) : [];
   const skills = useQuery({
     queryKey: queryKeys.companySkills.list(companyId), queryFn: () => companySkillsApi.list(companyId), enabled: !!experiments,
   });
   const skillOptions = (skills.data ?? []).map(skill => ({ value: skill.key, label: skill.name }));
   const set = (key: string, value: unknown) => experiments && onChange(withKey(draft, "experiments", withKey(experiments, key, value)));
+
+  // Runtimes with a card: used by agents, holding a stored model, or opened by hand.
+  const storedTypes = new Set(entries.map(entry => entry.adapterType).filter((type): type is string => typeof type === "string"));
+  const shown = runtimes.filter(runtime => runtime.agents > 0 || opened.includes(runtime.key)
+    || (runtime.adapterType !== RUNNER && storedTypes.has(runtime.adapterType)));
+  const lists = useQueries({
+    queries: (experiments ? runtimes.filter(runtime => runtime.adapterType === RUNNER || shown.includes(runtime)) : []).map(runtime => ({
+      queryKey: ["governance-builder", companyId, "adapter-models", runtime.key],
+      queryFn: () => agentsApi.adapterModels(companyId, runtime.adapterType,
+        runtime.provider ? { provider: runtime.provider, acpxAgent: runtime.acpxAgent } : undefined),
+      staleTime: 5 * 60_000, retry: false,
+      select: (models: { id: string; label: string }[]) => ({ key: runtime.key, models }),
+    })),
+  });
+  const modelsOf = (key: string) => lists.find(list => list.data?.key === key)?.data?.models ?? [];
+  // A stored Runner model belongs to the runtime whose native list offers it; the catalog itself keeps no provider.
+  const runnerRuntimes = runtimes.filter(runtime => runtime.adapterType === RUNNER);
+  const runtimeOfRunnerModel = (model: unknown) =>
+    runnerRuntimes.find(runtime => modelsOf(runtime.key).some(item => item.id === model))?.key ?? OTHER_RUNNER_KEY;
+  const selectedOf = (runtime: { key: string; adapterType: string }) => entries
+    .filter(entry => entry.adapterType === runtime.adapterType
+      && (runtime.adapterType !== RUNNER || runtimeOfRunnerModel(entry.model) === runtime.key))
+    .map(entry => String(entry.model ?? ""));
+  function setModels(runtime: { key: string; adapterType: string }, next: string[]) {
+    const kept = entries.filter(entry => !(entry.adapterType === runtime.adapterType
+      && (runtime.adapterType !== RUNNER || runtimeOfRunnerModel(entry.model) === runtime.key)));
+    const added = next.filter(model => !kept.some(entry => entry.adapterType === runtime.adapterType && entry.model === model))
+      .map(model => ({ adapterType: runtime.adapterType, model }));
+    set("allowedModels", [...kept, ...added]);
+  }
+  const cards: Runtime[] = [
+    ...shown.filter(runtime => runtime.adapterType !== RUNNER || runtime.agents > 0 || opened.includes(runtime.key) || selectedOf(runtime).length > 0),
+    ...runnerRuntimes.filter(runtime => !shown.includes(runtime) && selectedOf(runtime).length > 0),
+  ];
+  const unplaced = selectedOf({ key: OTHER_RUNNER_KEY, adapterType: RUNNER });
+  const unknownTypes = [...storedTypes].filter(type => type !== RUNNER && !runtimes.some(runtime => runtime.adapterType === type));
+  const addable = runtimes.filter(runtime => !cards.includes(runtime));
+
   return (
     <Section title="Allowed models and skills" enabled={!!experiments}
-      description="The only models and skills experiments, model changes, skill changes and new hires may use. Off: those proposals are refused."
+      description="Your whitelist. When an agent proposes a model change, a skill change, an experiment or a new hire, it may only pick from here."
+      explain={[
+        "Listing a model or a skill here gives it to no one. It only makes it something agents are allowed to propose; you still approve the proposal.",
+        "Models are grouped by how an agent runs: for example \"Runner · Claude\" is the list for your agents that run on Claude. Add the models you are happy to see used there.",
+        "Switched off, every proposal of these kinds is refused.",
+      ]}
       onEnabledChange={on => onChange(withKey(draft, "experiments", on ? { allowedModels: [], allowedSkillKeys: [] } : undefined))}>
       {experiments && (
         <>
           <div className="flex flex-col gap-2">
             <span className="text-sm font-medium">Models</span>
-            {models.length === 0 && <span className="text-xs text-muted-foreground">No models yet: no model can be switched to.</span>}
-            {models.map((entry, index) => (
-              <ModelRow key={index} companyId={companyId} adapterTypes={adapterTypes} entry={entry}
-                onChange={next => set("allowedModels", models.map((item, position) => position === index ? next : item))}
-                onRemove={() => set("allowedModels", models.filter((_, position) => position !== index))} />
+            {entries.length === 0 && (
+              <span className="text-xs text-muted-foreground">No model is allowed yet, so agents cannot propose a model or a hire.</span>
+            )}
+            {cards.map(runtime => (
+              <div key={runtime.key} className="flex flex-col gap-1.5 rounded-md border border-border p-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <span className="text-sm font-medium">{runtime.label}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {runtime.agents > 0 ? `${runtime.agents} ${runtime.agents === 1 ? "agent runs" : "agents run"} on it` : "No agent runs on it yet"}
+                    {runtime.hireable ? " · new hires can use it" : ""}
+                  </span>
+                </div>
+                <MultiPicker ariaLabel={`Allowed models for ${runtime.label}`} selected={selectedOf(runtime)} allowCustom
+                  options={modelsOf(runtime.key).map(model => ({ value: model.id, label: model.label || model.id }))}
+                  placeholder="Pick or type a model…" onChange={next => setModels(runtime, next)} />
+              </div>
             ))}
-            <Button type="button" size="sm" variant="outline" className="w-fit"
-              onClick={() => set("allowedModels", [...models, { adapterType: adapterTypes[0] ?? "", model: "" }])}>
-              <Plus className="h-3.5 w-3.5" /> Add a model
-            </Button>
+            {unplaced.length > 0 && (
+              <div className="flex flex-col gap-1.5 rounded-md border border-dashed border-border p-3">
+                <span className="text-sm font-medium">Runner · other models</span>
+                <span className="text-xs text-muted-foreground">Not in the model list of any Runner provider above. Check the spelling, or remove them.</span>
+                <MultiPicker ariaLabel="Other Runner models" selected={unplaced} options={[]} allowCustom placeholder="Type a model…"
+                  onChange={next => setModels({ key: OTHER_RUNNER_KEY, adapterType: RUNNER }, next)} />
+              </div>
+            )}
+            {unknownTypes.map(type => (
+              <div key={type} className="flex flex-col gap-1.5 rounded-md border border-dashed border-border p-3">
+                <span className="text-sm font-medium">{type}</span>
+                <span className="text-xs text-muted-foreground">This adapter is not enabled in Paperclip right now.</span>
+                <MultiPicker ariaLabel={`Allowed models for ${type}`} selected={selectedOf({ key: type, adapterType: type })} options={[]} allowCustom
+                  placeholder="Type a model…" onChange={next => setModels({ key: type, adapterType: type }, next)} />
+              </div>
+            ))}
+            {addable.length > 0 && (
+              <select className={cn(inputClass, "max-w-80")} value="" aria-label="Add models for another runtime"
+                onChange={event => event.target.value && setOpened([...opened, event.target.value])}>
+                <option value="">Add models for another runtime…</option>
+                {addable.map(runtime => <option key={runtime.key} value={runtime.key}>{runtime.label}</option>)}
+              </select>
+            )}
           </div>
-          <Field group label="Skills">
+          <Field group label="Skills" hint="Company skills agents may propose to add to an agent or give to a new hire.">
             <MultiPicker ariaLabel="Allowed skills" selected={asStrings(experiments.allowedSkillKeys)} options={skillOptions} allowCustom
               placeholder={skills.isPending ? "Loading skills…" : "Add a skill…"} onChange={next => set("allowedSkillKeys", next)} />
           </Field>
-          <Field label="Experiments at the same time" hint={`1–${GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT}. Empty: 1`} className="max-w-56">
-            <NumberInput value={asNumber(experiments.maxConcurrent)} min={1} max={GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT} placeholder="1"
-              onChange={value => set("maxConcurrent", value)} />
-          </Field>
+          <Fold label="More options">
+            <Field label="Experiments at the same time" className="max-w-80"
+              hint={`1–${GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT}. An experiment tries a model or skill on one agent for a while and compares the results. Empty: 1.`}>
+              <NumberInput value={asNumber(experiments.maxConcurrent)} min={1} max={GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT} placeholder="1"
+                onChange={value => set("maxConcurrent", value)} />
+            </Field>
+          </Fold>
         </>
       )}
     </Section>
   );
 }
 
-function HiringSection({ draft, onChange }: SectionProps) {
+function HiringSection({ draft, onChange, runtimes }: SectionProps & { runtimes: Runtime[] }) {
   const hire = asObject(draft.hire);
   const set = (key: string, value: unknown) => hire && onChange(withKey(draft, "hire", withKey(hire, key, value)));
+  const types = hireAdapterTypes(draft);
+  const usable = runtimes.filter(runtime => runtime.hireable && types.includes(runtime.adapterType as (typeof types)[number]));
+  const roles = asStrings(hire?.allowedRoles);
   return (
     <Section title="Hiring new agents" enabled={!!hire}
-      description="Lets agents propose hiring a bounded worker. Each hire still needs your approval and uses the allowed models and skills above."
-      note={hire && !asObject(draft.experiments) ? "Hiring also needs Allowed models and skills to be on." : undefined}
+      description="Lets agents propose a new worker agent. You approve every hire; nothing is created without you."
+      explain={[
+        "The agent names the worker, its job, how it runs and its model. The model and skills must be in your allowed list above.",
+        "The worker need not run like the agent that proposes it: an agent on Claude may propose a worker on Codex, as long as you allowed a Codex model.",
+        "A worker on the Paperclip Runner takes its settings and account from an agent of yours that already runs the same way. For a provider none of your agents use yet, create the first agent yourself.",
+        "A new worker cannot hire others and does not wake up on its own; it works when it is given a task.",
+      ]}
+      note={!hire ? undefined : !asObject(draft.experiments) ? "Hiring needs \"Allowed models and skills\" to be on."
+        : types.length === 0 ? "No allowed model can be used for a hire yet. Add a model above for a runtime marked \"new hires can use it\"." : undefined}
       onEnabledChange={on => onChange(withKey(draft, "hire", on
-        ? { maxActiveGovernedWorkers: 1, maxMonthlyBudgetCents: 5000, allowedAdapterTypes: ["claude_local"], allowedRoles: ["engineer"] }
+        ? { maxActiveGovernedWorkers: 1, maxMonthlyBudgetCents: 5000, allowedAdapterTypes: hireAdapterTypes(draft), allowedRoles: ["general"] }
         : undefined))}>
       {hire && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Hired workers at once" hint="0–50. 0 turns hiring off">
-            <NumberInput value={asNumber(hire.maxActiveGovernedWorkers)} min={0} max={50} onChange={value => set("maxActiveGovernedWorkers", value ?? 0)} />
-          </Field>
-          <Field label="Monthly budget per hire ($)" hint="Largest budget one hire may carry">
-            <NumberInput value={asNumber(hire.maxMonthlyBudgetCents)} min={100} max={100_000_00} scale={100}
-              onChange={value => set("maxMonthlyBudgetCents", value)} />
-          </Field>
-          <Field label="Hires per day" hint="1–10. Empty: 1">
-            <NumberInput value={asNumber(hire.maxHiresPerDay)} min={1} max={10} placeholder="1" onChange={value => set("maxHiresPerDay", value)} />
-          </Field>
-          <Field group label="Adapters" className="sm:col-span-3">
-            <ChipGroup ariaLabel="Hire adapters" options={GOVERNANCE_HIRE_ADAPTER_TYPES} selected={asStrings(hire.allowedAdapterTypes)}
-              labels={value => ADAPTER_LABELS[value] ?? value} onChange={next => set("allowedAdapterTypes", next)} />
-          </Field>
-          <Field group label="Roles" className="sm:col-span-3">
-            <ChipGroup ariaLabel="Hire roles" options={GOVERNANCE_HIRE_ROLES} selected={asStrings(hire.allowedRoles)}
-              labels={roleLabel} onChange={next => set("allowedRoles", next)} />
-          </Field>
-        </div>
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Hired workers at once" hint="0–50. Workers hired this way that may exist at the same time. 0 turns hiring off.">
+              <NumberInput value={asNumber(hire.maxActiveGovernedWorkers)} min={0} max={50} onChange={value => set("maxActiveGovernedWorkers", value ?? 0)} />
+            </Field>
+            <Field label="Hires per day" hint="1–10. Empty: 1.">
+              <NumberInput value={asNumber(hire.maxHiresPerDay)} min={1} max={10} placeholder="1" onChange={value => set("maxHiresPerDay", value)} />
+            </Field>
+            <Field label="Highest monthly budget per worker ($)"
+              hint="The agent asks for a budget up to this. The worker stops for the month when its spending reaches it.">
+              <NumberInput value={asNumber(hire.maxMonthlyBudgetCents)} min={100} max={100_000_00} scale={100}
+                onChange={value => set("maxMonthlyBudgetCents", value)} />
+            </Field>
+          </div>
+          <p className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+            Spending is counted at API prices. Work done on a subscription account is recorded as $0, so the budget does not stop a
+            worker that runs on a subscription. There, "Hired workers at once" is the limit that counts.
+          </p>
+          <div className="flex flex-col gap-1 text-sm">
+            <span className="font-medium">A new worker can run on</span>
+            {usable.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {usable.map(runtime => <span key={runtime.key} className="rounded-full bg-muted px-2.5 py-1 text-xs">{runtime.label}</span>)}
+              </div>
+            ) : <span className="text-xs text-muted-foreground">Nothing yet.</span>}
+            <span className="text-xs text-muted-foreground">This follows the models you allowed above; there is nothing to pick here.</span>
+          </div>
+          <Fold label="More options">
+            <Field group label="Role labels a worker may carry"
+              hint={"A role is only a label on the agent; apart from CEO it changes nothing about what the agent can do. \"General\" fits any worker: its job is described in its title. Add others only if you use role labels in your rules."}>
+              <ChipGroup ariaLabel="Hire roles" options={GOVERNANCE_HIRE_ROLES} selected={roles} minSelected={1}
+                labels={roleLabel} onChange={next => set("allowedRoles", next)} />
+            </Field>
+          </Fold>
+        </>
       )}
     </Section>
   );
@@ -515,16 +721,23 @@ function MeasurementSection({ draft, onChange }: SectionProps) {
     onChange(withKey(draft, "evolution", Object.keys(next).length ? next : undefined));
   };
   return (
-    <Section title="Measuring results" description="How history and recommendations judge whether a change helped. Read-only effect.">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Smallest sample (runs)" hint="5–1000. Fewer runs reads as not enough data. Empty: default">
-          <NumberInput value={asNumber(evolution.minSample)} min={5} max={1000} onChange={value => set("minSample", value)} />
-        </Field>
-        <Field label="Window each side (days)" hint="1–30. Empty: 7">
-          <NumberInput value={asNumber(evolution.measurementWindowDays)} min={1} max={30} placeholder="7"
-            onChange={value => set("measurementWindowDays", value)} />
-        </Field>
-      </div>
+    <Section title="Judging whether a change helped"
+      description="After a change (a new model, a new skill, a new schedule), Paperclip compares the agent's results before and after. These two numbers set how. They only affect reports and recommendations; nothing is changed because of them."
+      explain={[
+        "Example with the defaults: an agent gets a new model. Paperclip compares its 7 days before with its 7 days after.",
+        "If either side has fewer than 10 finished runs, the report says \"not enough data\" instead of guessing.",
+      ]}>
+      <Fold label="Change the defaults">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Runs needed on each side" hint="5–1000. With fewer, the result reads as not enough data. Empty: 10.">
+            <NumberInput value={asNumber(evolution.minSample)} min={5} max={1000} placeholder="10" onChange={value => set("minSample", value)} />
+          </Field>
+          <Field label="Days compared on each side" hint="1–30. Empty: 7.">
+            <NumberInput value={asNumber(evolution.measurementWindowDays)} min={1} max={30} placeholder="7"
+              onChange={value => set("measurementWindowDays", value)} />
+          </Field>
+        </div>
+      </Fold>
     </Section>
   );
 }
@@ -535,6 +748,9 @@ export function GovernancePolicyBuilder({ companyId, draft, onChange, requestLab
   companyId: string; draft: Draft | null; onChange: (next: Draft) => void; requestLabels: Record<GovernanceRequest["action"], string>;
 }) {
   const agents = useQuery({ queryKey: queryKeys.agents.list(companyId), queryFn: () => agentsApi.list(companyId) });
+  const adapters = useQuery({
+    queryKey: ["governance-builder", companyId, "adapters"], queryFn: () => adaptersApi.list({ companyId }), staleTime: 5 * 60_000, retry: false,
+  });
   if (!draft) {
     return (
       <p role="alert" className="rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
@@ -546,16 +762,16 @@ export function GovernancePolicyBuilder({ companyId, draft, onChange, requestLab
   const agentOptions = liveAgents.map(agent => ({ value: agent.id, label: `${agent.name} · ${roleLabel(agent.role)}` }));
   const roleOptions = [...new Set<string>([...AGENT_ROLES, ...liveAgents.map(agent => agent.role)])]
     .map(role => ({ value: role, label: roleLabel(role) }));
-  const adapterTypes = [...new Set(liveAgents.map(agent => agent.adapterType as string))];
-  const props: SectionProps = { draft, onChange, agentOptions, roleOptions };
+  const runtimes = buildRuntimes(liveAgents.filter(agent => agent.status !== "pending_approval"), adapters.data ?? []);
+  const props: SectionProps = { draft, onChange: next => onChange(syncHireAdapters(draft, next)), agentOptions, roleOptions };
   return (
     <div className="flex flex-col gap-3" aria-label="Policy builder">
-      <AutomaticActionsSection {...props} />
       <ProposalsSection {...props} requestLabels={requestLabels} />
-      <RecoverySection {...props} />
+      <AutomaticActionsSection {...props} />
+      <ModelsSection {...props} companyId={companyId} runtimes={runtimes} />
+      <HiringSection {...props} runtimes={runtimes} />
       <ProtectionsSection {...props} />
-      <ModelsSection {...props} companyId={companyId} adapterTypes={adapterTypes} />
-      <HiringSection {...props} />
+      <RecoverySection {...props} />
       <MeasurementSection {...props} />
     </div>
   );

@@ -353,6 +353,51 @@ describe("governance phase 5B: bounded worker creation through the native hire f
     }
   });
 
+  it("hires a Runner worker on a runtime another working agent already uses, and refuses runtimes nobody uses", async () => {
+    const f = await seed();
+    const discovered = "claude-governance-runner-1";
+    const server: Server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: discovered, display_name: "Discovered" }] }));
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const saved = { key: process.env.ANTHROPIC_API_KEY, base: process.env.ANTHROPIC_BASE_URL };
+    process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await setPolicy(f, { experiments: { allowedModels: [{ adapterType: "paperclip_runner", model: discovered }], allowedSkillKeys: [SKILL] },
+        hire: { ...hire, allowedAdapterTypes: ["paperclip_runner"] } });
+      const runnerHire = (overrides: Record<string, unknown> = {}) =>
+        hireInput(f, { adapterType: "paperclip_runner", provider: "acpx", acpxAgent: "claude", model: discovered, ...overrides });
+      process.env.ANTHROPIC_API_KEY = `test-${randomUUID()}`;
+      // A Runner hire names a supported runtime, and a working agent of the company must already use it.
+      expect(code(await submit(f, f.manager.id, runnerHire({ provider: undefined, acpxAgent: undefined }), 422))).toBe("governance_hire_runtime_unsupported");
+      expect(code(await submit(f, f.manager.id, runnerHire({ provider: "aws_agentcore", acpxAgent: undefined }), 422))).toBe("governance_hire_runtime_unsupported");
+      expect(code(await submit(f, f.manager.id, runnerHire(), 422))).toBe("governance_hire_runtime_unavailable");
+      // The proposer runs elsewhere (process): the runtime only has to be in use by some working agent.
+      await db.insert(agents).values({ companyId: f.companyId, name: "Claude Runner", status: "idle", adapterType: "paperclip_runner",
+        adapterConfig: { provider: "acpx", acpxAgent: "claude", model: "claude-source-model", acpxPermissionMode: "approve-reads",
+          instructionsFilePath: "/never/inherited.md" },
+        runtimeConfig: { heartbeat: { enabled: false, intervalSec: 0 } } });
+      expect(code(await submit(f, f.manager.id, runnerHire({ provider: "codex", acpxAgent: undefined }), 422))).not.toBe("governance_hire_runtime_unsupported");
+      const submitted = await submit(f, f.manager.id, runnerHire());
+      expect(submitted.params).toMatchObject({ adapterType: "paperclip_runner", provider: "acpx", acpxAgent: "claude", model: discovered });
+      await expectStatus(f.ownerApi.post(`/approvals/${submitted.approvalId}/approve`).send({}), 200);
+      const applied = await expectStatus(f.ownerApi.post(`${f.base}/requests/${submitted.id}/apply`), 200);
+      expect(applied).toMatchObject({ state: "succeeded" });
+      const created = (await agentRow(applied.result.agentId))!;
+      expect(created).toMatchObject({ adapterType: "paperclip_runner", status: "pending_approval", budgetMonthlyCents: 2500 });
+      // The source's inheritable runner settings follow; its instructions path and everything else stay behind.
+      expect(created.adapterConfig).toMatchObject({ provider: "acpx", acpxAgent: "claude", model: discovered, acpxPermissionMode: "approve-reads" });
+      expect(created.adapterConfig).not.toHaveProperty("instructionsFilePath");
+      expect((created.permissions as Record<string, unknown>).canCreateAgents).toBe(false);
+    } finally {
+      for (const [name, value] of [["ANTHROPIC_API_KEY", saved.key], ["ANTHROPIC_BASE_URL", saved.base]] as const) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
   it("refuses budget 0 or over the cap, and roles, adapters, models, skills and managers outside the catalog", async () => {
     const f = await seed();
     await setPolicy(f);
