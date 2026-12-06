@@ -72,7 +72,7 @@ async function hireAgent(board: APIRequestContext, companyId: string, name: stri
 /** Opens one tab of the AI Governance page and returns the page (its panels are found by their region names). */
 async function openGovernance(page: Page, company: Company, tab: string): Promise<Page> {
   await page.goto(`${BASE_URL}/${company.issuePrefix}/governance${tab === "overview" ? "" : `?tab=${tab}`}`);
-  await expect(page.getByRole("heading", { name: "AI Governance", level: 1 })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator("#main-content").getByRole("heading", { name: "AI Governance", level: 1 })).toBeVisible({ timeout: 30_000 });
   return page;
 }
 
@@ -118,8 +118,7 @@ test.describe("AI governance owner controls", () => {
       await section.getByLabel("Governance mode").selectOption("approval");
       await expect(section.getByText("Revision 1", { exact: true }).first()).toBeVisible();
       expect((await policy()).policy).toMatchObject({ mode: "approval", emergencyStop: false });
-      // Turning governance on adds the AI Governance entry to the sidebar and a link from settings.
-      await expect(page.getByRole("link", { name: "AI Governance", exact: true })).toBeVisible();
+      // Turning governance on adds a link from settings to the AI Governance page.
       await expect(section.getByRole("link", { name: /Open AI Governance/ })).toBeVisible();
     });
 
@@ -133,7 +132,10 @@ test.describe("AI governance owner controls", () => {
     });
 
     await test.step("policy preview then save", async () => {
-      await page.getByRole("link", { name: "AI Governance", exact: true }).click();
+      // Settings has its own sidebar; the app sidebar on the AI Governance page carries the entry.
+      await page.getByRole("region", { name: "AI governance" }).getByRole("link", { name: /Open AI Governance/ }).click();
+      await expect(page.locator("#main-content").getByRole("heading", { name: "AI Governance", level: 1 })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("link", { name: "AI Governance", exact: true })).toBeVisible();
       await openGovernance(page, company, "policy");
       const section = page;
       // The policy builder edits the same draft as the advanced JSON editor.
@@ -314,8 +316,7 @@ test.describe("AI governance owner controls", () => {
     // Disabled: no governed panels, requests or recovery are shown.
     await expect(section.getByRole("heading", { name: "Governance requests" })).toHaveCount(0);
     await expect(section.getByRole("heading", { name: "Runtime recovery" })).toHaveCount(0);
-    // Disabled: no AI Governance entry in the sidebar; settings offers the setup link instead.
-    await expect(page.getByRole("link", { name: "AI Governance", exact: true })).toHaveCount(0);
+    // Disabled: settings offers the setup link instead of the page link.
     await expect(section.getByRole("link", { name: /Set up AI Governance/ })).toBeVisible();
 
     const companyUrl = `${BASE_URL}/api/companies/${company.id}`;
@@ -334,5 +335,11 @@ test.describe("AI governance owner controls", () => {
 
     // Native saves never create a governance revision.
     expect(await json(await board.get(`${companyUrl}/governance`), "GET governance")).toMatchObject({ revision: 0, policy: { mode: "disabled" } });
+
+    // The setup link opens the page in its off state, and the app sidebar has no AI Governance entry.
+    await section.getByRole("link", { name: /Set up AI Governance/ }).click();
+    await expect(page.getByText("Governance is off").first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("link", { name: "Inbox" }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "AI Governance", exact: true })).toHaveCount(0);
   });
 });
