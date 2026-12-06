@@ -26,11 +26,89 @@ export const GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS = 300;
 export const GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS = 3600;
 export const GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT = 3;
 
+/**
+ * Runner profiles governance works with (model changes, experiments and hires), with the native adapter whose model
+ * list verifies a model (the native models route mapping). Other providers and ACP harnesses have route-only
+ * catalogs or checks and are refused.
+ */
+export const GOVERNANCE_HIRE_RUNNER_PROFILES = [
+  { provider: "acpx", acpxAgent: "claude", modelAdapterType: "claude_local", label: "Claude" },
+  { provider: "acpx", acpxAgent: "grok", modelAdapterType: "grok_local", label: "Grok" },
+  { provider: "codex", acpxAgent: null, modelAdapterType: "codex_local", label: "Codex" },
+  { provider: "opencode", acpxAgent: null, modelAdapterType: "opencode_local", label: "OpenCode" },
+] as const;
+export type GovernanceHireRunnerProfile = (typeof GOVERNANCE_HIRE_RUNNER_PROFILES)[number];
+/** The governed runner profile for a provider and ACP harness, or null when governance cannot hire into it. */
+export function governanceHireRunnerProfile(provider: unknown, acpxAgent: unknown): GovernanceHireRunnerProfile | null {
+  return GOVERNANCE_HIRE_RUNNER_PROFILES.find(profile => profile.provider === provider
+    && (profile.acpxAgent === null || profile.acpxAgent === (acpxAgent ?? "claude"))) ?? null;
+}
+
+/** Native adapters whose configured model governance may change or experiment with (not a Runner provider). */
+export const GOVERNANCE_MODEL_ADAPTER_TYPES = ["claude_local", "codex_local", "gemini_local"] as const;
+
+/**
+ * How an agent runs, as far as governance and the model catalog care: a native adapter, or one provider inside the
+ * Paperclip Runner adapter. Every governed model decision (agent_set_model, experiment_start, worker_hire) names
+ * one, and the same rules judge a model for it: owner catalog, native model list, AI connection.
+ */
+export interface GovernanceModelRuntime {
+  adapterType: string;
+  /** Runner provider and ACP harness; both null for a native adapter. */
+  provider: string | null;
+  acpxAgent: string | null;
+  /** The native adapter whose model list offers this runtime's models. */
+  modelAdapterType: string;
+}
+
+/** The governed runtime of an adapter type and adapter configuration, or null when governance does not handle it. */
+export function governanceModelRuntime(adapterType: unknown, adapterConfig: unknown): GovernanceModelRuntime | null {
+  if (adapterType === "paperclip_runner") {
+    const config = adapterConfig && typeof adapterConfig === "object" ? adapterConfig as Record<string, unknown> : {};
+    const profile = governanceHireRunnerProfile(config.provider, config.acpxAgent);
+    return profile ? { adapterType, provider: profile.provider, acpxAgent: profile.acpxAgent, modelAdapterType: profile.modelAdapterType } : null;
+  }
+  return typeof adapterType === "string" && (GOVERNANCE_MODEL_ADAPTER_TYPES as readonly string[]).includes(adapterType)
+    ? { adapterType, provider: null, acpxAgent: null, modelAdapterType: adapterType } : null;
+}
+
 /** One owner-approved model: experiments may switch an agent of this adapter type to this model only. */
 export const governanceExperimentModelSchema = z.object({
   adapterType: z.string().trim().min(1).max(64),
   model: z.string().trim().min(1).max(200),
-}).strict();
+  /**
+   * paperclip_runner entries only: the Runner provider (and ACP harness) the model is allowed for. Absent on a
+   * Runner entry (catalogs saved before runtimes): allowed for every Runner runtime whose native list offers it.
+   */
+  provider: z.string().trim().min(1).max(64).optional(),
+  acpxAgent: z.string().trim().min(1).max(64).optional(),
+}).strict().superRefine((entry, ctx) => {
+  if (entry.provider !== undefined && entry.adapterType !== "paperclip_runner")
+    ctx.addIssue({ code: "custom", path: ["provider"], message: "Only a paperclip_runner entry names a provider." });
+  if (entry.acpxAgent !== undefined && entry.provider === undefined)
+    ctx.addIssue({ code: "custom", path: ["acpxAgent"], message: "acpxAgent needs a provider." });
+});
+export type GovernanceCatalogModel = z.infer<typeof governanceExperimentModelSchema>;
+
+/** Identity of one catalog entry: adapter type, Runner runtime (when named) and model. */
+export function governanceCatalogModelKey(entry: { adapterType: string; model: string; provider?: string | null; acpxAgent?: string | null }) {
+  return [entry.adapterType, entry.provider ?? "", entry.acpxAgent ?? "", entry.model].join("\u0000");
+}
+
+/** True when a catalog entry covers this runtime: same adapter type and, when the entry names a Runner runtime, that one. */
+export function governanceCatalogEntryCoversRuntime(entry: GovernanceCatalogModel,
+  runtime: Pick<GovernanceModelRuntime, "adapterType" | "provider" | "acpxAgent">) {
+  if (entry.adapterType !== runtime.adapterType) return false;
+  if (entry.provider === undefined) return true;
+  const named = governanceHireRunnerProfile(entry.provider, entry.acpxAgent);
+  return named !== null && named.provider === runtime.provider && named.acpxAgent === runtime.acpxAgent;
+}
+
+/** True when the owner catalog allows this model for this runtime. */
+export function governanceCatalogAllowsModel(models: readonly GovernanceCatalogModel[],
+  runtime: Pick<GovernanceModelRuntime, "adapterType" | "provider" | "acpxAgent">, model: unknown) {
+  return models.some(entry => entry.model === model && governanceCatalogEntryCoversRuntime(entry, runtime));
+}
 
 /**
  * Owner catalog for governed experiments. Without it every experiment_start is
@@ -52,22 +130,6 @@ export const governanceExperimentPolicySchema = z.object({
  * are refused.
  */
 export const GOVERNANCE_HIRE_ADAPTER_TYPES = ["claude_local", "gemini_local", "paperclip_runner"] as const;
-/**
- * Runner profiles a governed paperclip_runner hire may use, with the native adapter whose model list verifies the
- * model (the native models route mapping). Other providers and ACP harnesses have route-only catalogs or checks.
- */
-export const GOVERNANCE_HIRE_RUNNER_PROFILES = [
-  { provider: "acpx", acpxAgent: "claude", modelAdapterType: "claude_local", label: "Claude" },
-  { provider: "acpx", acpxAgent: "grok", modelAdapterType: "grok_local", label: "Grok" },
-  { provider: "codex", acpxAgent: null, modelAdapterType: "codex_local", label: "Codex" },
-  { provider: "opencode", acpxAgent: null, modelAdapterType: "opencode_local", label: "OpenCode" },
-] as const;
-export type GovernanceHireRunnerProfile = (typeof GOVERNANCE_HIRE_RUNNER_PROFILES)[number];
-/** The governed runner profile for a provider and ACP harness, or null when governance cannot hire into it. */
-export function governanceHireRunnerProfile(provider: unknown, acpxAgent: unknown): GovernanceHireRunnerProfile | null {
-  return GOVERNANCE_HIRE_RUNNER_PROFILES.find(profile => profile.provider === provider
-    && (profile.acpxAgent === null || profile.acpxAgent === (acpxAgent ?? "claude"))) ?? null;
-}
 /**
  * Roles a governed worker_hire may use. "ceo" is never allowed: the native permission normalization keeps
  * hiring authority on a CEO row unless a Board denial is recorded, so canCreateAgents: false would not hold.
@@ -239,9 +301,9 @@ export const governancePolicySchema = z.object({
   if (policy.protectedAgentIds && new Set(policy.protectedAgentIds).size !== policy.protectedAgentIds.length) {
     ctx.addIssue({ code: "custom", path: ["protectedAgentIds"], message: "Each agent may be listed once." });
   }
-  const models = policy.experiments?.allowedModels.map(entry => `${entry.adapterType}\u0000${entry.model}`) ?? [];
+  const models = policy.experiments?.allowedModels.map(governanceCatalogModelKey) ?? [];
   if (new Set(models).size !== models.length) {
-    ctx.addIssue({ code: "custom", path: ["experiments", "allowedModels"], message: "Each adapter type and model may be listed once." });
+    ctx.addIssue({ code: "custom", path: ["experiments", "allowedModels"], message: "Each adapter type, runtime and model may be listed once." });
   }
   const skills = policy.experiments?.allowedSkillKeys ?? [];
   if (new Set(skills).size !== skills.length) {

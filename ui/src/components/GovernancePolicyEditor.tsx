@@ -37,6 +37,12 @@ function list(values: string[]) {
   return values.length ? values.join(", ") : "none";
 }
 
+/** A catalog entry as "adapter[ provider[/harness]]/model". */
+function modelName(entry: { adapterType: string; model: string; provider?: string; acpxAgent?: string }) {
+  const runtime = [entry.provider, entry.acpxAgent].filter(Boolean).join("/");
+  return `${entry.adapterType}${runtime ? ` ${runtime}` : ""}/${entry.model}`;
+}
+
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -201,8 +207,8 @@ function GovernancePolicyPreviewPanel({ preview, companyPrefix, requestLabels }:
           {(catalog.modelsAdded.length + catalog.modelsRemoved.length + catalog.skillsAdded.length + catalog.skillsRemoved.length > 0
             || catalog.maxConcurrentBefore !== catalog.maxConcurrentAfter) && (
             <p>
-              Catalog: models added {list(catalog.modelsAdded.map(entry => `${entry.adapterType}/${entry.model}`))}, removed{" "}
-              {list(catalog.modelsRemoved.map(entry => `${entry.adapterType}/${entry.model}`))}; skills added {list(catalog.skillsAdded)},
+              Catalog: models added {list(catalog.modelsAdded.map(modelName))}, removed{" "}
+              {list(catalog.modelsRemoved.map(modelName))}; skills added {list(catalog.skillsAdded)},
               removed {list(catalog.skillsRemoved)}
               {catalog.maxConcurrentBefore !== catalog.maxConcurrentAfter &&
                 `; simultaneous experiments ${catalog.maxConcurrentBefore ?? "default"} → ${catalog.maxConcurrentAfter ?? "default"}`}.

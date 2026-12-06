@@ -24,10 +24,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { agentConfigRevisions, agents, approvals, companySkills, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
 import type { GovernanceExperimentConfigValues } from "@paperclipai/db";
-import {
-  aiRuntimeConnectionBindingSchema, GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, isAiConnectionCompatible,
-  type GovernancePolicy,
-} from "@paperclipai/shared";
+import { GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, governanceModelRuntime, type GovernancePolicy } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
 import { persistActivity, type ActivityPublication } from "../activity-log.js";
@@ -35,7 +32,8 @@ import { agentAssignmentsClosed } from "../agent-assignability.js";
 import { updateAgentConfigurationInTransaction } from "../agent-lifecycle.js";
 import { authorizationDeniedDetails, authorizationService } from "../authorization.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
-import { PaperclipRunnerProviderProfileError, resolvePaperclipRunnerProviderProfile } from "../native-runtime/provider-profile.js";
+import { modelRefusal } from "./model-admission.js";
+import { prefetchAdapterModels, type KindPrepared } from "./prepared.js";
 import type { ApplyBy, KindHandler, ResolvedTarget, StoredRequest, Transaction } from "./request-kinds.js";
 import { assertProposerScope } from "./retirement-kinds.js";
 
@@ -43,8 +41,11 @@ type AgentRow = typeof agents.$inferSelect;
 type ExperimentRow = typeof governanceExperiments.$inferSelect;
 type SkillEntry = { key: string; versionId: string | null };
 
-/** Adapter types whose model an experiment may change (deny by default). */
-const MODEL_EXPERIMENT_ADAPTERS = new Set(["claude_local", "codex_local", "gemini_local", "paperclip_runner"]);
+/** Refusal codes of experiment_start for the shared model rules (model-admission.ts). */
+const EXPERIMENT_MODEL_REFUSAL_CODES = {
+  catalog: "governance_experiment_catalog", list_unavailable: "governance_model_list_unavailable", not_offered: "governance_model_not_offered",
+  connection_pool: "governance_experiment_router", connection: "governance_experiment_connection",
+} as const;
 /** Experiments that hold the agent: the candidate may be live and no new experiment may start. */
 const ACTIVE_STATES = ["running", "evaluating"] as const;
 const SYSTEM_SOURCE = "governance-experiments";
@@ -143,35 +144,22 @@ export function sessionResetNeeded(agent: AgentRow, candidate: { model?: string 
  * paperclip_runner session-reset acknowledgement.
  */
 async function assertCandidateAllowed(tx: Transaction, companyId: string, agent: AgentRow, params: Record<string, unknown>,
-  policy: GovernancePolicy) {
+  policy: GovernancePolicy, prepared?: KindPrepared, listVerified = false) {
   const catalog = policy.experiments;
   if (!catalog) throw forbidden("The company owner has not configured an experiment catalog.", { code: "governance_experiment_no_catalog" });
   const candidate = params.candidate as { model?: string; desiredSkills?: string[] };
   const config = record(agent.adapterConfig);
   if (candidate.model !== undefined) {
-    if (!MODEL_EXPERIMENT_ADAPTERS.has(agent.adapterType))
-      throw unprocessable(`Model experiments are not supported for ${agent.adapterType} agents.`, { code: "governance_experiment_adapter_unsupported" });
-    if (!catalog.allowedModels.some(entry => entry.adapterType === agent.adapterType && entry.model === candidate.model))
-      throw unprocessable("The candidate model is not in the owner's experiment catalog for this adapter type.",
-        { code: "governance_experiment_catalog", adapterType: agent.adapterType });
+    const runtime = governanceModelRuntime(agent.adapterType, config);
+    if (!runtime)
+      throw unprocessable(`Model experiments are not supported for this ${agent.adapterType} agent.`, { code: "governance_experiment_adapter_unsupported" });
     if (candidate.model === readModel(config)) throw unprocessable("The candidate model is already configured.", { code: "governance_experiment_no_change" });
-    if (agent.adapterType === "paperclip_runner") {
-      // Only plain ACPX runner profiles: other providers (managed, AgentCore, Dot, Grok bot, Antigravity) have route-only checks.
-      if (config.provider !== "acpx" || config.acpxAgent === "antigravity")
-        throw unprocessable("Model experiments support only ACPX Runner agents.", { code: "governance_experiment_adapter_unsupported" });
-      try {
-        resolvePaperclipRunnerProviderProfile({ ...config, model: candidate.model }, { companyId });
-      } catch (error) {
-        if (error instanceof PaperclipRunnerProviderProfileError) throw unprocessable(error.message, { code: error.code });
-        throw error;
-      }
-    }
-    const binding = aiRuntimeConnectionBindingSchema.safeParse(record(agent.runtimeConfig).aiConnection).data;
-    if (binding?.mode === "router")
-      throw unprocessable("This agent routes through an AI connection pool, which ignores the configured model.",
-        { code: "governance_experiment_router" });
-    if (binding && !isAiConnectionCompatible(binding, agent.adapterType, candidate.model, config.provider, config.acpxAgent))
-      throw unprocessable("The agent's AI connection is not compatible with the candidate model.", { code: "governance_experiment_connection" });
+    // The same model rules as agent_set_model and worker_hire (model-admission.ts).
+    const refusal = await modelRefusal({ companyId, runtime, model: candidate.model, catalog, adapterConfig: config,
+      aiConnection: record(agent.runtimeConfig).aiConnection, prepared, listVerified });
+    if (refusal)
+      throw unprocessable(refusal.message, { code: refusal.reason === "profile" ? refusal.code : EXPERIMENT_MODEL_REFUSAL_CODES[refusal.reason],
+        adapterType: refusal.reason === "not_offered" ? runtime.modelAdapterType : agent.adapterType });
     if (sessionResetNeeded(agent, candidate) && params.acknowledgeSessionReset !== true)
       throw unprocessable("Changing a Runner agent's model deletes its task sessions on apply and on rollback. Set acknowledgeSessionReset.",
         { code: "governance_experiment_session_reset" });
@@ -338,7 +326,15 @@ async function loadScopedExperiment(tx: Transaction, companyId: string, requeste
 
 export const experimentStartHandler: KindHandler<"experiment_start"> = {
   action: "experiment_start", targetType: "agent", reversible: true,
-  async resolveTarget(tx, { companyId, agentId }, params, policy) {
+  async prepare(db, { companyId }, params) {
+    // The candidate model's native list is read before the transaction, never under the company lock.
+    const candidate = record(params.candidate);
+    const agent = typeof candidate.model === "string" && typeof params.targetAgentId === "string"
+      ? await loadAgent(db as unknown as Transaction, companyId, params.targetAgentId) : null;
+    const runtime = agent ? governanceModelRuntime(agent.adapterType, agent.adapterConfig) : null;
+    return prefetchAdapterModels(runtime ? [runtime.modelAdapterType] : []);
+  },
+  async resolveTarget(tx, { companyId, agentId, prepared }, params, policy) {
     const agent = await loadAgent(tx, companyId, params.targetAgentId as string);
     if (!agent) throw notFound("Agent not found");
     await assertProposerScope(tx, companyId, agentId, agent);
@@ -346,7 +342,7 @@ export const experimentStartHandler: KindHandler<"experiment_start"> = {
     const baselineRevisionId = await latestAgentRevisionId(tx, companyId, agent.id);
     if (baselineRevisionId !== (params.expectedBaselineRevisionId ?? null))
       throw conflict("The agent's configuration changed. Read it again before proposing.", { currentRevisionId: baselineRevisionId });
-    await assertCandidateAllowed(tx, companyId, agent, params, policy);
+    await assertCandidateAllowed(tx, companyId, agent, params, policy, prepared);
     const raw = params.candidate as { model?: string; desiredSkills?: string[] };
     const candidate = {
       ...(raw.model !== undefined ? { model: raw.model } : {}),
@@ -413,7 +409,8 @@ export const experimentStartHandler: KindHandler<"experiment_start"> = {
     if (startRevision(baselineRevisionId) !== request.expectedRevision || agent.adapterType !== experiment.adapterType)
       throw conflict("The agent's configuration changed since the request was approved.", { code: "governance_stale_revision" });
     await assertExperimentTarget(tx, request.companyId, agent);
-    await assertCandidateAllowed(tx, request.companyId, agent, request.params, policy);
+    // The native model list was checked by resolveTarget just before, with the list read outside this transaction.
+    await assertCandidateAllowed(tx, request.companyId, agent, request.params, policy, undefined, true);
     await assertExperimentAdmissible(tx, request.companyId, agent, experiment.candidateHash, policy);
     await assertOwnerCanUpdateAgent(tx, by, request.companyId, agent.id);
     const candidate = experiment.candidatePatch;

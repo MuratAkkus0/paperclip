@@ -559,26 +559,33 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
     })),
   });
   const modelsOf = (key: string) => lists.find(list => list.data?.key === key)?.data?.models ?? [];
-  // A stored Runner model belongs to the runtime whose native list offers it; the catalog itself keeps no provider.
+  // A Runner entry names its provider. One saved before that (no provider) is shown under the runtime whose native
+  // list offers the model, and is allowed for every Runner runtime until it is re-added here.
   const runnerRuntimes = runtimes.filter(runtime => runtime.adapterType === RUNNER);
-  const runtimeOfRunnerModel = (model: unknown) =>
-    runnerRuntimes.find(runtime => modelsOf(runtime.key).some(item => item.id === model))?.key ?? OTHER_RUNNER_KEY;
-  const selectedOf = (runtime: { key: string; adapterType: string }) => entries
-    .filter(entry => entry.adapterType === runtime.adapterType
-      && (runtime.adapterType !== RUNNER || runtimeOfRunnerModel(entry.model) === runtime.key))
-    .map(entry => String(entry.model ?? ""));
-  function setModels(runtime: { key: string; adapterType: string }, next: string[]) {
-    const kept = entries.filter(entry => !(entry.adapterType === runtime.adapterType
-      && (runtime.adapterType !== RUNNER || runtimeOfRunnerModel(entry.model) === runtime.key)));
-    const added = next.filter(model => !kept.some(entry => entry.adapterType === runtime.adapterType && entry.model === model))
-      .map(model => ({ adapterType: runtime.adapterType, model }));
+  const runtimeKeyOf = (entry: Draft) => {
+    if (entry.adapterType !== RUNNER) return String(entry.adapterType ?? "");
+    if (typeof entry.provider === "string")
+      return runnerRuntime(entry.provider, typeof entry.acpxAgent === "string" ? entry.acpxAgent : undefined, 0).key;
+    return runnerRuntimes.find(runtime => modelsOf(runtime.key).some(item => item.id === entry.model))?.key ?? OTHER_RUNNER_KEY;
+  };
+  type Group = { key: string; adapterType: string; provider?: string; acpxAgent?: string };
+  const selectedOf = (runtime: Group) => [...new Set(entries.filter(entry => runtimeKeyOf(entry) === runtime.key).map(entry => String(entry.model ?? "")))];
+  function setModels(runtime: Group, next: string[]) {
+    // Entries of this group that stay keep their stored shape; new ones name the Runner provider.
+    const kept = entries.filter(entry => runtimeKeyOf(entry) !== runtime.key || next.includes(String(entry.model ?? "")));
+    const added = next.filter(model => !kept.some(entry => runtimeKeyOf(entry) === runtime.key && entry.model === model))
+      .map(model => ({ adapterType: runtime.adapterType, model,
+        ...(runtime.provider ? { provider: runtime.provider, ...(runtime.acpxAgent ? { acpxAgent: runtime.acpxAgent } : {}) } : {}) }));
     set("allowedModels", [...kept, ...added]);
   }
   const cards: Runtime[] = [
-    ...shown.filter(runtime => runtime.adapterType !== RUNNER || runtime.agents > 0 || opened.includes(runtime.key) || selectedOf(runtime).length > 0),
+    ...shown,
     ...runnerRuntimes.filter(runtime => !shown.includes(runtime) && selectedOf(runtime).length > 0),
   ];
-  const unplaced = selectedOf({ key: OTHER_RUNNER_KEY, adapterType: RUNNER });
+  // Runner entries for a provider governance does not handle, or (no provider) offered by no Runner list.
+  const placedKeys = new Set(cards.map(runtime => runtime.key));
+  const strayKeys = [...new Set(entries.filter(entry => entry.adapterType === RUNNER).map(runtimeKeyOf))].filter(key => !placedKeys.has(key));
+  const unplaced = entries.filter(entry => entry.adapterType === RUNNER && strayKeys.includes(runtimeKeyOf(entry))).map(entry => String(entry.model ?? ""));
   const unknownTypes = [...storedTypes].filter(type => type !== RUNNER && !runtimes.some(runtime => runtime.adapterType === type));
   const addable = runtimes.filter(runtime => !cards.includes(runtime));
 
@@ -588,6 +595,7 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
       explain={[
         "Listing a model or a skill here gives it to no one. It only makes it something agents are allowed to propose; you still approve the proposal.",
         "Models are grouped by how an agent runs: for example \"Runner · Claude\" is the list for your agents that run on Claude. Add the models you are happy to see used there.",
+        "An agent's model can only move within its own group. To use another provider, agents propose hiring a new worker on it.",
         "Switched off, every proposal of these kinds is refused.",
       ]}
       onEnabledChange={on => onChange(withKey(draft, "experiments", on ? { allowedModels: [], allowedSkillKeys: [] } : undefined))}>
@@ -615,9 +623,10 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
             {unplaced.length > 0 && (
               <div className="flex flex-col gap-1.5 rounded-md border border-dashed border-border p-3">
                 <span className="text-sm font-medium">Runner · other models</span>
-                <span className="text-xs text-muted-foreground">Not in the model list of any Runner provider above. Check the spelling, or remove them.</span>
-                <MultiPicker ariaLabel="Other Runner models" selected={unplaced} options={[]} allowCustom placeholder="Type a model…"
-                  onChange={next => setModels({ key: OTHER_RUNNER_KEY, adapterType: RUNNER }, next)} />
+                <span className="text-xs text-muted-foreground">These fit no Runner provider above, so no agent can use them. Remove them and add the model under its provider.</span>
+                <MultiPicker ariaLabel="Other Runner models" selected={unplaced} options={[]} placeholder="Nothing to add here"
+                  onChange={next => set("allowedModels", entries.filter(entry => !(entry.adapterType === RUNNER
+                    && strayKeys.includes(runtimeKeyOf(entry)) && !next.includes(String(entry.model ?? "")))))} />
               </div>
             )}
             {unknownTypes.map(type => (

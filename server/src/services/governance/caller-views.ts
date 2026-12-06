@@ -11,7 +11,8 @@ import { agents, type Db } from "@paperclipai/db";
 import {
   GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT,
   GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT,
-  GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES, GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_REQUEST_RISK, governanceHireDisabledReason,
+  GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES, GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_REQUEST_RISK, governanceCatalogEntryCoversRuntime,
+  governanceHireDisabledReason, governanceModelRuntime,
   governanceRequestKindRefusal,
   type GovernanceAgentCapabilities, type GovernanceAgentMetricsQuery, type GovernanceAgentPolicy, type GovernancePerformance,
   type GovernanceRequestAction,
@@ -58,7 +59,7 @@ function kindUnavailableReason(kind: GovernanceRequestAction, policy: Awaited<Re
 /** GET …/agent-policy: the effective policy as the calling agent may see it. */
 export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentId: string): Promise<GovernanceAgentPolicy> {
   const { policy, revision } = await getGovernancePolicy(db, companyId);
-  const [caller] = await db.select({ adapterType: agents.adapterType, role: agents.role }).from(agents)
+  const [caller] = await db.select({ adapterType: agents.adapterType, adapterConfig: agents.adapterConfig, role: agents.role }).from(agents)
     .where(and(eq(agents.companyId, companyId), eq(agents.id, agentId)));
   const used = Math.min(GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT,
     (await agentProposalsSince(db, companyId, agentId, new Date())).length);
@@ -77,6 +78,7 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
     };
   });
   const adapterType = caller?.adapterType ?? null;
+  const callerRuntime = caller ? governanceModelRuntime(caller.adapterType, caller.adapterConfig) : null;
   const catalog = policy.experiments;
   const hireEnabled = governanceHireDisabledReason(policy) === null && policy.hire && catalog;
   const runnerRuntimes = hireEnabled && (policy.hire!.allowedAdapterTypes as string[]).includes("paperclip_runner")
@@ -95,7 +97,9 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
     },
     catalog: {
       configured: Boolean(catalog), adapterType,
-      models: catalog && adapterType ? catalog.allowedModels.filter(entry => entry.adapterType === adapterType).map(entry => entry.model) : [],
+      // For the caller's own runtime (its adapter, or its Runner provider); an adapter governance does not handle lists by adapter type.
+      models: catalog && adapterType ? [...new Set(catalog.allowedModels.filter(entry => callerRuntime
+        ? governanceCatalogEntryCoversRuntime(entry, callerRuntime) : entry.adapterType === adapterType).map(entry => entry.model))] : [],
       skillKeys: catalog ? [...catalog.allowedSkillKeys] : [],
     },
     hire: hireEnabled ? {
@@ -103,7 +107,7 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
       maxMonthlyBudgetCents: policy.hire!.maxMonthlyBudgetCents,
       maxHiresPerDay: policy.hire!.maxHiresPerDay ?? GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT,
       models: catalog!.allowedModels.filter(entry => (policy.hire!.allowedAdapterTypes as string[]).includes(entry.adapterType))
-        .map(entry => ({ adapterType: entry.adapterType, model: entry.model })),
+        .map(entry => ({ ...entry })),
       runnerRuntimes,
     } : null,
     // Same rule as the recovery read: the owner's bounds apply only in Policy autonomy.

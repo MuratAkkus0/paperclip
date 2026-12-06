@@ -11,10 +11,10 @@
  * - The owner catalog of Phase 4B (policy.experiments.allowedModels / allowedSkillKeys)
  *   bounds both kinds; without it every proposal is refused.
  * - agent_set_model changes only adapterConfig.model, within the same adapter type and
- *   runtime-settings harness (never a provider or adapter switch). The model must also
- *   be offered by the native adapter model list (listAdapterModels); an empty list is a
- *   refusal, not a guess. Agents with any explicit AI connection binding are refused,
- *   because native PATCH validates those through route-local probes.
+ *   runtime-settings harness (never a provider or adapter switch). The model is judged by
+ *   the shared model rules (model-admission.ts): owner catalog for the agent's runtime,
+ *   native model list, Runner profile and AI connection compatibility. An agent on a
+ *   connection pool is refused, because the pool ignores the configured model.
  * - agent_set_skills sets the complete desired skill set to exact company skill keys
  *   read directly from company_skills (no side effects); restricted, connector and
  *   reserved keys and existing version pins are refused, never silently rewritten.
@@ -32,13 +32,13 @@
  */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { agentConfigRevisions, agents, approvals, companySkills, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
-import { agentRuntimeSettingsHarness, type GovernancePolicy } from "@paperclipai/shared";
+import { agentRuntimeSettingsHarness, governanceModelRuntime, type GovernancePolicy } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import {
   PAPERCLIP_OPERATIONAL_SKILL_KEY, readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference,
 } from "@paperclipai/adapter-utils/server-utils";
 import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
-import { findActiveServerAdapter, listAdapterModels } from "../../adapters/registry.js";
+import { findActiveServerAdapter } from "../../adapters/registry.js";
 import { readBuiltInAgentMarker } from "../../lib/built-in-agent-metadata.js";
 import { agentConfigurationRevision } from "../../lib/agent-configuration-revision.js";
 import { agentRecordQueries, buildConfigSnapshot, configPatchFromSnapshot, containsRedactedMarker } from "../../lib/agent-records.js";
@@ -46,17 +46,14 @@ import { persistActivity, type ActivityPublication } from "../activity-log.js";
 import { agentAssignmentsClosed } from "../agent-assignability.js";
 import { updateAgentConfigurationInTransaction } from "../agent-lifecycle.js";
 import { isConnectorSkill } from "../connector-runtime.js";
-import { PaperclipRunnerProviderProfileError, resolvePaperclipRunnerProviderProfile } from "../native-runtime/provider-profile.js";
 import {
   assertOwnerCanUpdateAgent, experimentRollbackOpen, governanceRequestStillOpen, latestAgentRevisionId, readModel, sessionResetNeeded,
 } from "./experiment-kinds.js";
+import { modelRefusal } from "./model-admission.js";
 import { prefetchAdapterModels, type KindPrepared } from "./prepared.js";
 import type { ApplyBy, KindHandler, StoredRequest, Transaction } from "./request-kinds.js";
 
 type AgentRow = typeof agents.$inferSelect;
-
-/** Adapter types whose model governance may change (same set as Phase 4B experiments). */
-const MODEL_ADAPTERS = new Set(["claude_local", "codex_local", "gemini_local", "paperclip_runner"]);
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -155,15 +152,11 @@ async function assertReversibleBaseline(tx: Transaction, agent: AgentRow) {
   return latest.id;
 }
 
-/** Native model catalog adapter for this agent (the native models route mapping), or null when unsupported. */
-function modelCatalogAdapterType(agent: AgentRow) {
-  if (!MODEL_ADAPTERS.has(agent.adapterType)) return null;
-  if (agent.adapterType !== "paperclip_runner") return agent.adapterType;
-  const config = record(agent.adapterConfig);
-  // Only plain ACPX profiles; other providers and Antigravity/Kimi/Copilot have route-only catalogs or checks.
-  if (config.provider !== "acpx" || ["antigravity", "kimi", "copilot"].includes(String(config.acpxAgent))) return null;
-  return config.acpxAgent === "grok" ? "grok_local" : "claude_local";
-}
+/** Refusal codes of agent_set_model for the shared model rules (model-admission.ts). */
+const MODEL_REFUSAL_CODES = {
+  catalog: "governance_agent_change_catalog", list_unavailable: "governance_model_list_unavailable", not_offered: "governance_model_not_offered",
+  connection_pool: "governance_model_connection_pool", connection: "governance_model_connection",
+} as const;
 
 async function assertModelAllowed(companyId: string, agent: AgentRow, params: Record<string, unknown>, policy: GovernancePolicy,
   prepared: KindPrepared | undefined) {
@@ -173,33 +166,19 @@ async function assertModelAllowed(companyId: string, agent: AgentRow, params: Re
   if (params.harness !== harness)
     throw conflict("Governance changes the model within the agent's current harness only; it never switches provider or adapter.",
       { code: "governance_model_harness", currentHarness: harness });
-  const catalogType = modelCatalogAdapterType(agent);
-  if (!catalogType)
+  const runtime = governanceModelRuntime(agent.adapterType, config);
+  if (!runtime)
     throw unprocessable(`Governed model changes are not supported for this ${agent.adapterType} agent.`, { code: "governance_model_adapter_unsupported" });
-  if (record(agent.runtimeConfig).aiConnection != null)
-    throw unprocessable("This agent uses an explicit AI connection binding, which native validation probes route-locally. Change its model natively.",
-      { code: "governance_model_connection_binding" });
   const current = readModel(config);
   if (current !== (params.expectedModel ?? null))
     throw conflict("The agent's configured model changed. Read it again before proposing.", { code: "governance_stale_revision", currentModel: current });
   if (params.model === current) throw unprocessable("The model is already configured.", { code: "governance_agent_change_no_change" });
-  if (!catalog.allowedModels.some(entry => entry.adapterType === agent.adapterType && entry.model === params.model))
-    throw unprocessable("The model is not in the owner's catalog for this adapter type.", { code: "governance_agent_change_catalog", adapterType: agent.adapterType });
   // Agent submissions and owner applies read the list before the transaction (prepare), so discovery never runs under the company lock.
-  const offered = (prepared ? prepared.adapterModels.get(catalogType) ?? [] : await listAdapterModels(catalogType))
-    .filter(model => !(agent.adapterType === "paperclip_runner" && catalogType === "grok_local" && model.id === "grok-build"));
-  if (!offered.length)
-    throw unprocessable("The native adapter model list is empty, so the model cannot be verified.", { code: "governance_model_list_unavailable" });
-  if (!offered.some(model => model.id === params.model))
-    throw unprocessable("The native adapter does not offer this model.", { code: "governance_model_not_offered", adapterType: catalogType });
-  if (agent.adapterType === "paperclip_runner") {
-    try {
-      resolvePaperclipRunnerProviderProfile({ ...config, model: params.model }, { companyId });
-    } catch (error) {
-      if (error instanceof PaperclipRunnerProviderProfileError) throw unprocessable(error.message, { code: error.code });
-      throw error;
-    }
-  }
+  const refusal = await modelRefusal({ companyId, runtime, model: params.model as string, catalog, adapterConfig: config,
+    aiConnection: record(agent.runtimeConfig).aiConnection, prepared });
+  if (refusal)
+    throw unprocessable(refusal.message, { code: refusal.reason === "profile" ? refusal.code : MODEL_REFUSAL_CODES[refusal.reason],
+      adapterType: refusal.reason === "not_offered" ? runtime.modelAdapterType : agent.adapterType });
   if (sessionResetNeeded(agent, { model: params.model as string }) && params.acknowledgeSessionReset !== true)
     throw unprocessable("Changing a Runner agent's model deletes its task sessions. Set acknowledgeSessionReset.",
       { code: "governance_model_session_reset" });
@@ -278,8 +257,8 @@ export const agentSetModelHandler: KindHandler<"agent_set_model"> = {
   async prepare(db, { companyId }, params) {
     const agent = typeof params.targetAgentId === "string"
       ? await loadAgent(db as unknown as Transaction, companyId, params.targetAgentId) : null;
-    const catalogType = agent ? modelCatalogAdapterType(agent) : null;
-    return prefetchAdapterModels(catalogType ? [catalogType] : []);
+    const runtime = agent ? governanceModelRuntime(agent.adapterType, agent.adapterConfig) : null;
+    return prefetchAdapterModels(runtime ? [runtime.modelAdapterType] : []);
   },
   async resolveTarget(tx, { companyId, agentId, prepared }, params, policy) {
     const agent = await loadAgent(tx, companyId, params.targetAgentId as string);

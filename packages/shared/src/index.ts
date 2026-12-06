@@ -3316,6 +3316,8 @@ export {
 export {
   GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_MAX_BUDGET_CENTS, GOVERNANCE_HIRE_ROLES,
   GOVERNANCE_HIRE_RUNNER_PROFILES, governanceHireRunnerProfile, type GovernanceHireRunnerProfile,
+  GOVERNANCE_MODEL_ADAPTER_TYPES, governanceModelRuntime, governanceCatalogModelKey, governanceCatalogEntryCoversRuntime,
+  governanceCatalogAllowsModel, type GovernanceModelRuntime, type GovernanceCatalogModel,
   governanceHirePolicySchema, governanceHireDisabledReason,
 } from "./governance.js";
 export {

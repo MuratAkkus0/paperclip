@@ -9,6 +9,7 @@ import { agents, companies, governanceExperiments, governanceRequests, type Db }
 import {
   DEFAULT_GOVERNANCE_POLICY, governanceHireDisabledReason, governancePolicySchema, type GovernancePolicy, type GovernancePolicyPreview,
   type GovernancePolicyRevisionHistoryEntry,
+  governanceCatalogEntryCoversRuntime, governanceCatalogModelKey, governanceModelRuntime,
 } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import { notFound } from "../../errors.js";
@@ -54,9 +55,7 @@ export async function listGovernancePolicyRevisionHistory(db: Db, companyId: str
   });
 }
 
-function modelKey(entry: { adapterType: string; model: string }) {
-  return `${entry.adapterType}\u0000${entry.model}`;
-}
+const modelKey = governanceCatalogModelKey;
 
 function skillKeys(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -65,11 +64,14 @@ function skillKeys(value: unknown): string[] {
 }
 
 /** True when a model or a skill falls outside the candidate catalog (a re-proposal or re-submit would be refused). */
-function outsideCatalog(catalog: Catalog, ref: { adapterType?: unknown; model?: unknown; skills: string[] }) {
+function outsideCatalog(catalog: Catalog, ref: { adapterType?: unknown; provider?: unknown; acpxAgent?: unknown; model?: unknown; skills: string[] }) {
   const model = typeof ref.model === "string" ? ref.model : undefined;
   if (model === undefined && !ref.skills.length) return false;
   if (!catalog) return true;
-  if (model !== undefined && !catalog.allowedModels.some(entry => entry.adapterType === ref.adapterType && entry.model === model)) return true;
+  // A request that bound its Runner runtime (worker_hire) is judged for it; one that bound only the adapter type by adapter type.
+  const runtime = typeof ref.provider === "string" ? governanceModelRuntime(ref.adapterType, { provider: ref.provider, acpxAgent: ref.acpxAgent }) : null;
+  if (model !== undefined && !catalog.allowedModels.some(entry => entry.model === model
+    && (runtime ? governanceCatalogEntryCoversRuntime(entry, runtime) : entry.adapterType === ref.adapterType))) return true;
   return ref.skills.some(key => !catalog.allowedSkillKeys.includes(key));
 }
 
@@ -78,7 +80,8 @@ function requestCatalogConflict(catalog: Catalog, action: string, params: Record
     case "agent_set_model": return outsideCatalog(catalog, { adapterType: params.adapterType, model: params.model, skills: [] });
     case "agent_set_skills": return outsideCatalog(catalog, { skills: skillKeys(params.desiredSkills) });
     case "worker_hire":
-      return outsideCatalog(catalog, { adapterType: params.adapterType, model: params.model, skills: skillKeys(params.desiredSkills) });
+      return outsideCatalog(catalog, { adapterType: params.adapterType, provider: params.provider, acpxAgent: params.acpxAgent,
+        model: params.model, skills: skillKeys(params.desiredSkills) });
     case "experiment_start": {
       const candidate = isPlainObject(params.candidate) ? params.candidate : {};
       return outsideCatalog(catalog, { adapterType: params.adapterType, model: candidate.model, skills: skillKeys(candidate.desiredSkills) });

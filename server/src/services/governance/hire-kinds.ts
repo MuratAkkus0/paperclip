@@ -47,8 +47,8 @@ import {
 } from "@paperclipai/db";
 import {
   aiRuntimeConnectionBindingSchema, GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES,
-  GOVERNANCE_HIRE_RUNNER_PROFILES, governanceHireDisabledReason, governanceHireRunnerProfile,
-  type GovernanceHireRunnerProfile, type GovernancePolicy,
+  GOVERNANCE_HIRE_RUNNER_PROFILES, governanceHireDisabledReason, governanceHireRunnerProfile, governanceModelRuntime,
+  type GovernanceHireRunnerProfile, type GovernanceModelRuntime, type GovernancePolicy,
 } from "@paperclipai/shared";
 import { readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
 import { normalizeAgentPermissions } from "../../lib/agent-permissions.js";
@@ -65,9 +65,9 @@ import { approvalRecords } from "../approvals.js";
 import { authorizationDeniedDetails, authorizationService } from "../authorization.js";
 import { isConnectorSkill } from "../connector-runtime.js";
 import { inheritNativeRunnerAdapterConfig } from "../native-runtime/native-agent-runtime-inheritance.js";
-import { PaperclipRunnerProviderProfileError, resolvePaperclipRunnerProviderProfile } from "../native-runtime/provider-profile.js";
 import { agentWakesOnItsOwn } from "../routine-standing-checks.js";
 import { governanceRequestStillOpen } from "./experiment-kinds.js";
+import { modelRefusal } from "./model-admission.js";
 import { prefetchAdapterModels, type KindPrepared } from "./prepared.js";
 import type { ApplyBy, KindHandler, Transaction } from "./request-kinds.js";
 
@@ -119,12 +119,18 @@ function hireRunnerProfile(params: Record<string, unknown>): GovernanceHireRunne
   return profile;
 }
 
-/** The native adapter whose model list verifies the hire's model. */
-function hireModelAdapterType(params: Record<string, unknown>) {
+/** The runtime a hire names: its adapter, or its Runner profile. Null for a Runner hire without a governed profile. */
+function hireRuntime(params: Record<string, unknown>): GovernanceModelRuntime | null {
   const adapterType = typeof params.adapterType === "string" ? params.adapterType : "";
-  if (adapterType !== RUNNER) return adapterType;
-  return governanceHireRunnerProfile(params.provider, params.acpxAgent)?.modelAdapterType ?? null;
+  if (adapterType !== RUNNER) return { adapterType, provider: null, acpxAgent: null, modelAdapterType: adapterType };
+  return governanceModelRuntime(RUNNER, { provider: params.provider, acpxAgent: params.acpxAgent });
 }
+
+/** Refusal codes of worker_hire for the shared model rules (model-admission.ts); a catalog miss keeps governance_hire_catalog. */
+const HIRE_MODEL_REFUSAL_CODES = {
+  list_unavailable: "governance_model_list_unavailable", not_offered: "governance_model_not_offered",
+  connection_pool: "governance_hire_connection", connection: "governance_hire_connection",
+} as const;
 
 /**
  * The working company agent whose runner settings a paperclip_runner hire takes: one that already uses the same
@@ -157,7 +163,7 @@ export async function availableRunnerHireProfiles(db: Pick<Db, "select">, compan
  * list) with the governed model, and the AI connection the native hire default selects for it. Effort settings follow
  * the source only when the model is the same, since they are model-specific.
  */
-function runnerHireConfiguration(companyId: string, source: AgentRow, profile: GovernanceHireRunnerProfile, model: string) {
+function runnerHireConfiguration(source: AgentRow, profile: GovernanceHireRunnerProfile, model: string) {
   const inherited = inheritNativeRunnerAdapterConfig(source.adapterConfig);
   if (inherited.model !== model) {
     delete inherited.modelReasoningEffort;
@@ -165,12 +171,6 @@ function runnerHireConfiguration(companyId: string, source: AgentRow, profile: G
   }
   const adapterConfig: Record<string, unknown> = { ...inherited, provider: profile.provider, model };
   if (profile.acpxAgent) adapterConfig.acpxAgent = profile.acpxAgent;
-  try {
-    resolvePaperclipRunnerProviderProfile(adapterConfig, { companyId });
-  } catch (error) {
-    if (error instanceof PaperclipRunnerProviderProfileError) throw unprocessable(error.message, { code: error.code });
-    throw error;
-  }
   const sourceBinding = record(source.runtimeConfig).aiConnection;
   const binding = defaultAiConnectionForHire(RUNNER, adapterConfig, sourceBinding);
   if (aiRuntimeConnectionBindingSchema.safeParse(sourceBinding).success && !binding)
@@ -298,24 +298,26 @@ async function assertHireAdmissible(tx: Transaction, companyId: string, proposer
   if (!findActiveServerAdapter(adapterType) || (await adapterSettingsService(tx as unknown as Db).getDisabledTypes()).includes(adapterType))
     throw unprocessable("The adapter type is not available on this instance.", { code: "governance_hire_adapter_unavailable" });
   const profile = hireRunnerProfile(params);
-  if (!catalog.allowedModels.some(entry => entry.adapterType === adapterType && entry.model === params.model))
-    throw unprocessable("The model is not in the owner's catalog for this adapter type.", { code: "governance_hire_catalog", field: "model" });
-  // Read before the transaction (prepare): native discovery never runs under the company lock. Without it, nothing is verified.
-  const modelAdapterType = profile?.modelAdapterType ?? adapterType;
-  const offered = (prepared?.adapterModels.get(modelAdapterType) ?? [])
-    // The Legacy default marker is not an explicit native ACP model id (native models route).
-    .filter(model => !(profile && modelAdapterType === "grok_local" && model.id === "grok-build"));
-  if (!offered.length)
-    throw unprocessable("The native adapter model list is empty, so the model cannot be verified.", { code: "governance_model_list_unavailable" });
-  if (!offered.some(model => model.id === params.model))
-    throw unprocessable("The native adapter does not offer this model.", { code: "governance_model_not_offered", adapterType: modelAdapterType });
+  const runtime = hireRuntime(params);
+  if (!runtime) throw unprocessable("The adapter type is not in the owner's hiring catalog.", { code: "governance_hire_catalog", field: "adapterType" });
+  // A Runner hire is configured from a working agent on the same runtime; its connection default is judged like any other.
+  let adapterConfig: Record<string, unknown> = { model: params.model };
+  let aiConnection: unknown;
   if (profile) {
     const source = await runnerHireSource(tx, companyId, profile, params.reportsTo as string);
     if (!source)
       throw unprocessable("No working agent of this company uses this Runner runtime yet. The owner creates the first one natively.",
         { code: "governance_hire_runtime_unavailable", provider: profile.provider, acpxAgent: profile.acpxAgent });
-    runnerHireConfiguration(companyId, source, profile, params.model as string);
+    const configured = runnerHireConfiguration(source, profile, params.model as string);
+    adapterConfig = configured.adapterConfig;
+    aiConnection = configured.binding ?? undefined;
   }
+  // The same model rules as agent_set_model and experiment_start (model-admission.ts).
+  const refusal = await modelRefusal({ companyId, runtime, model: params.model as string, catalog, adapterConfig, aiConnection, prepared: prepared ?? { adapterModels: new Map() } });
+  if (refusal)
+    throw unprocessable(refusal.message, refusal.reason === "catalog" ? { code: "governance_hire_catalog", field: "model" }
+      : { code: refusal.reason === "profile" ? refusal.code : HIRE_MODEL_REFUSAL_CODES[refusal.reason],
+        ...(refusal.reason === "not_offered" ? { adapterType: runtime.modelAdapterType } : {}) });
   const keys = params.desiredSkills as string[];
   const outside = keys.filter(key => !catalog.allowedSkillKeys.includes(key));
   if (outside.length) throw unprocessable("Every skill must be in the owner's catalog.", { code: "governance_hire_catalog", field: "desiredSkills", keys: outside });
@@ -359,8 +361,8 @@ export const workerHireHandler: KindHandler<"worker_hire"> = {
   async prepare(_db, _ctx, params) {
     // Only adapter types governance can hire into are ever listed (no discovery for anything else).
     const adapterType = typeof params.adapterType === "string" ? params.adapterType : "";
-    const modelAdapterType = (GOVERNANCE_HIRE_ADAPTER_TYPES as readonly string[]).includes(adapterType) ? hireModelAdapterType(params) : null;
-    return prefetchAdapterModels(modelAdapterType ? [modelAdapterType] : []);
+    const runtime = (GOVERNANCE_HIRE_ADAPTER_TYPES as readonly string[]).includes(adapterType) ? hireRuntime(params) : null;
+    return prefetchAdapterModels(runtime ? [runtime.modelAdapterType] : []);
   },
   async resolveTarget(tx, { companyId, agentId, prepared }, params, policy) {
     // The worker's id is allocated at proposal and bound into the approval; the strict input schema never accepts it.
@@ -404,7 +406,7 @@ export const workerHireHandler: KindHandler<"worker_hire"> = {
     const source = profile ? await runnerHireSource(tx, request.companyId, profile, params.reportsTo as string) : null;
     if (profile && !source)
       throw conflict("No working agent of this company uses this Runner runtime any more.", { code: "governance_hire_runtime_unavailable" });
-    const runner = profile && source ? runnerHireConfiguration(request.companyId, source, profile, params.model as string) : null;
+    const runner = profile && source ? runnerHireConfiguration(source, profile, params.model as string) : null;
     let aiConnectionInstall: { connectionId: string; createdByUserId: string | null } | undefined;
     if (runner?.binding) {
       // The native hire route's check (validateManagedAgentBinding) for the applying owner.
