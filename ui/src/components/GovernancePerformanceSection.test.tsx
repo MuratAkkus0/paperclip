@@ -78,9 +78,14 @@ describe("GovernancePerformanceSection H4 metrics", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await act(() => root.render(
       <QueryClientProvider client={client}><MemoryRouter>
-        <GovernancePerformanceSection companyId="co" companyPrefix="CO" />
+        <GovernancePerformanceSection companyId="co" companyPrefix="CO" windowDays={30} onWindowDaysChange={() => undefined} />
       </MemoryRouter></QueryClientProvider>,
     ));
+  }
+
+  async function expandFirstAgent() {
+    const toggle = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(() => toggle.click());
   }
 
   it("shows time to outcome, coordination overhead, objective progress and unknown revenue", async () => {
@@ -91,11 +96,13 @@ describe("GovernancePerformanceSection H4 metrics", () => {
         deltaShareOfTarget: null, saves: 0, lastSavedAt: null, missingReason: "no_owner_progress_saves_in_window" },
     ]));
     await render();
+    await expandFirstAgent();
     const text = container.textContent!;
     expect(text).toContain("Time to outcome");
     expect(text).toContain("10 h median");
     expect(text).toContain("p90 30 h (n=3 verified)");
-    expect(text).toContain("25% (1/4, 95% 10%–60%)");
+    expect(text).toContain("25% (1/4)");
+    expect(container.querySelector("[title*='95% interval 10%–60%']")).not.toBeNull();
     expect(text).toContain("1 comment-only");
     expect(container.querySelector("[data-goal='22222222-2222-4222-8222-222222222222']")!.textContent).toContain("+5 in 2 saves");
     expect(container.querySelector("[data-goal='33333333-3333-4333-8333-333333333333']")!.textContent)
@@ -109,10 +116,11 @@ describe("GovernancePerformanceSection H4 metrics", () => {
       coordinationOverhead: { ...rate(0, 0), planningOrRecoveryRuns: 0, commentOnlyRuns: 0 },
     })], []));
     await render();
-    const cells = [...container.querySelectorAll("tbody td")].map(cell => cell.textContent);
-    // Columns: cohort, runs, success, provider, tasks, wall time, time to outcome, coordination, cost.
-    expect(cells[6]).toBe("Unknown");
-    expect(cells[7]).toBe("Unknown");
+    await expandFirstAgent();
+    const detail = container.querySelectorAll("table")[1]!;
+    const cells = [...detail.querySelectorAll("tbody td")].map(cell => cell.textContent);
+    // Columns: model and task kind, runs, success, verified, median run time, time to outcome (with coordination), cost.
+    expect(cells[5]).toBe("UnknownCoordination: Unknown");
     expect(container.querySelector("[aria-label='Objective progress']")).toBeNull();
   });
 });

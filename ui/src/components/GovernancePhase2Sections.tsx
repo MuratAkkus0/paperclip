@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { GovernanceCapability, GovernanceNotificationCondition, GovernanceSummary } from "@paperclipai/shared";
+import type { GovernanceNotificationCondition, GovernanceSummary } from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
 import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
@@ -9,13 +9,6 @@ import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/select";
 import { queryKeys } from "@/lib/queryKeys";
 import { formatCents, formatDateTime } from "@/lib/utils";
-
-const timerLabels: Record<GovernanceCapability["timerHeartbeat"]["classification"], string> = {
-  idle_llm_risk: "Risk: wakes on a timer without work",
-  timer_guarded: "Timer, skipped without assigned work",
-  inert_config: "Configured, but this adapter ignores timers",
-  off: "Off",
-};
 
 /** Short label for each owner notification condition, shown above its message. */
 export const governanceNotificationLabels: Record<GovernanceNotificationCondition, string> = {
@@ -31,18 +24,6 @@ export const governanceNotificationLabels: Record<GovernanceNotificationConditio
   governed_hire_worker_cap: "Governed worker cap reached",
 };
 
-function capabilityCost(cost: GovernanceCapability["cost"]) {
-  if (cost.completeness === "unknown" || cost.costCents === null) return "Unknown";
-  const known = formatCents(cost.costCents);
-  if (cost.completeness === "complete") return known;
-  const parts = [
-    cost.unpricedEventCount ? `${cost.unpricedEventCount} unpriced` : "",
-    cost.unknownBillingEventCount ? `${cost.unknownBillingEventCount} with unknown billing` : "",
-    cost.pendingRunCount ? `${cost.pendingRunCount} runs awaiting cost accounting` : "",
-  ].filter(Boolean);
-  return `At least ${known}${parts.length ? `, ${parts.join(", ")}` : ""}`;
-}
-
 export function summaryCost(cost: GovernanceSummary["cost"]) {
   if (cost.knownSpendCents === null) {
     return cost.pendingRunCount
@@ -57,75 +38,6 @@ export function summaryCost(cost: GovernanceSummary["cost"]) {
     cost.pendingRunCount ? `${cost.pendingRunCount} runs awaiting cost accounting` : "",
   ].filter(Boolean);
   return `At least ${known}${parts.length ? `, ${parts.join(", ")}` : ""}.`;
-}
-
-export function GovernanceCapabilitiesSection({ companyId, companyPrefix }: { companyId: string; companyPrefix: string }) {
-  const capabilities = useQuery({
-    queryKey: ["governance", companyId, "capabilities"], queryFn: () => governanceApi.capabilities(companyId),
-  });
-  const rows = capabilities.data?.agents;
-  return (
-    <section className="flex min-w-0 flex-col gap-3" aria-label="Agent capabilities">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">Capabilities</h3>
-        <Button size="sm" variant="outline" type="button" onClick={() => void capabilities.refetch()}>Refresh capabilities</Button>
-      </div>
-      <p className="text-sm text-muted-foreground">Read-only. Runs and cost cover the last 30 days. Missing data is shown as unknown.</p>
-      {capabilities.isPending && <p role="status" className="text-sm text-muted-foreground">Loading capabilities…</p>}
-      {capabilities.error && <p role="alert" className="text-sm text-destructive">{describeError(capabilities.error).body}</p>}
-      {rows?.length === 0 && <p className="text-sm text-muted-foreground">No agents.</p>}
-      {!!rows?.length && (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <caption className="sr-only">Agent capabilities for the last 30 days</caption>
-            <thead className="text-xs text-muted-foreground">
-              <tr>
-                <th scope="col" className="py-1 pr-3 font-medium">Agent</th>
-                <th scope="col" className="py-1 pr-3 font-medium">Model</th>
-                <th scope="col" className="py-1 pr-3 font-medium">Skills</th>
-                <th scope="col" className="py-1 pr-3 font-medium">Open tasks</th>
-                <th scope="col" className="py-1 pr-3 font-medium">Runs</th>
-                <th scope="col" className="py-1 pr-3 font-medium">Cost</th>
-                <th scope="col" className="py-1 font-medium">Timer heartbeat</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(agent => (
-                <tr key={agent.agentId} className="border-t border-border align-top">
-                  <td className="py-2 pr-3">
-                    <Link className="underline underline-offset-2" to={`/${companyPrefix}/agents/${agent.agentId}`}>{agent.name}</Link>
-                    <div className="text-xs text-muted-foreground">
-                      {agent.status}{agent.pauseReason ? ` (${agent.pauseReason})` : ""} · {agent.adapterType}
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3">{agent.model ?? <span className="text-muted-foreground">Unknown</span>}</td>
-                  <td className="py-2 pr-3">
-                    {agent.skills.length === 0 ? <span className="text-muted-foreground">None assigned</span>
-                      : agent.skills.map(skill => (
-                        <div key={skill.key}>{skill.name ?? skill.key}{!skill.resolved && <span className="text-muted-foreground"> (unresolved)</span>}</div>
-                      ))}
-                  </td>
-                  <td className="py-2 pr-3">{agent.openAssignments}</td>
-                  <td className="py-2 pr-3">
-                    {agent.runs.sampleSize === 0 ? <span className="text-muted-foreground">No runs</span>
-                      : `${agent.runs.succeeded} succeeded, ${agent.runs.failed} failed, ${agent.runs.other} other (n=${agent.runs.sampleSize})`}
-                  </td>
-                  <td className="py-2 pr-3">{capabilityCost(agent.cost)}</td>
-                  <td className={`py-2 ${agent.timerHeartbeat.classification === "idle_llm_risk" ? "text-destructive" : ""}`}>
-                    {timerLabels[agent.timerHeartbeat.classification]}
-                    {agent.timerHeartbeat.enabled && agent.timerHeartbeat.intervalSec > 0 && (
-                      <div className="text-xs text-muted-foreground">Every {agent.timerHeartbeat.intervalSec} seconds</div>
-                    )}
-                    {!agent.timerHeartbeat.wellFormed && <div className="text-xs text-muted-foreground">Heartbeat settings are malformed</div>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
 }
 
 export function GovernanceSummarySection({ companyId, companyPrefix }: { companyId: string; companyPrefix: string }) {

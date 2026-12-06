@@ -12,7 +12,7 @@ import { queryKeys } from "@/lib/queryKeys";
 import { formatDateTime } from "@/lib/utils";
 import {
   GovernanceAgentChange, GovernanceRetirementResult, GovernanceWorkerHire,
-} from "./GovernanceOrganizationSection";
+} from "./GovernanceRequestResults";
 import { GovernanceRecoveryIncidentDetails, GovernanceRequestDetails } from "./GovernanceOwnerPanels";
 
 export const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {

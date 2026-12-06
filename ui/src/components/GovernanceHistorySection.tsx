@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import {
   GOVERNANCE_HISTORY_QUERY_MAX,
   type GovernanceHistoryEntry, type GovernanceHistoryFilters, type GovernanceMeasurement, type GovernanceMeasurementWindow,
-  type GovernancePerformanceRate, type GovernanceRecommendation,
+  type GovernancePerformanceRate,
 } from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
 import { describeError } from "@/api/errors";
@@ -278,65 +278,6 @@ export function GovernanceHistorySection({ companyId, companyPrefix }: { company
         <Button size="sm" variant="outline" type="button" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
           {history.isFetchingNextPage ? "Loading…" : "Load older entries"}
         </Button>
-      )}
-    </section>
-  );
-}
-
-const VIA_LABELS: Record<GovernanceRecommendation["via"]["type"], string> = {
-  governance_request: "Agents can propose it as an approval-gated request",
-  native_board_control: "Native Board-only control",
-  proposal_only: "Proposal only (not supported as an action)",
-};
-
-/** Read-only recommendations: nothing here acts; each item names the existing path to act on it. */
-export function GovernanceRecommendationsSection({ companyId, companyPrefix }: { companyId: string; companyPrefix: string }) {
-  const recommendations = useQuery({
-    queryKey: ["governance", companyId, "recommendations"],
-    queryFn: () => governanceApi.recommendations(companyId),
-  });
-  const data = recommendations.data;
-  return (
-    <section className="flex min-w-0 flex-col gap-3" aria-label="Evolution recommendations">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">Recommendations</h3>
-        <Button size="sm" variant="outline" type="button" onClick={() => void recommendations.refetch()}>Refresh recommendations</Button>
-      </div>
-      <p className="text-sm text-muted-foreground">
-        Read-only and deterministic. Nothing is changed automatically. Each recommendation shows its evidence, sample size and rule.
-      </p>
-      {recommendations.isPending && <p role="status" className="text-sm text-muted-foreground">Loading recommendations…</p>}
-      {recommendations.error && <p role="alert" className="text-sm text-destructive">{describeError(recommendations.error).body}</p>}
-      {data && data.recommendations.length === 0 && <p className="text-sm text-muted-foreground">No recommendations for the last {data.window.days} days.</p>}
-      {data && data.recommendations.length > 0 && (
-        <ul className="flex flex-col gap-2">
-          {data.recommendations.map(item => (
-            <li key={item.id} className="rounded-md border border-border p-2 text-sm">
-              <p className="font-medium">{item.title}</p>
-              <p className="text-xs text-muted-foreground">{item.detail}</p>
-              <p className="text-xs">
-                {VIA_LABELS[item.via.type]}{item.via.action ? `: ${item.via.action.replaceAll("_", " ")}` : ""}{item.via.path ? ` (${item.via.path})` : ""}
-                {" · "}sample {item.sampleSize}
-                {item.agentIds.map(agentId => (
-                  <span key={agentId}> · <Link className="underline underline-offset-2" to={`/${companyPrefix}/agents/${agentId}`}>agent {agentId.slice(0, 8)}</Link></span>
-                ))}
-              </p>
-              <details className="text-xs">
-                <summary className="cursor-pointer text-muted-foreground">Evidence and rule</summary>
-                <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(item.evidence, null, 2)}</pre>
-                <p className="mt-1 text-muted-foreground">{item.rule}</p>
-              </details>
-            </li>
-          ))}
-        </ul>
-      )}
-      {data && (
-        <details className="text-xs">
-          <summary className="cursor-pointer text-muted-foreground">Not supported by governance</summary>
-          <ul className="mt-1 list-disc pl-4">
-            {data.unsupported.map(item => <li key={item.key}>{item.key.replaceAll("_", " ")}: {item.reason}</li>)}
-          </ul>
-        </details>
       )}
     </section>
   );

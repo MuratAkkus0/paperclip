@@ -23,14 +23,10 @@ import {
 import { GovernanceOnboarding } from "../components/GovernanceOnboarding";
 import { GovernancePolicyEditor } from "../components/GovernancePolicyEditor";
 import { GovernanceObjectivesSection } from "../components/GovernanceObjectivesSection";
-import { GovernanceOrganizationSection } from "../components/GovernanceOrganizationSection";
-import {
-  GovernanceCapabilitiesSection, GovernanceStarterRoutinesSection, governanceNotificationLabels, summaryCost,
-} from "../components/GovernancePhase2Sections";
-import { GovernancePerformanceSection } from "../components/GovernancePerformanceSection";
-import { GovernanceExperimentsSection } from "../components/GovernanceExperimentsSection";
-import { GovernanceLessonsSection } from "../components/GovernanceLessonsSection";
-import { GovernanceHistorySection, GovernanceRecommendationsSection } from "../components/GovernanceHistorySection";
+import { GovernanceOrganizationTab } from "../components/GovernanceOrganizationTab";
+import { GovernanceStarterRoutinesSection, governanceNotificationLabels, summaryCost } from "../components/GovernancePhase2Sections";
+import { GovernanceImprovementTab } from "../components/GovernanceImprovementTab";
+import { GovernanceHistorySection } from "../components/GovernanceHistorySection";
 import { GovernanceHealthPanel, GovernancePolicyRevisionsSection } from "../components/GovernanceOwnerPanels";
 
 const TABS = [
@@ -388,15 +384,11 @@ export function GovernanceDashboard() {
           <TabsContent value="objectives" className="mt-4">
             <SectionCard><GovernanceObjectivesSection companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>
           </TabsContent>
-          <TabsContent value="organization" className="mt-4 flex flex-col gap-4">
-            <SectionCard><GovernanceOrganizationSection companyId={companyId} companyPrefix={companyPrefix} current={current} /></SectionCard>
-            <SectionCard><GovernanceCapabilitiesSection companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>
+          <TabsContent value="organization" className="mt-4">
+            <GovernanceOrganizationTab companyId={companyId} companyPrefix={companyPrefix} current={current} />
           </TabsContent>
-          <TabsContent value="improvement" className="mt-4 flex flex-col gap-4">
-            <SectionCard><GovernancePerformanceSection companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>
-            <SectionCard><GovernanceExperimentsSection companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>
-            <SectionCard><GovernanceLessonsSection companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>
-            <SectionCard><GovernanceRecommendationsSection companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>
+          <TabsContent value="improvement" className="mt-4">
+            <GovernanceImprovementTab companyId={companyId} companyPrefix={companyPrefix} />
           </TabsContent>
           <TabsContent value="history" className="mt-4">
             <SectionCard><GovernanceHistorySection companyId={companyId} companyPrefix={companyPrefix} /></SectionCard>
