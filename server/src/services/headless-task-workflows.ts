@@ -17,6 +17,7 @@ import {
   type IssueStatus,
 } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
+import { assertAgentAcceptsNewAssignment } from "./agent-assignability.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import type { heartbeatService } from "./heartbeat.js";
 import { issueTreeControlService } from "./issue-tree-control.js";
@@ -184,6 +185,12 @@ export async function assignTask(
           ...(input.assigneeAgentId ? { assigneeAgentId: input.assigneeAgentId } : {}),
           ...(input.assignee ? { for: input.assignee } : {}),
         });
+    // Fork governance: a retiring agent accepts no new assignment.
+    if (resolvedAgentId) {
+      await assertAgentAcceptsNewAssignment(tx, issue.companyId, resolvedAgentId, {
+        currentAssigneeAgentId: issue.assigneeAgentId,
+      });
+    }
 
     if (opts?.authorizeTargetAssignee) {
       await opts.authorizeTargetAssignee(tx, resolvedAgentId);
@@ -454,6 +461,12 @@ export async function handoffTask(
       nextAssigneeAgentId = await resolveAssigneeAgent(tx, issue.companyId, {
         for: input.assignee,
       });
+      // Fork governance: a retiring agent accepts no new assignment.
+      if (nextAssigneeAgentId) {
+        await assertAgentAcceptsNewAssignment(tx, issue.companyId, nextAssigneeAgentId, {
+          currentAssigneeAgentId: issue.assigneeAgentId,
+        });
+      }
       nextAssigneeUserId = null;
       assigneeChanging = true;
     }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   IssueExecutionDecision,
   IssueExecutionMonitorClearReason,
@@ -1268,6 +1269,28 @@ export type CompletionReviewStageEntry =
  * pending stage (with the monitor transition for the new assignee), leave the
  * task free to close, or refuse the transition. Refusals fail closed.
  */
+/**
+ * Fork governance (soft retirement): the `issueService.update` option for a
+ * server-computed execution-policy transition. A stage handoff or a return to
+ * the recorded return assignee continues existing work, so a retiring
+ * participant may receive it. Only when the request did not change the policy
+ * itself (a newly authored policy is a new assignment and stays strict), and
+ * only for the exact agent the transition chose. Policy writes refuse a newly
+ * added retiring participant (`assertExecutionPolicyParticipantsAcceptAssignment`
+ * in issue create/update), so an unchanged policy only names participants
+ * admitted before the retirement.
+ */
+export function executionPolicyAssignmentContinuation(input: {
+  transitionPatch: Record<string, unknown>;
+  previousPolicy?: unknown;
+  nextPolicy?: unknown;
+}): { assignmentContinuation?: { source: "execution_policy"; agentId: string } } {
+  const agentId = input.transitionPatch.assigneeAgentId;
+  if (typeof agentId !== "string" || !agentId) return {};
+  if (!isDeepStrictEqual(input.previousPolicy ?? null, input.nextPolicy ?? null)) return {};
+  return { assignmentContinuation: { source: "execution_policy", agentId } };
+}
+
 export function completionReviewStageEntry(issue: IssueLike, actorAgentId: string): CompletionReviewStageEntry {
   let patch: Record<string, unknown>;
   try {

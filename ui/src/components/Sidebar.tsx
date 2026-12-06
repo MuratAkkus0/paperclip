@@ -26,6 +26,7 @@ import {
   LayoutGrid,
   Users,
   Compass,
+  ShieldCheck,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -40,6 +41,7 @@ import { useResponsibilitiesEnabled } from "@/hooks/useResponsibilitiesEnabled";
 import { SidebarRecentTasks } from "./SidebarRecentTasks";
 import { useDialogActions } from "../context/DialogContext";
 import { useCompany } from "../context/CompanyContext";
+import { useGovernanceEnabled } from "./GovernanceSettingsSection";
 import { heartbeatsApi } from "../api/heartbeats";
 import { instanceSettingsApi } from "../api/instanceSettings";
 import { queryKeys } from "../lib/queryKeys";
@@ -70,6 +72,8 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
   const { selectedCompanyId, selectedCompany } = useCompany();
   const { enabled: streamlinedUiEnabled } = useStreamlinedUiEnabled();
   const inboxBadge = useInboxBadge(selectedCompanyId);
+  // Shown once the owner turns governance on (any mode but Disabled); hidden for callers without governance access.
+  const governanceEnabled = useGovernanceEnabled(selectedCompanyId);
   const { data: experimentalSettings } = useQuery({
     queryKey: queryKeys.instance.experimentalSettings,
     queryFn: () => instanceSettingsApi.getExperimental(),
@@ -204,6 +208,9 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
               {agentChatEnabled && !chatRail ? chatItem : null}
             </>
           )}
+          {governanceEnabled ? (
+            <SidebarNavItem to="/governance" label="AI Governance" icon={ShieldCheck} />
+          ) : null}
           {showDecisions ? (
             <SidebarNavItem
               to="/decisions"

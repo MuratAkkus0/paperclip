@@ -102,6 +102,7 @@ import {
 } from "../services/headless-common.js";
 import { executeCoalescedHeadlessComment } from "../services/headless-comment-group-commit.js";
 import { emitChatStartedIfFirstOwnerTurn } from "../services/product-telemetry.js";
+import { assertAgentAcceptsNewAssignment } from "../services/agent-assignability.js";
 import {
   createBatchIssuesPlan,
   mutateIssueKvLabels,
@@ -1067,6 +1068,12 @@ export function headlessChannelsSchemasRoutes(
         const statusChanging = nextStatus !== undefined && nextStatus !== locked.status;
         const assigneeChanging =
           nextAssigneeAgentId !== undefined && nextAssigneeAgentId !== locked.assigneeAgentId;
+        // Fork governance: a retiring agent accepts no new assignment.
+        if (assigneeChanging && nextAssigneeAgentId) {
+          await assertAgentAcceptsNewAssignment(tx, locked.companyId, nextAssigneeAgentId, {
+            currentAssigneeAgentId: locked.assigneeAgentId,
+          });
+        }
         if ((statusChanging || assigneeChanging) && locked.claimTokenHash !== null) {
           const claimToken = extractClaimToken(
             typeof b.claimToken === "string" ? b.claimToken : undefined,

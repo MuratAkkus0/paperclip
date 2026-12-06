@@ -3225,3 +3225,131 @@ export * from "./cloud-inference.js";
 export * from "./onboarding-telemetry.js";
 export * from "./upstream-failure-codes.js";
 export * from "./headless/index.js";
+
+export {
+  DEFAULT_GOVERNANCE_POLICY,
+  governanceModeSchema,
+  governancePolicySchema,
+  governancePolicyRevisionSchema,
+  governanceRecoveryIncidentSchema,
+  governancePolicyChangeSchema,
+  governancePolicyRevisionHistoryEntrySchema,
+  updateGovernancePolicySchema,
+  type GovernancePolicy,
+  type GovernancePolicyChange,
+  type GovernancePolicyRevision,
+  type GovernancePolicyRevisionHistoryEntry,
+  type GovernanceRecoveryIncident,
+} from "./governance.js";
+export {
+  GOVERNANCE_REQUEST_RISK, GOVERNANCE_REQUEST_CLOSE_REASONS, GOVERNANCE_HEALTH_SIGNALS, governanceHealthSchema, type GovernanceHealth,
+  GOVERNANCE_HEALTH_QUEUES, governanceHealthMetricsSchema, type GovernanceHealthMetrics,
+} from "./governance.js";
+export {
+  GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES,
+  GOVERNANCE_REQUEST_ACTIONS, governanceRequestActionSchema, governanceRequestTargetTypeSchema,
+  governanceRequestInputSchema, governanceRequestSchema,
+  type GovernanceRequestAction, type GovernanceRequestInput, type GovernanceRequest,
+} from "./governance.js";
+export { governanceObjectiveInputSchema, governanceObjectiveSchema, type GovernanceObjectiveInput, type GovernanceObjective } from "./governance.js";
+export {
+  GOVERNANCE_OBJECTIVE_PRIORITIES, GOVERNANCE_OBJECTIVE_CRITERIA_MAX, GOVERNANCE_OBJECTIVE_MAX_BUDGET_CENTS, governanceObjectivePrioritySchema,
+  type GovernanceObjectivePriority, GOVERNANCE_MAX_REQUIRED_COVERAGE, GOVERNANCE_MAX_COVERAGE_MEMBERS, governanceRequiredCoverageEntrySchema,
+  type GovernanceRequiredCoverageEntry,
+  GOVERNANCE_MAX_REQUEST_KIND_RULES, GOVERNANCE_MAX_REQUEST_KIND_ROLES, GOVERNANCE_KIND_NOT_ALLOWED_CODE,
+  GOVERNANCE_REQUESTER_ROLE_NOT_ALLOWED_CODE, governanceRequestKindRuleSchema, governanceRequestKindRefusal,
+  type GovernanceRequestKindRule,
+} from "./governance.js";
+export {
+  GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_ATTEMPTS, GOVERNANCE_RECOVERY_MAX_AGE_HOURS,
+  GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS, GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS,
+} from "./governance.js";
+export {
+  GOVERNANCE_MAX_PROTECTED_AGENTS, GOVERNANCE_RETIREMENT_REASON_MAX,
+  governanceCoverageActionSchema, governanceCoverageEnforcementSchema, governanceCoverageSchema,
+  governanceRetirementSchema, governanceRetirementStateSchema,
+  type GovernanceCoverage, type GovernanceCoverageAction, type GovernanceRetirement, type GovernanceRetirementState,
+} from "./governance.js";
+export {
+  GOVERNANCE_STARTER_ROUTINE_KEYS,
+  governanceCapabilitiesSchema,
+  governanceCapabilitySchema,
+  governanceStarterRoutineInstallSchema,
+  governanceStarterRoutineInstalledSchema,
+  governanceStarterRoutineKeySchema,
+  governanceStarterRoutineSchema,
+  governanceSummaryDecisionSchema,
+  governanceSummaryQuerySchema,
+  governanceSummarySchema,
+  GOVERNANCE_NOTIFICATION_CONDITIONS,
+  governanceNotificationConditionSchema,
+  governanceNotificationSchema,
+  type GovernanceNotification,
+  type GovernanceNotificationCondition,
+  governanceTimerHeartbeatClassSchema,
+  type GovernanceCapabilities,
+  type GovernanceCapability,
+  type GovernanceStarterRoutine,
+  type GovernanceStarterRoutineInstall,
+  type GovernanceStarterRoutineInstalled,
+  type GovernanceStarterRoutineKey,
+  type GovernanceSummary,
+  type GovernanceSummaryDecision,
+  type GovernanceTimerHeartbeatClass,
+} from "./governance.js";
+export {
+  GOVERNANCE_PERFORMANCE_DEFAULT_MIN_SAMPLE, GOVERNANCE_PERFORMANCE_DEFAULT_WINDOW_DAYS, GOVERNANCE_PERFORMANCE_MAX_WINDOW_DAYS,
+  GOVERNANCE_PERFORMANCE_TASK_CLASSES, governancePerformanceCohortSchema, governancePerformanceMissingSchema,
+  governancePerformanceQuerySchema, governancePerformanceRateSchema, governancePerformanceSchema, governancePerformanceTaskClassSchema,
+  type GovernancePerformance, type GovernancePerformanceCohort, type GovernancePerformanceQuery, type GovernancePerformanceRate,
+  type GovernancePerformanceTaskClass, governancePerformanceObjectiveProgressSchema, type GovernancePerformanceObjectiveProgress,
+} from "./governance.js";
+export {
+  GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, GOVERNANCE_EXPERIMENT_DEFAULT_GUARDRAIL, GOVERNANCE_EXPERIMENT_METRICS,
+  GOVERNANCE_EXPERIMENT_STATES, GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT,
+  governanceExperimentCandidateSchema, governanceExperimentEvaluationSchema, governanceExperimentGuardrailsSchema,
+  governanceExperimentMetricSchema, governanceExperimentModelSchema, governanceExperimentPolicySchema, governanceExperimentSchema,
+  governanceExperimentStateSchema,
+  type GovernanceExperiment, type GovernanceExperimentCandidate, type GovernanceExperimentEvaluation, type GovernanceExperimentGuardrails,
+  type GovernanceExperimentMetric, type GovernanceExperimentPolicy, type GovernanceExperimentState,
+} from "./governance.js";
+export {
+  GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_MAX_BUDGET_CENTS, GOVERNANCE_HIRE_ROLES,
+  GOVERNANCE_HIRE_RUNNER_PROFILES, governanceHireRunnerProfile, type GovernanceHireRunnerProfile,
+  GOVERNANCE_MODEL_ADAPTER_TYPES, governanceModelRuntime, governanceCatalogModelKey, governanceCatalogEntryCoversRuntime,
+  governanceCatalogAllowsModel, governanceCatalogAllowsSkill, type GovernanceModelRuntime, type GovernanceCatalogModel,
+  governanceHirePolicySchema, governanceHireDisabledReason,
+} from "./governance.js";
+export {
+  GOVERNANCE_LESSON_APPLICABILITY_MAX, GOVERNANCE_LESSON_EVIDENCE_TYPES, GOVERNANCE_LESSON_KINDS, GOVERNANCE_LESSON_MAX_EVIDENCE,
+  GOVERNANCE_LESSON_STATEMENT_MAX, GOVERNANCE_LESSON_STATES, GOVERNANCE_LESSON_TITLE_MAX, GOVERNANCE_LESSONS_SKILL_SLUG,
+  governanceLessonApplicabilitySchema, governanceLessonEvidenceInputSchema, governanceLessonEvidenceTypeSchema,
+  governanceLessonInputSchema, governanceLessonKindSchema, governanceLessonQuerySchema, governanceLessonRejectSchema,
+  governanceLessonSchema, governanceLessonStateSchema, governanceLessonSupersedeSchema, governanceLessonVerificationSchema,
+  type GovernanceLesson, type GovernanceLessonInput, type GovernanceLessonKind, type GovernanceLessonQuery, type GovernanceLessonState,
+  type GovernanceLessonSupersede, type GovernanceLessonVerification,
+} from "./governance.js";
+export {
+  GOVERNANCE_EVOLUTION_DEFAULT_WINDOW_DAYS, GOVERNANCE_EVOLUTION_EXCLUSION_HOURS, GOVERNANCE_EVOLUTION_MAX_WINDOW_DAYS,
+  GOVERNANCE_HISTORY_DEFAULT_DAYS, GOVERNANCE_HISTORY_DEFAULT_LIMIT, GOVERNANCE_HISTORY_MAX_DAYS, GOVERNANCE_HISTORY_MAX_LIMIT,
+  GOVERNANCE_HISTORY_ACTOR_TYPES, GOVERNANCE_HISTORY_OUTCOMES, GOVERNANCE_HISTORY_QUERY_MAX, type GovernanceHistoryFilters,
+  GOVERNANCE_MEASURED_ACTIONS, GOVERNANCE_RECOMMENDATION_KINDS,
+  governanceEvolutionPolicySchema, governanceHistoryActivitySchema, governanceHistoryEntrySchema, governanceHistoryQuerySchema,
+  governanceHistoryRequestSchema, governanceHistorySchema, governanceMeasurementSchema, governanceMeasurementWindowSchema,
+  governanceRecommendationSchema, governanceRecommendationsSchema,
+  type GovernanceEvolutionPolicy, type GovernanceHistory, type GovernanceHistoryActivity, type GovernanceHistoryEntry,
+  type GovernanceHistoryQuery, type GovernanceHistoryRequest, type GovernanceMeasurement, type GovernanceMeasurementWindow,
+  type GovernanceRecommendation, type GovernanceRecommendations,
+} from "./governance.js";
+export {
+  GOVERNANCE_POLICY_PREVIEW_EFFECTS, GOVERNANCE_POLICY_PREVIEW_ISSUE_CODES, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema,
+  type GovernancePolicyPreview, type GovernancePolicyPreviewInput,
+} from "./governance.js";
+export {
+  GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS,
+  GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, governanceProposalLimits,
+  GOVERNANCE_OWNER_DECISION_KINDS, GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS, governanceOwnerDecisionSettings, type GovernanceOwnerDecisionKind, GOVERNANCE_DECISION_OUTCOMES, governanceAgentCapabilitiesSchema, governanceAgentMetricsQuerySchema,
+  governanceAgentPolicyKindSchema, governanceAgentPolicySchema, governanceDecisionOutcomeSchema, governanceRequestCheckSchema,
+  type GovernanceAgentCapabilities, type GovernanceAgentMetricsQuery, type GovernanceAgentPolicy, type GovernanceAgentPolicyKind,
+  type GovernanceDecisionOutcome, type GovernanceRequestCheck,
+} from "./governance.js";

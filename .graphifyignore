@@ -1,0 +1,24 @@
+# Keep the graph to product source code. Tests, fixtures, docs and assets
+# roughly triple the graph without helping code navigation.
+tests/
+**/__tests__/
+**/__fixtures__/
+**/test-fixtures/
+**/*.test.ts
+**/*.test.tsx
+**/*.test.mjs
+**/*.spec.ts
+**/*.stories.tsx
+doc/
+docs/
+.agents/
+.github/
+evals/
+maps/
+releases/
+skills-releases/
+report/
+screenshots/
+announcements/
+**/dist/
+**/target/

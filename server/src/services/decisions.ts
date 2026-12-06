@@ -20,6 +20,7 @@ import { decisionContinuationService, type DecisionContinuationWake } from "./de
 import { decisionEffectRecoveryService } from "./decision-effect-recovery.js";
 import { decisionExpiryService } from "./decision-expiry.js";
 import { notifyDecisionCreated, writeDecisionChange } from "./decision-work-notifications.js";
+import { notifyGovernanceOwnerDecision } from "./governance/owner-decision-notify.js";
 
 type Snapshot = { status: string; assigneeAgentId: string | null; assigneeUserId: string | null; updatedAt: string;
   descendantCount?: number; descendantIds?: string[]; childCount?: number; attentionArchive?: unknown };
@@ -266,6 +267,7 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
     await logActivity(dbOrTx, { companyId: input.companyId, actorType: "agent", actorId: input.agentId, agentId: input.agentId,
       runId: input.runId, action: "decision.created", entityType: "decision", entityId: id,
       details: { originIssueId: provenance.issueId, originAgentId: input.agentId, originResponsibleUserId: provenance.run.responsibleUserId } });
+    await notifyGovernanceOwnerDecision(dbOrTx, { itemType: "decision", row: created });
     return created;
   }
 

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "mode": "policy_autonomy",
+  "emergencyStop": false,
+  "recovery": {
+    "graceSeconds": 120,
+    "dailyLimit": 5,
+    "minSpacingSeconds": 30,
+    "excludedAgentIds": ["22222222-2222-4222-8222-222222222222"],
+    "allowedFailureClasses": ["rate_limit", "quota_exhausted"],
+    "maxAttemptsPerIncident": 2,
+    "maxRecoveryAgeHours": 24,
+    "backoffCeilingSeconds": 600,
+    "jitterSeconds": 60
+  },
+  "routines": {
+    "minScheduleIntervalMinutes": 15
+  },
+  "proposals": {
+    "dailyLimitPerAgent": 5,
+    "expiryHours": 24
+  },
+  "protectedAgentIds": ["11111111-1111-4111-8111-111111111111"],
+  "autoApply": {
+    "kinds": ["routine_pause", "experiment_rollback"],
+    "dailyLimit": 3
+  },
+  "experiments": {
+    "maxConcurrent": 1,
+    "allowedModels": [
+      { "adapterType": "codex_local", "model": "gpt-5-mini" },
+      { "adapterType": "claude_local", "model": "claude-sonnet-4-5" }
+    ],
+    "allowedSkillKeys": ["company/<companyId>/review-checklist"]
+  },
+  "hire": {
+    "maxActiveGovernedWorkers": 2,
+    "maxMonthlyBudgetCents": 5000,
+    "allowedAdapterTypes": ["claude_local"],
+    "allowedRoles": ["engineer", "qa", "researcher"],
+    "maxHiresPerDay": 1
+  },
+  "evolution": {
+    "minSample": 10,
+    "measurementWindowDays": 7
+  },
+  "requiredCoverage": [
+    { "label": "Planning", "agentIds": ["11111111-1111-4111-8111-111111111111"] },
+    { "label": "Verification", "roles": ["qa"] }
+  ],
+  "requestKinds": {
+    "worker_hire": { "requesterRoles": ["ceo", "cto"] },
+    "issue_transfer": { "allowed": false }
+  },
+  "ownerDecisions": {
+    "enabled": true,
+    "deciderAgentId": "22222222-2222-4222-8222-222222222222",
+    "waitHours": 0,
+    "kinds": ["questions", "confirmations", "verdicts", "task_suggestions", "decisions"]
+  }
+}

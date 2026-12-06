@@ -114,6 +114,12 @@ export function initializeImportedAgentConfigurationInTransaction(tx: Db, public
   return lifecycle.initializeImportedAgentConfigurationInTransaction(tx, createAgentLifecycleEffects(), publications, id, data);
 }
 
+export function updateAgentConfigurationInTransaction(tx: Db, publications: ActivityPublication[],
+  ...args: [id: string, data: Parameters<typeof lifecycle.updateAgentConfigurationInTransaction>[4],
+    options?: Parameters<typeof lifecycle.updateAgentConfigurationInTransaction>[5]]) {
+  return lifecycle.updateAgentConfigurationInTransaction(tx, createAgentLifecycleEffects(), publications, ...args);
+}
+
 export function requestAgentHireInTransaction(tx: Db, publications: ActivityPublication[],
   ...args: Parameters<ReturnType<typeof createAgentLifecycle>["requestHire"]>) {
   return lifecycle.requestAgentHireInTransaction(tx, createAgentLifecycleEffects(), publications, ...args);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Issue, PaperclipPluginManifestV1 } from "@paperclipai/shared";
+import { definePlugin } from "@paperclipai/plugin-sdk";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 
 function seededIssue(input: Partial<Issue> & Pick<Issue, "id" | "companyId" | "title">): Issue {
@@ -42,6 +43,51 @@ function seededIssue(input: Partial<Issue> & Pick<Issue, "id" | "companyId" | "t
 }
 
 describe("plugin SDK test harness", () => {
+  it("proves the read-only governance worker's event, job, tool and teardown contracts", async () => {
+    const tool = {
+      name: "recovery_status",
+      displayName: "Recovery status",
+      description: "Read the recovery status for the current company.",
+      parametersSchema: { type: "object" as const, additionalProperties: false },
+    };
+    const manifest: PaperclipPluginManifestV1 = {
+      id: "fixture.governance", apiVersion: 1, version: "0.1.0", displayName: "Governance proof",
+      description: "Read-only SDK proof", author: "Tests", categories: ["automation"],
+      capabilities: ["events.subscribe", "jobs.schedule", "agent.tools.register"],
+      entrypoints: { worker: "./worker.js" }, tools: [tool],
+      jobs: [{ jobKey: "reconcile", displayName: "Reconcile", schedule: "0 0 * * *" }],
+    };
+    const harness = createTestHarness({ manifest });
+    const dirty = new Set<string>();
+    const observed = new Set<string>();
+    let unsubscribe: (() => void) | undefined;
+    const plugin = definePlugin({
+      async setup(ctx) {
+        unsubscribe = ctx.events.on("agent.run.failed", async event => { dirty.add(event.companyId); });
+        ctx.jobs.register("reconcile", async () => {
+          for (const companyId of dirty) observed.add(companyId);
+          dirty.clear();
+        });
+        ctx.tools.register(tool.name, tool, async (_params, caller) => ({
+          data: { observed: observed.has(caller.companyId), runId: caller.runId },
+        }));
+      },
+      async onShutdown() { unsubscribe?.(); },
+    });
+
+    await plugin.definition.setup(harness.ctx);
+    await harness.emit("agent.run.failed", { companyId: "untrusted" }, { companyId: "observed" });
+    await harness.runJob("reconcile");
+    expect(await harness.executeTool(tool.name, {}, { companyId: "observed", runId: "run-a" }))
+      .toEqual({ data: { observed: true, runId: "run-a" } });
+    expect(await harness.executeTool(tool.name, {}, { companyId: "untrusted", runId: "run-b" }))
+      .toEqual({ data: { observed: false, runId: "run-b" } });
+    await plugin.definition.onShutdown?.();
+    await harness.emit("agent.run.failed", {}, { companyId: "after-stop" });
+    await harness.runJob("reconcile");
+    expect(observed.has("after-stop")).toBe(false);
+  });
+
   it("rejects project snapshot requests that the host would deny", async () => {
     const manifest: PaperclipPluginManifestV1 = {
       id: "paperclip.test-project-snapshots",

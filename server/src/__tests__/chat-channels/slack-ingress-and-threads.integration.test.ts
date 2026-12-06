@@ -10,7 +10,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import request from "supertest";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { agents, agentWakeupRequests, activityLog, chatActions, chatConversations, chatDeliveries, chatEndpointResources, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companies, heartbeatRunEvents, heartbeatRuns, issueComments, issues, executionWorkspaces, projects, toolConnections } from "@paperclipai/db";
+import { agents, agentWakeupRequests, activityLog, governanceAgentRetirements, governancePolicyRevisions, chatActions, chatConversations, chatDeliveries, chatEndpointResources, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatPublications, companies, heartbeatRunEvents, heartbeatRuns, issueComments, issues, executionWorkspaces, projects, toolConnections } from "@paperclipai/db";
 import type { Message } from "chat";
 import { type ChatChannelService } from "../../services/chat-channels.js";
 import type { ChatSdkMessageTrigger } from "../../services/chat-sdk-runtime.js";
@@ -2085,5 +2085,101 @@ describeEmbeddedPostgres("chat channels: slack ingress and threads", () => {
       ),
     ).toBe(true);
     expect(wakeup).toHaveBeenCalledTimes(variants.length * 2);
+  });
+  it("holds a new conversation for a retiring endpoint agent unassigned, without wakes or retries (fork governance)", async () => {
+    const fixture = await seedCompany();
+    const { callbacks, endpoint, service, wakeup } =
+      await configuredSlackEndpoint(fixture, { linkedBoardUser: true, allowUnlinkedPeople: false });
+    const policy = (mode: string, revision: number) => db.insert(governancePolicyRevisions).values({
+      companyId: fixture.companyId, revision, authorizedBy: "owner-user",
+      policy: { schemaVersion: 1, mode, emergencyStop: false } as never,
+    });
+    await policy("approval", 1);
+    await db.insert(governanceAgentRetirements).values({
+      companyId: fixture.companyId, agentId: fixture.assignedAgentId, appliedByUserId: "owner-user", reason: "Role ends.",
+    });
+    const root = makeThread({ channelId: "C-RETIRING", id: "slack:C-RETIRING:4100.1", name: "retiring" });
+    await deliverMessage({ callbacks, endpointId: endpoint.id, thread: root.thread,
+      message: makeMessage({ id: "4100.1", text: "Please help", mentioned: true, userId: "UBOARD" }), trigger: "mention" });
+    const conversation = (await service.listConversations(endpoint.id)).find(row => row.externalThreadId === root.thread.id)!;
+    const task = (await readIssuesById(conversation.issueId!))[0]!;
+    expect(task).toMatchObject({ assigneeAgentId: null, assigneeUserId: null, status: "todo" });
+    expect(wakeup).not.toHaveBeenCalled();
+    const audit = await db.select().from(activityLog).where(and(eq(activityLog.companyId, fixture.companyId),
+      eq(activityLog.action, "chat.intake_unassigned")));
+    expect(audit).toEqual([expect.objectContaining({ entityId: task.id,
+      details: expect.objectContaining({ reason: "assignments_closed", retiringAgentId: fixture.assignedAgentId }) })]);
+    // A follow-up is saved on the same task and settled: no wake, no retry loop.
+    await deliverMessage({ callbacks, endpointId: endpoint.id, thread: root.thread,
+      message: makeMessage({ id: "4100.2", text: "Anyone?", userId: "UBOARD" }), trigger: "subscribed_message" });
+    expect(wakeup).not.toHaveBeenCalled();
+    const deliveries = await readChatDeliveriesByEndpointId(endpoint.id);
+    expect(deliveries.filter(row => row.conversationId === conversation.id).map(row => row.state)).toEqual(["processed", "processed"]);
+    expect((await readIssueCommentsByIssueId(task.id)).map(row => row.body)).toEqual(expect.arrayContaining(["Anyone?"]));
+    // Attachments cannot be imported without the inbound wake: the saved input says so, nothing is silent.
+    await deliverMessage({ callbacks, endpointId: endpoint.id, thread: root.thread,
+      message: makeMessage({ id: "4100.3", text: "See file", userId: "UBOARD",
+        attachments: [{ type: "file", name: "spec.txt", mimeType: "text/plain", fetchData: async () => Buffer.from("spec") } as never] }),
+      trigger: "subscribed_message" });
+    expect(wakeup).not.toHaveBeenCalled();
+    const heldDeliveries = (await readChatDeliveriesByEndpointId(endpoint.id)).filter(row => row.conversationId === conversation.id);
+    expect(heldDeliveries.map(row => row.state)).toEqual(["processed", "processed", "processed"]);
+    expect(heldDeliveries.map(row => row.redactedError)).toEqual(expect.arrayContaining([
+      expect.stringContaining("1 attached file(s) were not imported")]));
+    expect((await readIssueCommentsByIssueId(task.id)).map(row => row.body)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^See file\n\n\(1 attached file was not imported because this task has no assignee/)]));
+    const attachmentAudit = await db.select().from(activityLog).where(and(eq(activityLog.companyId, fixture.companyId),
+      eq(activityLog.action, "chat.held_attachments_not_imported")));
+    expect(attachmentAudit).toEqual([expect.objectContaining({ entityId: task.id,
+      details: expect.objectContaining({ attachmentCount: 1, reason: "assignments_closed" }) })]);
+    // The held task can only go back to the endpoint agent, once new assignments reopen.
+    await expect(issueService(db).update(task.id, { assigneeAgentId: fixture.assignedAgentId }))
+      .rejects.toMatchObject({ status: 409, details: expect.objectContaining({ reason: "assignments_closed" }) });
+    await expect(issueService(db).update(task.id, { assigneeAgentId: fixture.replacementAgentId }))
+      .rejects.toMatchObject({ status: 409, details: expect.objectContaining({ code: "chat_binding_agent_locked" }) });
+    // Governance disabled: native intake assigns and wakes as before.
+    await policy("disabled", 2);
+    expect((await issueService(db).update(task.id, { assigneeAgentId: fixture.assignedAgentId }))?.assigneeAgentId)
+      .toBe(fixture.assignedAgentId);
+    const next = makeThread({ channelId: "C-RETIRING", id: "slack:C-RETIRING:4200.1", name: "retiring" });
+    await deliverMessage({ callbacks, endpointId: endpoint.id, thread: next.thread,
+      message: makeMessage({ id: "4200.1", text: "Native again", mentioned: true, userId: "UBOARD" }), trigger: "mention" });
+    const nativeConversation = (await service.listConversations(endpoint.id)).find(row => row.externalThreadId === next.thread.id)!;
+    expect((await readIssuesById(nativeConversation.issueId!))[0]).toMatchObject({ assigneeAgentId: fixture.assignedAgentId });
+    expect(wakeup).toHaveBeenCalledTimes(1);
+  });
+  it("keeps native delivery and the binding lock for a natively released bound task when governance is disabled", async () => {
+    const fixture = await seedCompany();
+    const { callbacks, endpoint, service, wakeup } =
+      await configuredSlackEndpoint(fixture, { linkedBoardUser: true, allowUnlinkedPeople: false });
+    // A retirement row exists but governance was never enabled: it is dormant.
+    await db.insert(governanceAgentRetirements).values({
+      companyId: fixture.companyId, agentId: fixture.assignedAgentId, appliedByUserId: "owner-user", reason: "Role ends.",
+    });
+    const root = makeThread({ channelId: "C-RELEASED", id: "slack:C-RELEASED:4300.1", name: "released" });
+    await deliverMessage({ callbacks, endpointId: endpoint.id, thread: root.thread,
+      message: makeMessage({ id: "4300.1", text: "Please help", mentioned: true, userId: "UBOARD" }), trigger: "mention" });
+    const conversation = (await service.listConversations(endpoint.id)).find(row => row.externalThreadId === root.thread.id)!;
+    expect((await readIssuesById(conversation.issueId!))[0]).toMatchObject({ assigneeAgentId: fixture.assignedAgentId });
+    expect(wakeup).toHaveBeenCalledTimes(1);
+    await db.update(issues).set({ status: "todo", checkoutRunId: null, executionRunId: null }).where(eq(issues.id, conversation.issueId!));
+    await issueService(db).release(conversation.issueId!, fixture.assignedAgentId);
+    expect((await readIssuesById(conversation.issueId!))[0]).toMatchObject({ assigneeAgentId: null, assigneeUserId: null });
+    // Native: the binding lock still refuses any agent change, also back to the endpoint agent.
+    await expect(issueService(db).update(conversation.issueId!, { assigneeAgentId: fixture.assignedAgentId }))
+      .rejects.toMatchObject({ status: 409, details: expect.objectContaining({ code: "chat_binding_agent_locked" }) });
+    // Native: a follow-up goes through native wake staging (whose authority denies the unassigned task),
+    // not the governance hold.
+    const nativeOutcome = await deliverMessage({ callbacks, endpointId: endpoint.id, thread: root.thread,
+      message: makeMessage({ id: "4300.2", text: "Anyone?", userId: "UBOARD" }), trigger: "subscribed_message" })
+      .then(() => null, (error: unknown) => error);
+    expect(nativeOutcome).toMatchObject({ status: 403 });
+    const followUp = (await readChatDeliveriesByEndpointId(endpoint.id)).filter(row => row.conversationId === conversation.id).at(-1)!;
+    expect(followUp.redactedError ?? "").not.toContain("no work was scheduled");
+    const wakeActions = await db.select().from(chatActions).where(and(eq(chatActions.deliveryId, followUp.id),
+      eq(chatActions.kind, "inbound_wakeup")));
+    expect(wakeActions).toHaveLength(1);
+    expect(await db.select().from(activityLog).where(and(eq(activityLog.companyId, fixture.companyId),
+      inArray(activityLog.action, ["chat.intake_unassigned", "chat.held_attachments_not_imported"])))).toEqual([]);
   });
 });
