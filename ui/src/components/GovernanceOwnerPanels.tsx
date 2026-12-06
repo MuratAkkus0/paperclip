@@ -176,7 +176,7 @@ export function GovernanceHealthPanel({ companyId }: { companyId: string }) {
 const RISK_LABELS = { low: "Low", medium: "Medium", high: "High" } as const;
 
 const CLOSE_REASON_LABELS: Record<NonNullable<GovernanceRequest["closure"]>["reason"], string> = {
-  expired: "Expired before it was applied (requests last 24 hours).",
+  expired: "Expired before it was applied (requests wait 24 hours unless the policy sets another time).",
   policy_changed: "Closed because the governance policy changed after it was filed.",
   stale_revision: "Closed because the target changed after approval.",
   rejected: "The native approval was rejected.",

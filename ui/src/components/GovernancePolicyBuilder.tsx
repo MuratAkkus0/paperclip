@@ -3,7 +3,8 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { ChevronRight, Plus, X } from "lucide-react";
 import {
   AGENT_ROLE_LABELS, AGENT_ROLES, GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES,
-  GOVERNANCE_HIRE_RUNNER_PROFILES, GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_AGE_HOURS, GOVERNANCE_RECOVERY_MAX_ATTEMPTS,
+  GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS, GOVERNANCE_HIRE_RUNNER_PROFILES,
+  GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_AGE_HOURS, GOVERNANCE_RECOVERY_MAX_ATTEMPTS,
   GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS, GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS, GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT,
   GOVERNANCE_REQUEST_ACTIONS, governanceHireRunnerProfile, type Agent, type GovernanceRequest,
 } from "@paperclipai/shared";
@@ -379,6 +380,12 @@ function ProposalsSection({ draft, onChange, roleOptions, requestLabels }: Secti
     else next[kind] = { ...(allowed ? {} : { allowed: false }), ...(roles.length ? { requesterRoles: roles } : {}) };
     onChange(withKey(draft, "requestKinds", Object.keys(next).length ? next : undefined));
   }
+  const limits = (asObject(draft.proposals) ?? {}) as Record<string, unknown>;
+  function setLimit(key: "dailyLimitPerAgent" | "expiryHours", value: number | undefined) {
+    const { [key]: _previous, ...rest } = limits;
+    const next = value === undefined ? rest : { ...rest, [key]: value };
+    onChange(withKey(draft, "proposals", Object.keys(next).length ? next : undefined));
+  }
   return (
     <Section title="What agents may propose"
       description="Every kind of change an agent can ask for. Switch one off and no agent may propose it. Paperclip's own safety checks (for example rolling back a failed experiment) are not affected."
@@ -386,6 +393,18 @@ function ProposalsSection({ draft, onChange, roleOptions, requestLabels }: Secti
         "A proposal changes nothing by itself: it becomes an approval card for you, unless it is listed under \"Done without asking you\".",
         "\"Only these roles\" is optional. Leave it empty and any agent may propose that kind. Fill it and only agents carrying one of those role labels may.",
       ]}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Proposals per agent per day"
+          hint={`1–${GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT}. Empty: ${GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT}. Past it, that agent's next proposal is refused until 24 hours have passed.`}>
+          <NumberInput value={asNumber(limits.dailyLimitPerAgent)} min={1} max={GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT}
+            placeholder={String(GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT)} onChange={value => setLimit("dailyLimitPerAgent", value)} />
+        </Field>
+        <Field label="A waiting proposal expires after (hours)"
+          hint={`1–${GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS}. Empty: ${GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS}. Only matters for proposals that wait for you; ones done without asking apply at once.`}>
+          <NumberInput value={asNumber(limits.expiryHours)} min={1} max={GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS}
+            placeholder={String(GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS)} onChange={value => setLimit("expiryHours", value)} />
+        </Field>
+      </div>
       {!wellFormed ? (
         <p className="text-xs text-muted-foreground">requestKinds in the JSON is not an object; fix it in the JSON editor.</p>
       ) : (

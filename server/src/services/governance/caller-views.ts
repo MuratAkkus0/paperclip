@@ -9,7 +9,7 @@
 import { and, eq } from "drizzle-orm";
 import { agents, type Db } from "@paperclipai/db";
 import {
-  GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT,
+  GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, governanceProposalLimits, GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT,
   GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT,
   GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES, GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_REQUEST_RISK, governanceCatalogEntryCoversRuntime,
   governanceHireDisabledReason, governanceModelRuntime,
@@ -25,7 +25,6 @@ import { getGovernancePerformance } from "./performance.js";
 import { getGovernancePolicy } from "./policy.js";
 import { agentProposalsSince, governanceProposalRefusal } from "./requests.js";
 
-const REQUEST_EXPIRY_HOURS = 24;
 
 /** Who may propose each kind (the server enforces it per target in the kind handlers; see request-kinds.ts). */
 export const GOVERNANCE_PROPOSER_SCOPE: Readonly<Record<GovernanceRequestAction, string>> = Object.freeze({
@@ -62,9 +61,9 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
   const { policy, revision } = await getGovernancePolicy(db, companyId);
   const [caller] = await db.select({ adapterType: agents.adapterType, adapterConfig: agents.adapterConfig, role: agents.role }).from(agents)
     .where(and(eq(agents.companyId, companyId), eq(agents.id, agentId)));
-  const used = Math.min(GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT,
-    (await agentProposalsSince(db, companyId, agentId, new Date())).length);
-  const left = GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT - used;
+  const limits = governanceProposalLimits(policy);
+  const used = (await agentProposalsSince(db, companyId, agentId, new Date(), limits.dailyLimitPerAgent)).length;
+  const left = limits.dailyLimitPerAgent - used;
   const gate = governanceProposalRefusal(policy);
   const autoKinds = policy.mode === "policy_autonomy" && !policy.emergencyStop ? [...policy.autoApply?.kinds ?? []] : [];
   const kinds = GOVERNANCE_REQUEST_ACTIONS.map(kind => {
@@ -104,8 +103,8 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
       dailyLimit: autoKinds.length ? policy.autoApply?.dailyLimit ?? GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT : null,
     },
     caps: {
-      dailyProposalLimit: GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, dailyProposalsUsed: used, dailyProposalsLeft: left,
-      requestExpiryHours: REQUEST_EXPIRY_HOURS,
+      dailyProposalLimit: limits.dailyLimitPerAgent, dailyProposalsUsed: used, dailyProposalsLeft: left,
+      requestExpiryHours: limits.expiryHours,
       minScheduleIntervalMinutes: policy.routines?.minScheduleIntervalMinutes ?? GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES,
       experimentsMaxConcurrent: catalog ? catalog.maxConcurrent ?? GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT : null,
     },

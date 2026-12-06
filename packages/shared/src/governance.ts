@@ -14,6 +14,19 @@ export const GOVERNANCE_AUTO_APPLY_KINDS = [
 ] as const;
 /** Largest rolling 24-hour cap on automatic applies an owner may set. */
 export const GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT = 500;
+/** Default for policy.proposals.dailyLimitPerAgent: proposals one agent may submit per rolling 24 hours (replays are not counted). */
+export const GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT = 5;
+export const GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT = 500;
+/** Default for policy.proposals.expiryHours: how long a request waits for a decision. */
+export const GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS = 24;
+export const GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS = 720;
+/** The effective per-agent daily proposal limit and request lifetime of a policy. */
+export function governanceProposalLimits(policy: { proposals?: { dailyLimitPerAgent?: number; expiryHours?: number } }) {
+  return {
+    dailyLimitPerAgent: policy.proposals?.dailyLimitPerAgent ?? GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT,
+    expiryHours: policy.proposals?.expiryHours ?? GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS,
+  };
+}
 /** Default minimum interval between two runs of a governed routine schedule. */
 export const GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES = 15;
 /** Default rolling 24-hour cap on automatically applied governance requests per company. */
@@ -285,6 +298,13 @@ export const governancePolicySchema = z.object({
   autoApply: z.object({
     kinds: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)).min(1).max(GOVERNANCE_AUTO_APPLY_KINDS.length),
     dailyLimit: z.number().int().min(1).max(GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT).optional(),
+  }).strict().optional(),
+  /** Agent proposal limits. Absent fields keep the defaults (5 proposals per agent per day, 24 hours to expiry). */
+  proposals: z.object({
+    /** Most proposals one agent may submit per rolling 24 hours. */
+    dailyLimitPerAgent: z.number().int().min(1).max(GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT).optional(),
+    /** Hours a request waits for a decision before it expires. */
+    expiryHours: z.number().int().min(1).max(GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS).optional(),
   }).strict().optional(),
   /**
    * Owner catalog and limits for governed experiments (Phase 4B). The same catalog (allowedModels,
@@ -1795,8 +1815,6 @@ export const GOVERNANCE_DECISION_OUTCOMES = [
 ] as const;
 export const governanceDecisionOutcomeSchema = z.enum(GOVERNANCE_DECISION_OUTCOMES);
 
-/** Most proposals one agent may submit per rolling 24 hours (idempotent replays are not counted). */
-export const GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT = 5;
 
 /**
  * Result of POST …/agent-requests/check: the exact submit admission, evaluated without writing. Not a grant: the

@@ -5,7 +5,7 @@ import {
   type Db,
 } from "@paperclipai/db";
 import {
-  GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_KIND_NOT_ALLOWED_CODE,
+  GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_KIND_NOT_ALLOWED_CODE, governanceProposalLimits,
   governanceRequestKindRefusal, type GovernanceDecisionOutcome, type GovernancePolicy,
   type GovernanceRequest, type GovernanceRequestCheck, type GovernanceRequestInput,
 } from "@paperclipai/shared";
@@ -32,7 +32,9 @@ type Row = typeof governanceRequests.$inferSelect;
 type Approval = typeof approvals.$inferSelect;
 type Actor = ReadActor;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const AGENT_DAILY_LIMIT = GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT;
+const HOUR_MS = 60 * 60 * 1000;
+/** When a request created now stops waiting: the owner's policy.proposals.expiryHours, 24 hours by default. */
+const expiryOf = (policy: GovernancePolicy, now: Date) => new Date(now.getTime() + governanceProposalLimits(policy).expiryHours * HOUR_MS);
 const SYSTEM_ACTOR_ID = "governance-requests";
 
 export async function lockCompany(tx: Transaction, companyId: string) {
@@ -349,11 +351,11 @@ export async function autoApplyAllowed(tx: Transaction, companyId: string, polic
  * The agent's own proposals in the last 24 hours. System-origin requests (evaluator decisions, owner stops and
  * their re-files) carry the subject agent's id but are not the agent's proposals, so they never use its cap.
  */
-export function agentProposalsSince(tx: Pick<Db, "select">, companyId: string, agentId: string, now: Date) {
+export function agentProposalsSince(tx: Pick<Db, "select">, companyId: string, agentId: string, now: Date, limit: number) {
   return tx.select({ id: governanceRequests.id }).from(governanceRequests).where(and(
     eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId), eq(governanceRequests.origin, "agent"),
     gt(governanceRequests.createdAt, new Date(now.getTime() - DAY_MS)),
-  )).limit(AGENT_DAILY_LIMIT);
+  )).limit(limit);
 }
 
 /** Audit action for an agent submission that replayed its idempotency key (duplicate suppression is measured, spec 13). */
@@ -390,7 +392,7 @@ type Pending = { request: Row; approval: Approval | null };
  */
 type Admission =
   | { type: "replay"; revision: number; existing: Pending }
-  | { type: "recovery"; revision: number; incident: { issueId: string; sourceRunId: string }; now: Date }
+  | { type: "recovery"; revision: number; policy: GovernancePolicy; incident: { issueId: string; sourceRunId: string }; now: Date }
   | {
     type: "new"; revision: number; policy: GovernancePolicy; authorizedBy: string | null; handler: KindHandler;
     target: ResolvedTarget; paramsHash: string; autoApply: boolean; now: Date;
@@ -472,7 +474,7 @@ async function admitGovernanceRequest(tx: Transaction, input: SubmitInput, actor
     .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
     .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.agentId, agentId),
       eq(governanceRequests.idempotencyKey, input.idempotencyKey)));
-  if (input.action === "cancel_provider_recovery") return admitRecovery(tx, input, actor, revision, existing);
+  if (input.action === "cancel_provider_recovery") return admitRecovery(tx, input, actor, revision, policy, existing);
   if (existing) {
     if (!sameParams(existing.request, input))
       throw conflict("Idempotency key already belongs to a different governance request.");
@@ -500,8 +502,9 @@ async function admitGovernanceRequest(tx: Transaction, input: SubmitInput, actor
     await invalidateGovernanceRequest(tx, row.request, invalidationFor(state, row.request, revision));
   }
   const now = new Date();
-  const recent = await agentProposalsSince(tx, companyId, agentId, now);
-  if (recent.length >= AGENT_DAILY_LIMIT)
+  const dailyLimit = governanceProposalLimits(policy).dailyLimitPerAgent;
+  const recent = await agentProposalsSince(tx, companyId, agentId, now, dailyLimit);
+  if (recent.length >= dailyLimit)
     throw forbidden("Daily governance proposal limit reached.", { code: GOVERNANCE_DAILY_PROPOSAL_LIMIT_CODE });
   const autoApply = await autoApplyAllowed(tx, companyId, policy, authorizedBy, handler, target, now);
   return { type: "new", revision, policy, authorizedBy, handler, target, paramsHash, autoApply, now };
@@ -657,11 +660,11 @@ async function executeAdmission(tx: Transaction, db: Db, input: SubmitInput, adm
     return { result: view(existing.request, existing.approval, revision), publications: await replayAudit(tx, existing.request, input.runId) };
   }
   if (admission.type === "recovery")
-    return writeRecovery(tx, input as RecoveryInput, admission.revision, admission.incident, admission.now);
+    return writeRecovery(tx, input as RecoveryInput, admission.revision, admission.policy, admission.incident, admission.now);
   const { revision, policy, authorizedBy, handler, target, paramsHash, now } = admission;
   {
     const id = randomUUID();
-    const expiresAt = new Date(now.getTime() + DAY_MS);
+    const expiresAt = expiryOf(policy, now);
     const actionHash = sha256(canonicalJson([
       id, companyId, input.action, paramsHash, target.expectedRevision, revision, expiresAt.toISOString(),
     ]));
@@ -751,7 +754,7 @@ export async function createSystemGovernanceRequest(tx: Transaction, input: {
   const open = await settleOpenGovernanceRequests(tx, matches, revision, now);
   if (open) return { request: open, publications: [] as ActivityPublication[], lifecycleAgentId: undefined as string | undefined };
   const id = randomUUID();
-  const expiresAt = new Date(now.getTime() + DAY_MS);
+  const expiresAt = expiryOf(policy, now);
   const actionHash = sha256(canonicalJson([id, companyId, action, paramsHash, target.expectedRevision, revision, expiresAt.toISOString()]));
   const base = {
     id, companyId, agentId, requesterRunId: null, issueId: target.issueId, sourceRunId: null, incidentId: null, approvalId: null,
@@ -791,7 +794,7 @@ type RecoveryInput = Extract<GovernanceRequestInput, { action: "cancel_provider_
 };
 
 /** Phase 1 provider recovery admission, unchanged apart from the generic columns. */
-async function admitRecovery(tx: Transaction, input: RecoveryInput, actor: Actor, revision: number,
+async function admitRecovery(tx: Transaction, input: RecoveryInput, actor: Actor, revision: number, policy: GovernancePolicy,
   existing: Pending | undefined): Promise<Admission> {
   const { companyId, agentId } = input;
   const [incident] = await tx.select({
@@ -825,10 +828,11 @@ async function admitRecovery(tx: Transaction, input: RecoveryInput, actor: Actor
     isNull(governanceRequests.appliedAt), isNull(governanceRequests.invalidatedAt))).for("update");
   for (const row of open) await invalidateGovernanceRequest(tx, row, row.policyRevision !== revision ? "policy_changed" : "superseded");
   const now = new Date();
-  const recent = await agentProposalsSince(tx, companyId, agentId, now);
-  if (recent.length >= AGENT_DAILY_LIMIT)
+  const dailyLimit = governanceProposalLimits(policy).dailyLimitPerAgent;
+  const recent = await agentProposalsSince(tx, companyId, agentId, now, dailyLimit);
+  if (recent.length >= dailyLimit)
     throw forbidden("Daily governance proposal limit reached.", { code: GOVERNANCE_DAILY_PROPOSAL_LIMIT_CODE });
-  return { type: "recovery", revision, incident: { issueId: incident.issueId, sourceRunId: incident.sourceRunId }, now };
+  return { type: "recovery", revision, policy, incident: { issueId: incident.issueId, sourceRunId: incident.sourceRunId }, now };
 }
 
 function recoveryParamsHash(input: RecoveryInput) {
@@ -836,13 +840,13 @@ function recoveryParamsHash(input: RecoveryInput) {
 }
 
 /** Phase 1 provider recovery submission writes: the native approval card, the request row and its audit. */
-async function writeRecovery(tx: Transaction, input: RecoveryInput, revision: number,
+async function writeRecovery(tx: Transaction, input: RecoveryInput, revision: number, policy: GovernancePolicy,
   incident: { issueId: string; sourceRunId: string }, now: Date) {
   const { companyId, agentId } = input;
   const params = { incidentId: input.incidentId };
   const paramsHash = recoveryParamsHash(input);
   const id = randomUUID();
-  const expiresAt = new Date(now.getTime() + DAY_MS);
+  const expiresAt = expiryOf(policy, now);
   const actionHash = createHash("sha256").update(JSON.stringify([
     id, companyId, input.action, input.incidentId, incident.issueId, incident.sourceRunId, revision, expiresAt.toISOString(),
   ])).digest("hex");

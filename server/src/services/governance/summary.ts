@@ -58,7 +58,7 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
 
 /** An automatic Retry this long past its due time without a requested Retry is overdue. */
 export const GOVERNANCE_HEALTH_OVERDUE_RECOVERY_MS = 15 * 60_000;
-/** An open request (awaiting approval, the owner, or the apply of its approval) filed longer ago than this is stuck (requests expire after 24 hours). */
+/** An open request (awaiting approval, the owner, or the apply of its approval) filed longer ago than this is stuck (requests expire after 24 hours unless the policy sets proposals.expiryHours). */
 export const GOVERNANCE_HEALTH_STUCK_REQUEST_MS = 12 * 60 * 60_000;
 /** A queued native wakeup older than this counts as backlog. */
 export const GOVERNANCE_HEALTH_WAKEUP_BACKLOG_MS = 15 * 60_000;

@@ -30,6 +30,7 @@ import {
   GOVERNANCE_HISTORY_DEFAULT_LIMIT, GOVERNANCE_HISTORY_MAX_DAYS, GOVERNANCE_MEASURED_ACTIONS, GOVERNANCE_PERFORMANCE_DEFAULT_MIN_SAMPLE,
   type GovernanceHistory, type GovernanceHistoryActivity, type GovernanceHistoryEntry, type GovernanceHistoryFilters, type GovernanceHistoryRequest,
   type GovernanceMeasurement, type GovernanceMeasurementWindow, type GovernancePolicy,
+  GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS,
 } from "@paperclipai/shared";
 import { badRequest } from "../../errors.js";
 import { authorizationService, type AuthorizationActor } from "../authorization.js";
@@ -42,8 +43,8 @@ export { summarizeForHistory };
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/** Requests expire 24 hours after creation (requests.ts); 2 days bounds the created_at index scan with slack. */
-const REQUEST_LIFETIME_BOUND_MS = 2 * DAY_MS;
+/** A request lives at most policy.proposals.expiryHours (capped); one more day bounds the created_at index scan with slack. */
+const REQUEST_LIFETIME_BOUND_MS = GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS * HOUR_MS + DAY_MS;
 const RELATED_ACTIVITY_LIMIT = 500;
 /** Largest batch the filtered scan reads per round while it looks for limit + 1 visible entries. */
 const SCAN_BATCH_MAX = 500;
