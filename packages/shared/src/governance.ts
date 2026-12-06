@@ -119,7 +119,17 @@ export const governanceExperimentPolicySchema = z.object({
   maxConcurrent: z.number().int().min(1).max(GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT).optional(),
   allowedModels: z.array(governanceExperimentModelSchema).max(50),
   allowedSkillKeys: z.array(z.string().trim().min(1).max(200)).max(100),
+  /**
+   * When true, every skill of the company library is allowed, including skills added later; allowedSkillKeys is
+   * then not consulted. The per-kind refusals (connector, restricted-source, runtime-managed skills) still apply.
+   */
+  allowAllSkills: z.boolean().optional(),
 }).strict();
+
+/** True when the owner catalog allows this skill key: listed, or the catalog allows every company skill. */
+export function governanceCatalogAllowsSkill(catalog: { allowedSkillKeys: readonly string[]; allowAllSkills?: boolean }, key: string) {
+  return catalog.allowAllSkills === true || catalog.allowedSkillKeys.includes(key);
+}
 
 /**
  * Adapter types a governed worker_hire may create (Phase 5B). claude_local and gemini_local need no route-only
@@ -1842,6 +1852,8 @@ export const governanceAgentPolicySchema = z.object({
     adapterType: z.string().nullable(),
     models: z.array(z.string()),
     skillKeys: z.array(z.string()),
+    /** True when the owner allows every company skill: any key of the company skill library may be proposed. */
+    allSkills: z.boolean().optional(),
   }),
   /** Governed hiring caps; null while hiring is not enabled. */
   hire: z.object({

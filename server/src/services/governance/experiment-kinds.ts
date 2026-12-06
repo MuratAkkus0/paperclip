@@ -24,7 +24,9 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { agentConfigRevisions, agents, approvals, companySkills, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
 import type { GovernanceExperimentConfigValues } from "@paperclipai/db";
-import { GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, governanceModelRuntime, type GovernancePolicy } from "@paperclipai/shared";
+import {
+  GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, governanceCatalogAllowsSkill, governanceModelRuntime, type GovernancePolicy,
+} from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
 import { persistActivity, type ActivityPublication } from "../activity-log.js";
@@ -166,7 +168,7 @@ async function assertCandidateAllowed(tx: Transaction, companyId: string, agent:
   }
   if (candidate.desiredSkills !== undefined) {
     const keys = [...new Set(candidate.desiredSkills)];
-    const outside = keys.filter(key => !catalog.allowedSkillKeys.includes(key));
+    const outside = keys.filter(key => !governanceCatalogAllowsSkill(catalog, key));
     if (outside.length) throw unprocessable("Candidate skills must be in the owner's experiment catalog.", { code: "governance_experiment_catalog", keys: outside });
     const found = keys.length ? await tx.select({ key: companySkills.key }).from(companySkills)
       .where(and(eq(companySkills.companyId, companyId), inArray(companySkills.key, keys))) : [];

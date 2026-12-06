@@ -86,7 +86,7 @@ export function governanceOnboardingDraft(policy: GovernancePolicy, mode: Mode):
 
 /**
  * Guided onboarding: shows each mode, what it enables and the prerequisites from real data. The button only
- * fills the policy editor with the next mode; the owner still previews and saves it there.
+ * fills the policy editor with the next mode; the owner still saves it there, after confirming its effects.
  */
 export function GovernanceOnboarding({ companyId, current, onPrepare }: {
   companyId: string; current: GovernancePolicyRevision; onPrepare: (policy: GovernancePolicy) => void;

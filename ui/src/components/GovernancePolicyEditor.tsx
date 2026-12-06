@@ -5,6 +5,7 @@ import type { GovernancePolicy, GovernancePolicyPreview, GovernancePolicyRevisio
 import { describeError } from "@/api/errors";
 import { governanceApi } from "@/api/governance";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { GovernancePolicyBuilder } from "./GovernancePolicyBuilder";
 
@@ -27,22 +28,6 @@ const EXPERIMENT_EFFECT_LABELS: Record<GovernancePolicyPreview["experiments"][nu
   catalog_only: "no change now",
 };
 
-const HIRE_REASON_LABELS = { hire_caps: "off (hire caps)", catalog: "off (no catalog)" } as const;
-
-function json(value: unknown) {
-  return value === null || value === undefined ? "not set" : JSON.stringify(value);
-}
-
-function list(values: string[]) {
-  return values.length ? values.join(", ") : "none";
-}
-
-/** A catalog entry as "adapter[ provider[/harness]]/model". */
-function modelName(entry: { adapterType: string; model: string; provider?: string; acpxAgent?: string }) {
-  const runtime = [entry.provider, entry.acpxAgent].filter(Boolean).join("/");
-  return `${entry.adapterType}${runtime ? ` ${runtime}` : ""}/${entry.model}`;
-}
-
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -52,13 +37,25 @@ function parseObject(text: string): Record<string, unknown> | null {
   }
 }
 
+/** Experiments the save changes now; an experiment that only stays in the catalog is not a side effect. */
+function affectedExperiments(preview: GovernancePolicyPreview) {
+  return preview.experiments.filter(item => item.effect !== "catalog_only");
+}
+
+/** True when saving does more than store the new settings, so the owner is asked first. */
+function hasSideEffects(preview: GovernancePolicyPreview) {
+  return preview.invalidatedRequests.length > 0 || preview.staleHires.length > 0 || affectedExperiments(preview).length > 0
+    || preview.mode.effects.length > 0;
+}
+
 /**
- * Validated policy editor with a dry-run preview. Save is offered only for the exact text and revision that was
- * previewed and found valid, so the owner always sees what a save closes, re-files or withdraws first.
+ * Policy editor with one Save button. Save first asks the server for a dry run of exactly this draft and revision: a
+ * policy that is not valid shows its problems and is not saved; one whose save closes requests, withdraws hires, touches
+ * experiments or changes the mode asks for confirmation with those effects listed; anything else is saved at once.
  */
 export function GovernancePolicyEditor({ companyId, companyPrefix, current, requestLabels, prefill }: {
   companyId: string; companyPrefix: string; current: GovernancePolicyRevision; requestLabels: Record<GovernanceRequest["action"], string>;
-  /** Draft placed in the editor by onboarding (a new nonce replaces the draft); it is never previewed or saved automatically. */
+  /** Draft placed in the editor by onboarding (a new nonce replaces the draft); it is never checked or saved automatically. */
   prefill?: { policy: GovernancePolicy; nonce: number } | null;
 }) {
   const client = useQueryClient();
@@ -66,63 +63,70 @@ export function GovernancePolicyEditor({ companyId, companyPrefix, current, requ
   const [draft, setDraft] = useState<string | null>(null);
   const text = draft ?? initial;
   const [parseError, setParseError] = useState<string | null>(null);
-  const [previewed, setPreviewed] = useState<{ text: string; result: GovernancePolicyPreview } | null>(null);
-  const result = previewed && previewed.text === text && previewed.result.expectedRevision === current.revision ? previewed.result : null;
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  /** Problems the server found in the draft with this exact text. */
+  const [rejected, setRejected] = useState<{ text: string; issues: GovernancePolicyPreview["issues"] } | null>(null);
+  /** A valid dry run waiting for the owner's confirmation. */
+  const [confirming, setConfirming] = useState<GovernancePolicyPreview | null>(null);
+  const issues = rejected && rejected.text === text ? rejected.issues : [];
   const containerRef = useRef<HTMLDivElement>(null);
   const prefillNonce = prefill?.nonce;
   useEffect(() => {
     if (!prefill) return;
     setDraft(JSON.stringify(prefill.policy, null, 2));
-    setPreviewed(null);
+    setRejected(null);
     setParseError(null);
     containerRef.current?.scrollIntoView?.({ block: "start" });
     // Only a new prefill request replaces the draft.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillNonce]);
 
-  const preview = useMutation({
-    mutationFn: (input: { text: string; policy: Record<string, unknown> }) => governanceApi.previewPolicy(companyId, current.revision, input.policy),
-    onSuccess: (value, input) => setPreviewed({ text: input.text, result: value }),
-  });
   const save = useMutation({
     mutationFn: (value: GovernancePolicyPreview) => governanceApi.save(companyId, value.expectedRevision, value.policy!),
     onSuccess: saved => {
       client.setQueryData(["governance", companyId, "policy"], saved);
       setDraft(null);
-      setPreviewed(null);
+      setRejected(null);
+      setConfirming(null);
       void client.invalidateQueries({ queryKey: ["governance", companyId] });
     },
-    onError: () => client.invalidateQueries({ queryKey: ["governance", companyId, "policy"] }),
+    onError: () => {
+      setConfirming(null);
+      void client.invalidateQueries({ queryKey: ["governance", companyId, "policy"] });
+    },
+  });
+  const check = useMutation({
+    mutationFn: (input: { text: string; policy: Record<string, unknown> }) => governanceApi.previewPolicy(companyId, current.revision, input.policy),
+    onSuccess: (value, input) => {
+      if (!value.valid || !value.policy) setRejected({ text: input.text, issues: value.issues });
+      else if (hasSideEffects(value)) setConfirming(value);
+      else save.mutate(value);
+    },
   });
 
-  function runPreview() {
+  function runSave() {
     setParseError(null);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch (error) {
-      setParseError(error instanceof Error ? error.message : "The policy is not valid JSON.");
+    setRejected(null);
+    save.reset();
+    const parsed = parseObject(text);
+    if (!parsed) {
+      setParseError("The policy is not a valid JSON object. Fix it under “Advanced: edit as JSON”, or discard the changes.");
       return;
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      setParseError("The policy must be a JSON object.");
-      return;
-    }
-    preview.mutate({ text, policy: parsed as Record<string, unknown> });
+    check.mutate({ text, policy: parsed });
   }
 
   const dirty = draft !== null;
+  const busy = check.isPending || save.isPending;
   return (
     <div ref={containerRef} className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
         <h3 className="text-sm font-semibold">Policy</h3>
         <p className="text-sm text-muted-foreground">
-          Choose what agents may do on their own and what waits for you. Changes stay a draft of revision {current.revision} until you
-          preview and save them.
+          Choose what agents may do on their own and what waits for you. Nothing changes until you save. If saving would close open
+          requests or affect running work, you are asked first.
         </p>
       </div>
-      <fieldset disabled={save.isPending} className="contents">
+      <fieldset disabled={busy} className="contents">
         <GovernancePolicyBuilder companyId={companyId} draft={parseObject(text)} requestLabels={requestLabels}
           onChange={next => { setDraft(JSON.stringify(next, null, 2)); setParseError(null); }} />
         <details className="rounded-lg border border-border p-3 text-sm" open={parseObject(text) === null || undefined}>
@@ -130,133 +134,113 @@ export function GovernancePolicyEditor({ companyId, companyPrefix, current, requ
           <p className="my-2 text-xs text-muted-foreground">
             The same draft as the form above. Edits here show in the form as soon as the JSON is a valid object.
           </p>
-          <Textarea ref={textareaRef} aria-label="Governance policy JSON" className="font-mono text-xs" rows={14} spellCheck={false} value={text}
+          <Textarea aria-label="Governance policy JSON" className="font-mono text-xs" rows={14} spellCheck={false} value={text}
             onChange={event => setDraft(event.target.value)} />
         </details>
       </fieldset>
-      <div className={"sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/95 p-3 backdrop-blur" +
-        (dirty ? "" : " opacity-90")}>
+      {parseError && <p role="alert" className="text-sm text-destructive">{parseError}</p>}
+      {check.error && <p role="alert" className="text-sm text-destructive">{describeError(check.error).body}</p>}
+      {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
+      {issues.length > 0 && (
+        <div role="alert" className="flex flex-col gap-1 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
+          <p className="font-medium text-destructive">Not saved. Fix {issues.length === 1 ? "this" : "these"} first:</p>
+          <ul className="flex list-disc flex-col gap-1 pl-5">
+            {issues.map((issue, index) => (
+              <li key={`${issue.code}-${issue.path}-${index}`}>
+                {issue.message}
+                {issue.path && <span className="text-xs text-muted-foreground"> (setting: <span className="font-mono">{issue.path}</span>)</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/95 p-3 backdrop-blur">
         <span className="mr-auto text-sm text-muted-foreground">
-          {dirty ? (result ? "Preview ready. Check it below, then save." : "Unsaved changes.") : "No changes."}
+          {check.isPending ? "Checking…" : save.isPending ? "Saving…" : dirty ? "Unsaved changes." : `Saved as revision ${current.revision}.`}
         </span>
         {dirty && (
-          <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => { setDraft(null); setPreviewed(null); setParseError(null); }}>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(null); setRejected(null); setParseError(null); }}>
             Discard
           </Button>
         )}
-        <Button size="sm" variant="outline" disabled={preview.isPending || save.isPending} onClick={runPreview}>Preview changes</Button>
-        <Button size="sm" disabled={!result?.valid || !result.policy || save.isPending} onClick={() => result && save.mutate(result)}>
-          Save policy
-        </Button>
+        <Button size="sm" disabled={busy} onClick={runSave}>Save</Button>
       </div>
-      {parseError && <p role="alert" className="text-sm text-destructive">{parseError}</p>}
-      {preview.error && <p role="alert" className="text-sm text-destructive">{describeError(preview.error).body}</p>}
-      {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
-      {previewed && !result && <p className="text-sm text-muted-foreground">The policy or the draft changed since the preview. Preview again.</p>}
-      {result && <GovernancePolicyPreviewPanel preview={result} companyPrefix={companyPrefix} requestLabels={requestLabels} />}
+      <Dialog open={confirming !== null} onOpenChange={open => { if (!open && !save.isPending) setConfirming(null); }}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Saving also changes this</DialogTitle>
+            <DialogDescription>Your settings are fine. Saving them has these effects right away:</DialogDescription>
+          </DialogHeader>
+          {confirming && <SaveEffects preview={confirming} companyPrefix={companyPrefix} requestLabels={requestLabels} />}
+          <DialogFooter>
+            <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => setConfirming(null)}>Cancel</Button>
+            <Button size="sm" disabled={save.isPending} onClick={() => confirming && save.mutate(confirming)}>Save anyway</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
 
-function GovernancePolicyPreviewPanel({ preview, companyPrefix, requestLabels }: {
+function count(amount: number, one: string, many: string) {
+  return `${amount} ${amount === 1 ? one : many}`;
+}
+
+/** What a save does beyond storing the settings, in the owner's words. */
+function SaveEffects({ preview, companyPrefix, requestLabels }: {
   preview: GovernancePolicyPreview; companyPrefix: string; requestLabels: Record<GovernanceRequest["action"], string>;
 }) {
-  const { autoApply, catalog, hire, protectedAgents } = preview;
+  const experiments = affectedExperiments(preview);
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-border p-3 text-sm" aria-label="Policy preview">
-      <p className="font-medium">
-        {preview.valid ? `Saving creates revision ${preview.nextRevision}.` : "This policy cannot be saved."}
-      </p>
-      {preview.issues.length > 0 && (
-        <ul className="flex flex-col gap-1" role="alert">
-          {preview.issues.map((issue, index) => (
-            <li key={`${issue.code}-${issue.path}-${index}`} className="text-destructive">
-              {issue.path ? <span className="font-mono">{issue.path}</span> : "Policy"}: {issue.message}
-              {issue.details && <span className="font-mono text-xs"> {JSON.stringify(issue.details)}</span>}
-            </li>
-          ))}
+    <div className="flex flex-col gap-3 text-sm" aria-label="Effects of saving">
+      {preview.mode.effects.length > 0 && (
+        <ul className="flex list-disc flex-col gap-1 pl-5">
+          {preview.mode.effects.map(effect => <li key={effect}>{EFFECT_LABELS[effect]}</li>)}
         </ul>
       )}
-      {preview.policy && (
-        <>
-          <h4 className="font-medium">Changes</h4>
-          {preview.changes.length === 0 ? <p className="text-muted-foreground">No field changes. A save still creates a new revision.</p> : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead><tr className="text-muted-foreground"><th className="pr-2">Field</th><th className="pr-2">Current</th><th>New</th></tr></thead>
-                <tbody>
-                  {preview.changes.map(change => (
-                    <tr key={change.path} className="border-t border-border align-top">
-                      <td className="pr-2 font-mono">{change.path}</td>
-                      <td className="pr-2 font-mono break-all">{json(change.before)}</td>
-                      <td className="font-mono break-all">{json(change.after)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <p>Mode: {preview.mode.before.replaceAll("_", " ")} → {preview.mode.after?.replaceAll("_", " ")}.
-            Emergency stop: {preview.mode.emergencyStopBefore ? "on" : "off"} → {preview.mode.emergencyStopAfter ? "on" : "off"}.</p>
-          {preview.mode.effects.map(effect => <p key={effect} className="text-muted-foreground">{EFFECT_LABELS[effect]}</p>)}
-          <p>
-            Applied without approval: {list(autoApply.effectiveBefore)} → {list(autoApply.effectiveAfter)}
-            {autoApply.dailyLimitBefore !== autoApply.dailyLimitAfter &&
-              ` (daily cap ${autoApply.dailyLimitBefore ?? "default"} → ${autoApply.dailyLimitAfter ?? "default"})`}.
+      {preview.invalidatedRequests.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <p className="font-medium">
+            {count(preview.invalidatedRequests.length, "open proposal is closed", "open proposals are closed")}. Agents can file them
+            again under the new policy.
           </p>
-          {(catalog.modelsAdded.length + catalog.modelsRemoved.length + catalog.skillsAdded.length + catalog.skillsRemoved.length > 0
-            || catalog.maxConcurrentBefore !== catalog.maxConcurrentAfter) && (
-            <p>
-              Catalog: models added {list(catalog.modelsAdded.map(modelName))}, removed{" "}
-              {list(catalog.modelsRemoved.map(modelName))}; skills added {list(catalog.skillsAdded)},
-              removed {list(catalog.skillsRemoved)}
-              {catalog.maxConcurrentBefore !== catalog.maxConcurrentAfter &&
-                `; simultaneous experiments ${catalog.maxConcurrentBefore ?? "default"} → ${catalog.maxConcurrentAfter ?? "default"}`}.
-            </p>
-          )}
-          <p>
-            Governed hiring: {hire.disabledReasonBefore ? HIRE_REASON_LABELS[hire.disabledReasonBefore] : "on"} →{" "}
-            {hire.disabledReasonAfter ? HIRE_REASON_LABELS[hire.disabledReasonAfter] : "on"}.
-          </p>
-          {(protectedAgents.added.length > 0 || protectedAgents.removed.length > 0) && (
-            <p>
-              Protected agents added {list(protectedAgents.added.map(agent => agent.name ?? `unknown agent ${agent.id.slice(0, 8)}`))}, removed{" "}
-              {list(protectedAgents.removed.map(agent => agent.name ?? `deleted agent ${agent.id.slice(0, 8)}`))}.
-            </p>
-          )}
-        </>
+          <ul className="flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
+            {preview.invalidatedRequests.map(item => (
+              <li key={item.id}>
+                {requestLabels[item.action]}
+                {item.catalogConflict && " (no longer allowed by the new lists)"}
+                {item.approvalId && <> · <Link className="underline" to={`/${companyPrefix}/approvals/${item.approvalId}`}>approval card</Link></>}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
-      {preview.valid && (
-        <>
-          <h4 className="font-medium">Open requests closed by the save ({preview.invalidatedRequests.length})</h4>
-          {preview.invalidatedRequests.length === 0 && <p className="text-muted-foreground">None.</p>}
-          {preview.invalidatedRequests.map(item => (
-            <div key={item.id} className="flex flex-wrap gap-2">
-              <span>{requestLabels[item.action]}</span>
-              <span className="text-muted-foreground">{item.reason.replaceAll("_", " ")}</span>
-              {item.origin === "system" && <span className="text-muted-foreground">governance recommendation</span>}
-              {item.catalogConflict && <span className="text-muted-foreground">outside the new catalog</span>}
-              {item.approvalId && <Link className="underline" to={`/${companyPrefix}/approvals/${item.approvalId}`}>Approval card withdrawn</Link>}
-            </div>
-          ))}
-          <h4 className="font-medium">Experiments affected ({preview.experiments.length})</h4>
-          {preview.experiments.length === 0 && <p className="text-muted-foreground">None.</p>}
-          {preview.experiments.map(item => (
-            <div key={item.experimentId} className="flex flex-wrap gap-2">
-              <Link className="underline" to={`/${companyPrefix}/agents/${item.agentId}`}>View agent</Link>
-              <span>{item.state.replaceAll("_", " ")}: {EXPERIMENT_EFFECT_LABELS[item.effect]}</span>
-              {item.catalogConflict && <span className="text-muted-foreground">candidate outside the new catalog</span>}
-            </div>
-          ))}
-          <h4 className="font-medium">Pending governed hires withdrawn ({preview.staleHires.length})</h4>
-          {preview.staleHires.length === 0 && <p className="text-muted-foreground">None.</p>}
-          {preview.staleHires.map(item => (
-            <div key={item.requestId}>
-              <Link className="underline" to={`/${companyPrefix}/agents/${item.agentId}`}>{item.agentName ?? "Unnamed agent"}</Link>
-              <span className="text-muted-foreground"> hired under revision {item.policyRevision}</span>
-            </div>
-          ))}
-        </>
+      {preview.staleHires.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <p className="font-medium">
+            {count(preview.staleHires.length, "hire waiting for approval is withdrawn", "hires waiting for approval are withdrawn")}.
+          </p>
+          <ul className="flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
+            {preview.staleHires.map(item => (
+              <li key={item.requestId}>
+                <Link className="underline" to={`/${companyPrefix}/agents/${item.agentId}`}>{item.agentName ?? "Unnamed agent"}</Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {experiments.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <p className="font-medium">{count(experiments.length, "running experiment is affected", "running experiments are affected")}.</p>
+          <ul className="flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
+            {experiments.map(item => (
+              <li key={item.experimentId}>
+                <Link className="underline" to={`/${companyPrefix}/agents/${item.agentId}`}>Agent</Link>: {EXPERIMENT_EFFECT_LABELS[item.effect]}
+                {item.catalogConflict && " (its candidate is no longer allowed)"}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );

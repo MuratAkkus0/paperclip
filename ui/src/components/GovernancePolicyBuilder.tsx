@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { ChevronRight, Plus, X } from "lucide-react";
 import {
@@ -11,6 +11,7 @@ import { adaptersApi } from "@/api/adapters";
 import { agentsApi } from "@/api/agents";
 import { companySkillsApi } from "@/api/companySkills";
 import { Button } from "@/components/ui/button";
+import { GovernancePicker } from "./GovernancePicker";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { queryKeys } from "@/lib/queryKeys";
 import { cn } from "@/lib/utils";
@@ -176,63 +177,6 @@ function ChipGroup<T extends string>({ options, selected, onChange, labels, minS
   );
 }
 
-/** Selected values as removable chips plus a picker for the rest; free text is allowed when `allowCustom` is set. */
-function MultiPicker({ selected, options, onChange, placeholder, allowCustom = false, ariaLabel }: {
-  selected: string[]; options: { value: string; label: string }[]; onChange: (next: string[]) => void; placeholder: string;
-  allowCustom?: boolean; ariaLabel: string;
-}) {
-  const listId = useId();
-  const [text, setText] = useState("");
-  const labelOf = (value: string) => options.find(option => option.value === value)?.label ?? value;
-  const remaining = options.filter(option => !selected.includes(option.value));
-  function add(value: string) {
-    const trimmed = value.trim();
-    if (!trimmed || selected.includes(trimmed)) return;
-    if (!allowCustom && !options.some(option => option.value === trimmed)) return;
-    onChange([...selected, trimmed]);
-  }
-  return (
-    <div className="flex flex-col gap-1.5" aria-label={ariaLabel} role="group">
-      {selected.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {selected.map(value => (
-            <span key={value} className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs">
-              {labelOf(value)}
-              <button type="button" aria-label={`Remove ${labelOf(value)}`} className="text-muted-foreground hover:text-foreground"
-                onClick={() => onChange(selected.filter(item => item !== value))}>
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      {allowCustom ? (
-        <>
-          <input className={inputClass} list={listId} placeholder={placeholder} value={text}
-            onChange={event => {
-              const value = event.target.value;
-              // Picking a suggestion from the list adds it at once.
-              if (options.some(option => option.value === value)) { add(value); setText(""); } else setText(value);
-            }}
-            onKeyDown={event => {
-              if (event.key === "Enter") { event.preventDefault(); add(text); setText(""); }
-            }}
-            onBlur={() => { add(text); setText(""); }} />
-          <datalist id={listId}>
-            {remaining.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </datalist>
-        </>
-      ) : (
-        <select className={inputClass} value="" aria-label={placeholder} disabled={remaining.length === 0}
-          onChange={event => add(event.target.value)}>
-          <option value="">{remaining.length === 0 ? "Nothing left to add" : placeholder}</option>
-          {remaining.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
-      )}
-    </div>
-  );
-}
-
 // ─── Runtimes (adapter, or Runner provider) ─────────────────────────────────
 
 /**
@@ -391,8 +335,10 @@ function ProposalsSection({ draft, onChange, roleOptions, requestLabels }: Secti
                 <span className={cn("text-sm", !allowed && "text-muted-foreground line-through")}>{requestLabels[kind]}</span>
                 <ToggleSwitch aria-label={`Allow ${kind}`} checked={allowed} onCheckedChange={next => setRule(kind, next, roles)} />
                 {allowed ? (
-                  <MultiPicker ariaLabel={`Requester roles for ${kind}`} selected={roles} options={roleOptions} allowCustom
-                    placeholder="Any agent" onChange={next => setRule(kind, allowed, next)} />
+                  <GovernancePicker ariaLabel={`Requester roles for ${kind}`} title={`Who may propose: ${requestLabels[kind]}`}
+                    description="Tick the role labels that may propose this. Leave all empty to let any agent propose it."
+                    selected={roles} options={roleOptions} emptyLabel="Any agent" chooseLabel="Limit to roles…"
+                    onChange={next => setRule(kind, allowed, next)} />
                 ) : <span className="text-xs text-muted-foreground">Refused for everyone</span>}
               </div>
             );
@@ -458,8 +404,9 @@ function RecoverySection({ draft, onChange, agentOptions }: SectionProps) {
                   onChange={next => set("allowedFailureClasses", next.length === GOVERNANCE_RECOVERY_FAILURE_CLASSES.length ? undefined : next)} />
               </Field>
               <Field group label="Never retry these agents automatically" className="sm:col-span-2" hint="You can still press Retry on their tasks yourself.">
-                <MultiPicker ariaLabel="Excluded agents" selected={asStrings(recovery.excludedAgentIds)} options={agentOptions}
-                  placeholder="Add an agent…" onChange={next => set("excludedAgentIds", next.length ? next : undefined)} />
+                <GovernancePicker ariaLabel="Excluded agents" title="Never retry these agents automatically"
+                  selected={asStrings(recovery.excludedAgentIds)} options={agentOptions} emptyLabel="No agent is excluded" chooseLabel="Choose agents…"
+                  onChange={next => set("excludedAgentIds", next.length ? next : undefined)} />
               </Field>
             </div>
           </Fold>
@@ -485,8 +432,9 @@ function ProtectionsSection({ draft, onChange, agentOptions, roleOptions }: Sect
         "A job is any name you choose (for example \"Planning\" or \"Code review\"), with the agents that can do it. A retirement is refused when it would leave a job with no working agent.",
       ]}>
       <Field group label="Agents that can never be retired" hint="A proposal to retire one of them is refused.">
-        <MultiPicker ariaLabel="Protected agents" selected={asStrings(draft.protectedAgentIds)} options={agentOptions}
-          placeholder="Add an agent…" onChange={next => onChange(withKey(draft, "protectedAgentIds", next.length ? next : undefined))} />
+        <GovernancePicker ariaLabel="Protected agents" title="Agents that can never be retired"
+          selected={asStrings(draft.protectedAgentIds)} options={agentOptions} emptyLabel="No agent is protected" chooseLabel="Choose agents…"
+          onChange={next => onChange(withKey(draft, "protectedAgentIds", next.length ? next : undefined))} />
       </Field>
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-0.5">
@@ -501,8 +449,10 @@ function ProtectionsSection({ draft, onChange, agentOptions, roleOptions }: Sect
                   onChange={event => setEntry(index, "label", event.target.value)} />
               </Field>
               <Field group label="Agents that can do it">
-                <MultiPicker ariaLabel={`Agents covering ${String(entry.label ?? "")}`} selected={asStrings(entry.agentIds)} options={agentOptions}
-                  placeholder="Add an agent…" onChange={next => setEntry(index, "agentIds", next.length ? next : undefined)} />
+                <GovernancePicker ariaLabel={`Agents covering ${String(entry.label ?? "")}`}
+                  title={`Agents that can do ${typeof entry.label === "string" && entry.label ? `"${entry.label}"` : "this job"}`}
+                  selected={asStrings(entry.agentIds)} options={agentOptions} emptyLabel="No agent chosen" chooseLabel="Choose agents…"
+                  onChange={next => setEntry(index, "agentIds", next.length ? next : undefined)} />
               </Field>
               <Button type="button" size="sm" variant="ghost" className="sm:mt-6" aria-label="Remove this job"
                 onClick={() => setCoverage(coverage.filter((_, position) => position !== index))}>
@@ -511,8 +461,9 @@ function ProtectionsSection({ draft, onChange, agentOptions, roleOptions }: Sect
             </div>
             <Fold label={asStrings(entry.roles).length ? `Also by role label (${asStrings(entry.roles).length})` : "Also by role label"}>
               <Field group label="Role labels" hint="Optional. Every agent that carries one of these role labels also counts for this job, including agents added later.">
-                <MultiPicker ariaLabel={`Roles covering ${String(entry.label ?? "")}`} selected={asStrings(entry.roles)} options={roleOptions}
-                  placeholder="Add a role…" onChange={next => setEntry(index, "roles", next.length ? next : undefined)} />
+                <GovernancePicker ariaLabel={`Roles covering ${String(entry.label ?? "")}`} title="Role labels that count for this job"
+                  selected={asStrings(entry.roles)} options={roleOptions} emptyLabel="No role label" chooseLabel="Choose roles…"
+                  onChange={next => setEntry(index, "roles", next.length ? next : undefined)} />
               </Field>
             </Fold>
           </div>
@@ -542,7 +493,8 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
   const skills = useQuery({
     queryKey: queryKeys.companySkills.list(companyId), queryFn: () => companySkillsApi.list(companyId), enabled: !!experiments,
   });
-  const skillOptions = (skills.data ?? []).map(skill => ({ value: skill.key, label: skill.name }));
+  const skillOptions = (skills.data ?? []).map(skill => ({ value: skill.key, label: skill.name, ...(skill.name !== skill.key ? { hint: skill.key } : {}) }));
+  const allSkills = experiments?.allowAllSkills === true;
   const set = (key: string, value: unknown) => experiments && onChange(withKey(draft, "experiments", withKey(experiments, key, value)));
 
   // Runtimes with a card: used by agents, holding a stored model, or opened by hand.
@@ -598,7 +550,7 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
         "An agent's model can only move within its own group. To use another provider, agents propose hiring a new worker on it.",
         "Switched off, every proposal of these kinds is refused.",
       ]}
-      onEnabledChange={on => onChange(withKey(draft, "experiments", on ? { allowedModels: [], allowedSkillKeys: [] } : undefined))}>
+      onEnabledChange={on => onChange(withKey(draft, "experiments", on ? { allowedModels: [], allowedSkillKeys: [], allowAllSkills: true } : undefined))}>
       {experiments && (
         <>
           <div className="flex flex-col gap-2">
@@ -615,16 +567,19 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
                     {runtime.hireable ? " · new hires can use it" : ""}
                   </span>
                 </div>
-                <MultiPicker ariaLabel={`Allowed models for ${runtime.label}`} selected={selectedOf(runtime)} allowCustom
-                  options={modelsOf(runtime.key).map(model => ({ value: model.id, label: model.label || model.id }))}
-                  placeholder="Pick or type a model…" onChange={next => setModels(runtime, next)} />
+                <GovernancePicker ariaLabel={`Allowed models for ${runtime.label}`} title={`Allowed models: ${runtime.label}`}
+                  description="Tick the models agents may propose for this runtime. The list comes from Paperclip; a model added there later is not allowed until you tick it."
+                  selected={selectedOf(runtime)} allowCustom emptyLabel="No model allowed" chooseLabel="Choose models…"
+                  options={modelsOf(runtime.key).map(model => ({ value: model.id, label: model.label || model.id,
+                    ...(model.label && model.label !== model.id ? { hint: model.id } : {}) }))}
+                  onChange={next => setModels(runtime, next)} />
               </div>
             ))}
             {unplaced.length > 0 && (
               <div className="flex flex-col gap-1.5 rounded-md border border-dashed border-border p-3">
                 <span className="text-sm font-medium">Runner · other models</span>
                 <span className="text-xs text-muted-foreground">These fit no Runner provider above, so no agent can use them. Remove them and add the model under its provider.</span>
-                <MultiPicker ariaLabel="Other Runner models" selected={unplaced} options={[]} placeholder="Nothing to add here"
+                <GovernancePicker ariaLabel="Other Runner models" title="Runner models that fit no provider" selected={unplaced} options={[]}
                   onChange={next => set("allowedModels", entries.filter(entry => !(entry.adapterType === RUNNER
                     && strayKeys.includes(runtimeKeyOf(entry)) && !next.includes(String(entry.model ?? "")))))} />
               </div>
@@ -633,8 +588,9 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
               <div key={type} className="flex flex-col gap-1.5 rounded-md border border-dashed border-border p-3">
                 <span className="text-sm font-medium">{type}</span>
                 <span className="text-xs text-muted-foreground">This adapter is not enabled in Paperclip right now.</span>
-                <MultiPicker ariaLabel={`Allowed models for ${type}`} selected={selectedOf({ key: type, adapterType: type })} options={[]} allowCustom
-                  placeholder="Type a model…" onChange={next => setModels({ key: type, adapterType: type }, next)} />
+                <GovernancePicker ariaLabel={`Allowed models for ${type}`} title={`Allowed models: ${type}`}
+                  selected={selectedOf({ key: type, adapterType: type })} options={[]} allowCustom
+                  onChange={next => setModels({ key: type, adapterType: type }, next)} />
               </div>
             ))}
             {addable.length > 0 && (
@@ -645,10 +601,30 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
               </select>
             )}
           </div>
-          <Field group label="Skills" hint="Company skills agents may propose to add to an agent or give to a new hire.">
-            <MultiPicker ariaLabel="Allowed skills" selected={asStrings(experiments.allowedSkillKeys)} options={skillOptions} allowCustom
-              placeholder={skills.isPending ? "Loading skills…" : "Add a skill…"} onChange={next => set("allowedSkillKeys", next)} />
-          </Field>
+          <div className="flex flex-col gap-2">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-sm font-medium">Skills</span>
+                <span className="text-xs text-muted-foreground">Company skills agents may propose to add to an agent or give to a new hire.</span>
+              </div>
+              <label className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                Allow every skill
+                <ToggleSwitch aria-label={`Allow every company skill: ${allSkills ? "on" : "off"}`} checked={allSkills}
+                  onCheckedChange={on => set("allowAllSkills", on ? true : undefined)} />
+              </label>
+            </div>
+            {allSkills ? (
+              <p className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+                Every skill in the company library is allowed{skills.data ? ` (${skills.data.length} now)` : ""}, including skills your agents
+                add later. Nothing to pick. Each skill change and each hire still waits for your approval.
+              </p>
+            ) : (
+              <GovernancePicker ariaLabel="Allowed skills" title="Skills agents may propose" loading={skills.isPending}
+                description="Tick the company skills agents may propose. A skill added to the library later is not allowed until you tick it."
+                selected={asStrings(experiments.allowedSkillKeys)} options={skillOptions} emptyLabel="No skill allowed" chooseLabel="Choose skills…"
+                onChange={next => set("allowedSkillKeys", next)} />
+            )}
+          </div>
           <Fold label="More options">
             <Field label="Experiments at the same time" className="max-w-80"
               hint={`1–${GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT}. An experiment tries a model or skill on one agent for a while and compares the results. Empty: 1.`}>

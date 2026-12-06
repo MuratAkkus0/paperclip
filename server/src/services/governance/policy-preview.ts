@@ -9,7 +9,7 @@ import { agents, companies, governanceExperiments, governanceRequests, type Db }
 import {
   DEFAULT_GOVERNANCE_POLICY, governanceHireDisabledReason, governancePolicySchema, type GovernancePolicy, type GovernancePolicyPreview,
   type GovernancePolicyRevisionHistoryEntry,
-  governanceCatalogEntryCoversRuntime, governanceCatalogModelKey, governanceModelRuntime,
+  governanceCatalogAllowsSkill, governanceCatalogEntryCoversRuntime, governanceCatalogModelKey, governanceModelRuntime,
 } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import { notFound } from "../../errors.js";
@@ -72,7 +72,7 @@ function outsideCatalog(catalog: Catalog, ref: { adapterType?: unknown; provider
   const runtime = typeof ref.provider === "string" ? governanceModelRuntime(ref.adapterType, { provider: ref.provider, acpxAgent: ref.acpxAgent }) : null;
   if (model !== undefined && !catalog.allowedModels.some(entry => entry.model === model
     && (runtime ? governanceCatalogEntryCoversRuntime(entry, runtime) : entry.adapterType === ref.adapterType))) return true;
-  return ref.skills.some(key => !catalog.allowedSkillKeys.includes(key));
+  return ref.skills.some(key => !governanceCatalogAllowsSkill(catalog, key));
 }
 
 function requestCatalogConflict(catalog: Catalog, action: string, params: Record<string, unknown>) {

@@ -47,7 +47,7 @@ import {
 } from "@paperclipai/db";
 import {
   aiRuntimeConnectionBindingSchema, GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES,
-  GOVERNANCE_HIRE_RUNNER_PROFILES, governanceHireDisabledReason, governanceHireRunnerProfile, governanceModelRuntime,
+  GOVERNANCE_HIRE_RUNNER_PROFILES, governanceCatalogAllowsSkill, governanceHireDisabledReason, governanceHireRunnerProfile, governanceModelRuntime,
   type GovernanceHireRunnerProfile, type GovernanceModelRuntime, type GovernancePolicy,
 } from "@paperclipai/shared";
 import { readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
@@ -319,7 +319,7 @@ async function assertHireAdmissible(tx: Transaction, companyId: string, proposer
       : { code: refusal.reason === "profile" ? refusal.code : HIRE_MODEL_REFUSAL_CODES[refusal.reason],
         ...(refusal.reason === "not_offered" ? { adapterType: runtime.modelAdapterType } : {}) });
   const keys = params.desiredSkills as string[];
-  const outside = keys.filter(key => !catalog.allowedSkillKeys.includes(key));
+  const outside = keys.filter(key => !governanceCatalogAllowsSkill(catalog, key));
   if (outside.length) throw unprocessable("Every skill must be in the owner's catalog.", { code: "governance_hire_catalog", field: "desiredSkills", keys: outside });
   const reserved = keys.filter(key => isConnectorSkill(key));
   if (reserved.length)

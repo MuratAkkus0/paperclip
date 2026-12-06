@@ -101,6 +101,7 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
       models: catalog && adapterType ? [...new Set(catalog.allowedModels.filter(entry => callerRuntime
         ? governanceCatalogEntryCoversRuntime(entry, callerRuntime) : entry.adapterType === adapterType).map(entry => entry.model))] : [],
       skillKeys: catalog ? [...catalog.allowedSkillKeys] : [],
+      ...(catalog?.allowAllSkills ? { allSkills: true } : {}),
     },
     hire: hireEnabled ? {
       allowedAdapterTypes: [...policy.hire!.allowedAdapterTypes], allowedRoles: [...policy.hire!.allowedRoles],

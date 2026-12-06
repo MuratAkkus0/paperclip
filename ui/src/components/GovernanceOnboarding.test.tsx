@@ -144,13 +144,13 @@ describe("GovernanceOnboarding", () => {
     expect(container.querySelector("button")).toBeNull();
   });
 
-  it("fills the policy editor with the prefill and still requires preview before save", async () => {
+  it("fills the policy editor with the prefill without checking or saving it", async () => {
     const current = revision({ mode: "observe" }, 2);
     await render(<GovernancePolicyEditor companyId="co" companyPrefix="CO" current={current} requestLabels={labels}
       prefill={{ policy: { ...current.policy, mode: "approval" }, nonce: 1 }} />);
     const textarea = container.querySelector("textarea")!;
     expect(JSON.parse(textarea.value)).toEqual({ schemaVersion: 1, mode: "approval", emergencyStop: false });
-    expect(button(container, "Save policy").disabled).toBe(true);
+    expect(button(container, "Save").disabled).toBe(false);
     expect(previewPolicy).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
   });

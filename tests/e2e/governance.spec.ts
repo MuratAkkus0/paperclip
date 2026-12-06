@@ -19,7 +19,7 @@ import { resolveDisposableE2eDatabaseUrl } from "./helpers/governance-disposable
  * inserted into the disposable database, like the governance integration tests do.
  *
  * Covered: mode change and emergency stop in company settings, the AI Governance sidebar entry that appears once a
- * mode is on, policy preview then save through the policy builder (and the revision history), the health panel,
+ * mode is on, policy edit and save through the policy builder (and the revision history), the health panel,
  * pending request with reason and scope, native approval in the native UI then owner apply, retirement reinstate,
  * recovery cancel control, experiment stop, history filters, and native company settings with governance disabled.
  * Everything past the mode and emergency stop lives on the AI Governance page (/<prefix>/governance), one tab each.
@@ -131,7 +131,7 @@ test.describe("AI governance owner controls", () => {
       expect((await policy())).toMatchObject({ revision: 3, policy: { emergencyStop: false } });
     });
 
-    await test.step("policy preview then save", async () => {
+    await test.step("policy edit then save", async () => {
       // Settings has its own sidebar; the app sidebar on the AI Governance page carries the entry.
       await page.getByRole("region", { name: "AI governance" }).getByRole("link", { name: /Open AI Governance/ }).click();
       await expect(page.locator("#main-content").getByRole("heading", { name: "AI Governance", level: 1 })).toBeVisible({ timeout: 30_000 });
@@ -139,21 +139,18 @@ test.describe("AI governance owner controls", () => {
       await openGovernance(page, company, "policy");
       const section = page;
       // The policy builder edits the same draft as the advanced JSON editor.
-      await page.getByRole("region", { name: "Protections" }).getByLabel("Add an agent…").selectOption({ label: "Gov Helper · Engineer" });
+      await page.getByRole("region", { name: "Protections" }).getByRole("group", { name: "Protected agents" })
+        .getByRole("button", { name: "Choose agents…" }).click();
+      const picker = page.getByRole("dialog", { name: "Agents that can never be retired" });
+      await picker.getByRole("checkbox", { name: "Gov Helper · Engineer" }).click();
+      await picker.getByRole("button", { name: "Done" }).click();
       await page.getByText("Advanced: edit as JSON").click();
       const editor = section.getByLabel("Governance policy JSON");
       await expect(editor).toHaveValue(new RegExp(`"protectedAgentIds": \\[\\s*"${helper.id}"`));
       await expect(editor).toHaveValue(/"mode": "approval"/);
-      const save = section.getByRole("button", { name: "Save policy" });
-      await expect(save).toBeDisabled();
-      await section.getByRole("button", { name: "Preview changes" }).click();
-      const preview = section.getByLabel("Policy preview");
-      await expect(preview.getByText("Saving creates revision 4.")).toBeVisible();
-      await expect(preview.getByRole("cell", { name: "protectedAgentIds" })).toBeVisible();
-      await expect(preview.getByText("Protected agents added Gov Helper")).toBeVisible();
-      // Preview writes nothing.
+      // Nothing is written until Save; a save without side effects needs no confirmation.
       expect((await policy()).revision).toBe(3);
-      await save.click();
+      await section.getByRole("button", { name: "Save", exact: true }).click();
       await expect(section.getByText("Revision 4", { exact: true }).first()).toBeVisible();
       expect((await policy()).policy).toMatchObject({ protectedAgentIds: [helper.id] });
       // Policy revision history lists the saved revision with its field change.

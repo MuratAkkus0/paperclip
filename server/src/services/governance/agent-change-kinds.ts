@@ -32,7 +32,7 @@
  */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { agentConfigRevisions, agents, approvals, companySkills, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
-import { agentRuntimeSettingsHarness, governanceModelRuntime, type GovernancePolicy } from "@paperclipai/shared";
+import { agentRuntimeSettingsHarness, governanceCatalogAllowsSkill, governanceModelRuntime, type GovernancePolicy } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import {
   PAPERCLIP_OPERATIONAL_SKILL_KEY, readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference,
@@ -193,7 +193,7 @@ async function assertSkillsAllowed(tx: Transaction, companyId: string, agent: Ag
   const harness = agentRuntimeSettingsHarness(agent.adapterType, record(agent.adapterConfig));
   if (["process", "http"].includes(harness))
     throw unprocessable(`Governed skill changes are not supported for ${agent.adapterType} agents.`, { code: "governance_skills_adapter_unsupported" });
-  const outside = keys.filter(key => !catalog.allowedSkillKeys.includes(key));
+  const outside = keys.filter(key => !governanceCatalogAllowsSkill(catalog, key));
   if (outside.length) throw unprocessable("Every skill must be in the owner's catalog.", { code: "governance_agent_change_catalog", keys: outside });
   const reserved = keys.filter(key => isConnectorSkill(key)
     || (agent.adapterType === "paperclip_runner" && key.trim().toLowerCase() === PAPERCLIP_OPERATIONAL_SKILL_KEY));

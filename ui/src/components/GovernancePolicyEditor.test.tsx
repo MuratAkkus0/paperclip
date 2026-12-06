@@ -50,7 +50,7 @@ async function act(callback: () => void | Promise<void>) {
 }
 
 function button(container: HTMLElement, name: string) {
-  const found = [...container.querySelectorAll("button")].find(item => item.textContent === name);
+  const found = [...container.querySelectorAll("button")].find(item => item.textContent?.trim() === name);
   if (!found) throw new Error(`No button ${name}`);
   return found as HTMLButtonElement;
 }
@@ -86,54 +86,64 @@ describe("GovernancePolicyEditor", () => {
     container.remove();
   });
 
-  it("previews before save and saves exactly the previewed policy and revision", async () => {
-    expect(button(container, "Save policy").disabled).toBe(true);
+  it("saves at once when the save has no side effects", async () => {
+    const textarea = container.querySelector("textarea")!;
+    await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, mode: "approval", emergencyStop: false, protectedAgentIds: [] })));
+    const policy = { schemaVersion: 1 as const, mode: "approval" as const, emergencyStop: false, protectedAgentIds: [] };
+    previewPolicy.mockResolvedValue(previewResult({ policy, invalidatedRequests: [], staleHires: [],
+      mode: { before: "approval", after: "approval", emergencyStopBefore: false, emergencyStopAfter: false, effects: [] } }));
+    save.mockResolvedValue({ ...current, revision: 4 });
+    await act(() => button(container, "Save").click());
+    expect(previewPolicy).toHaveBeenCalledWith("co", 3, policy);
+    expect(save).toHaveBeenCalledWith("co", 3, policy);
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+  });
+
+  it("asks before a save with side effects and saves exactly the checked policy and revision", async () => {
     const textarea = container.querySelector("textarea")!;
     await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, mode: "observe", emergencyStop: false })));
     previewPolicy.mockResolvedValue(previewResult());
-    await act(() => button(container, "Preview changes").click());
-    expect(previewPolicy).toHaveBeenCalledWith("co", 3, { schemaVersion: 1, mode: "observe", emergencyStop: false });
-    const text = container.textContent!;
-    expect(text).toContain("Saving creates revision 4.");
-    expect(text).toContain("Open requests closed by the save (1)");
-    expect(text).toContain("label:worker_hire");
-    expect(text).toContain("Pending Worker");
-    expect(text).toContain("Observe is read-only");
-    expect(button(container, "Save policy").disabled).toBe(false);
-
-    // Editing after the preview requires a new preview.
-    await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, mode: "disabled", emergencyStop: false })));
-    expect(button(container, "Save policy").disabled).toBe(true);
-    expect(container.textContent).toContain("Preview again.");
-    await act(() => type(textarea, JSON.stringify({ schemaVersion: 1, mode: "observe", emergencyStop: false })));
+    await act(() => button(container, "Save").click());
+    expect(save).not.toHaveBeenCalled();
+    const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+    expect(dialog.textContent).toContain("1 open proposal is closed");
+    expect(dialog.textContent).toContain("label:worker_hire");
+    expect(dialog.textContent).toContain("Pending Worker");
+    expect(dialog.textContent).toContain("Observe is read-only");
+    // Cancel keeps the draft and saves nothing.
+    await act(() => button(dialog, "Cancel").click());
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    expect(JSON.parse(textarea.value).mode).toBe("observe");
     save.mockResolvedValue({ ...current, revision: 4 });
-    await act(() => button(container, "Save policy").click());
+    await act(() => button(container, "Save").click());
+    await act(() => button(document.querySelector<HTMLElement>("[role=dialog]")!, "Save anyway").click());
     expect(save).toHaveBeenCalledWith("co", 3, { schemaVersion: 1, mode: "observe", emergencyStop: false });
   });
 
-  it("shows validation issues and keeps save disabled", async () => {
+  it("shows validation issues in the form and saves nothing", async () => {
     previewPolicy.mockResolvedValue(previewResult({ valid: false, policy: null, changes: [], invalidatedRequests: [], staleHires: [],
       issues: [{ code: "schema", path: "mode", message: "Invalid option" }],
       mode: { before: "approval", after: null, emergencyStopBefore: false, emergencyStopAfter: null, effects: [] } }));
-    await act(() => button(container, "Preview changes").click());
-    expect(container.textContent).toContain("This policy cannot be saved.");
+    await act(() => button(container, "Save").click());
+    expect(container.textContent).toContain("Not saved.");
     expect(container.textContent).toContain("Invalid option");
-    expect(button(container, "Save policy").disabled).toBe(true);
+    expect(save).not.toHaveBeenCalled();
   });
 
-  it("edits per-kind request rules in the draft and previews them like any other edit", async () => {
+  it("edits per-kind request rules in the draft through the checkbox window", async () => {
     const textarea = container.querySelector("textarea")!;
     const allow = () => container.querySelector<HTMLButtonElement>("[aria-label='Allow worker_hire']")!;
     expect(allow().getAttribute("aria-checked")).toBe("true");
     await act(() => allow().click());
     expect(JSON.parse(textarea.value).requestKinds).toEqual({ worker_hire: { allowed: false } });
-    const rolesInput = () => container.querySelector<HTMLInputElement>("[aria-label='Requester roles for routine_pause'] input")!;
-    for (const role of ["engineer", "qa", "engineer"]) {
-      await act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(rolesInput(), role);
-        rolesInput().dispatchEvent(new Event("input", { bubbles: true }));
-      });
+    const roles = () => container.querySelector<HTMLElement>("[aria-label='Requester roles for routine_pause']")!;
+    await act(() => button(roles(), "Limit to roles…").click());
+    const dialog = () => document.querySelector<HTMLElement>("[role=dialog]")!;
+    for (const role of ["Engineer", "QA"]) {
+      await act(() => dialog().querySelector<HTMLButtonElement>(`[aria-label='${role}']`)!.click());
     }
+    await act(() => button(dialog(), "Done").click());
     expect(JSON.parse(textarea.value).requestKinds).toEqual({
       worker_hire: { allowed: false }, routine_pause: { requesterRoles: ["engineer", "qa"] },
     });
@@ -169,7 +179,7 @@ describe("GovernancePolicyEditor", () => {
 
   it("reports malformed JSON locally without calling the server", async () => {
     await act(() => type(container.querySelector("textarea")!, "{ not json"));
-    await act(() => button(container, "Preview changes").click());
+    await act(() => button(container, "Save").click());
     expect(previewPolicy).not.toHaveBeenCalled();
     expect(container.querySelector("[role=alert]")).not.toBeNull();
   });

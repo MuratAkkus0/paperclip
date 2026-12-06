@@ -294,6 +294,8 @@ A governed experiment changes one existing agent's `model` or `desiredSkills` fo
 }
 ```
 
+`allowAllSkills: true` (optional) allows every skill of the company library, including skills added later; `allowedSkillKeys` is then not consulted (it stays required and may be `[]`). The per-kind refusals for connector, restricted-source and runtime-managed skills still apply. The agent policy view reports it as `catalog.allSkills`.
+
 Without `experiments` every `experiment_start` is refused (`governance_experiment_no_catalog`). `maxConcurrent` (1 to 3, default 1) limits experiments per company that are running or evaluating, or whose candidate is still live (stopped or insufficient evidence before the rollback is applied). Entries must be unique. Each newly added skill key must be a company skill (422): use the full `company_skills.key` from the skills library (for example `company/<companyId>/<slug>` for a skill created in the company, `<owner>/<repo>/<slug>` for an imported one), not the bare slug. `experiment_rollback` may be listed in `autoApply.kinds` (`policy_autonomy` only).
 
 ### Proposal kinds (Phase 4 increment B)
