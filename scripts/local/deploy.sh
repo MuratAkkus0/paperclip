@@ -7,7 +7,7 @@
 # backs up the database, restarts the service and waits for it to be healthy.
 # If the build fails, the live worktree is put back on its previous commit.
 #
-# Usage: scripts/local/deploy.sh [ref]     (default ref: main)
+# Usage: scripts/local/deploy.sh [ref]     (default ref: master)
 #        scripts/local/deploy.sh --rollback (redeploy the previously live commit)
 set -euo pipefail
 
@@ -39,9 +39,9 @@ if [ "${1:-}" = "--rollback" ]; then
   [ -f "$PREVIOUS_FILE" ] || die "no previous deployment recorded"
   target="$(cat "$PREVIOUS_FILE")"
 else
-  ref="${1:-main}"
+  ref="${1:-master}"
   target="$(git -C "$REPO_DIR" rev-parse --verify "$ref^{commit}")" || die "unknown ref: $ref"
-  if [ "$ref" = "main" ] && [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
+  if [ "$ref" = "master" ] && [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
     log "note: the development checkout has uncommitted changes; they are NOT deployed"
   fi
 fi
