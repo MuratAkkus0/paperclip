@@ -218,14 +218,17 @@ test.describe("AI governance owner controls", () => {
 
     await test.step("retirement reinstate control", async () => {
       await openGovernance(page, company, "organization");
-      const org = page.getByRole("region", { name: "Organization" });
-      const row = org.getByRole("row").filter({ hasText: "Gov Worker" });
+      const attention = page.getByRole("region", { name: "Needs your attention" });
+      const row = attention.getByRole("list", { name: "Agents being retired" }).getByRole("listitem").filter({ hasText: "Gov Worker" });
       // Retiring while it holds open tasks; this worker holds none, so it is retired at once.
       await expect(row).toContainText(/Retiring|Retired/);
       await expect(row).toContainText(RETIRE_REASON);
       await row.getByRole("button", { name: "Reinstate" }).click();
-      await expect(row).toContainText("Reinstated");
-      await expect(row.getByRole("button", { name: "Reinstate" })).toHaveCount(0);
+      // A reinstated agent leaves the open list and is kept under "Reinstated agents".
+      await expect(attention.getByRole("button", { name: "Reinstate Gov Worker" })).toHaveCount(0);
+      await attention.getByRole("button", { name: /Reinstated agents/ }).click();
+      await expect(attention.getByRole("list", { name: "Reinstated agents" }).getByRole("listitem").filter({ hasText: "Gov Worker" }))
+        .toContainText("Reinstated");
       const [retirement] = await json<Array<{ id: string; state: string }>>(await board.get(`${governance}/retirements`), "GET retirements");
       expect(retirement?.state).toBe("reinstated");
       // A second reinstatement is refused and audited as a denied governance write (used by the history filter below).
@@ -276,7 +279,7 @@ test.describe("AI governance owner controls", () => {
       });
       const improvement = await openGovernance(page, company, "improvement");
       const experiments = improvement.getByRole("region", { name: "Experiments" });
-      await expect(experiments).toContainText("Proposed (awaiting approval)");
+      await expect(experiments).toContainText("Waiting for approval to start");
       await experiments.getByRole("button", { name: "Stop experiment" }).click();
       await expect(experiments).toContainText("Stopped");
       await expect(experiments.getByRole("button", { name: "Stop experiment" })).toHaveCount(0);

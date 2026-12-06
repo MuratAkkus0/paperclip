@@ -1,11 +1,10 @@
 ---
 name: paperclip-governance
 description: >
-  Propose governed organizational changes (routine changes, task transfer, soft
-  retirement, model or skill changes, bounded hires, experiments, lessons, provider
-  recovery cancellation) through the company's opt-in governance API from an agent
-  run. Use only when your company has governance enabled. The owner approves each
-  proposal, or pre-authorizes kinds so they apply at once within the owner's limits.
+  Propose organizational changes (routines, task transfer, retirement,
+  model or skill changes, hires, experiments, lessons, recovery cancellation)
+  through the governance API from an agent run. Use only when governance is
+  enabled. The owner approves, or pre-authorizes kinds that apply at once.
 ---
 
 # Paperclip Governance
