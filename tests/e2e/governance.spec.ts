@@ -18,10 +18,11 @@ import { resolveDisposableE2eDatabaseUrl } from "./helpers/governance-disposable
  * heartbeat run, a provider-limit recovery incident and a proposed experiment) are
  * inserted into the disposable database, like the governance integration tests do.
  *
- * Covered: mode change, emergency stop toggle, policy preview then save (and the
- * revision history), the health panel, pending request with reason and scope,
- * native approval in the native UI then owner apply, retirement reinstate, recovery cancel control, experiment stop, history filters,
- * and native company settings with governance disabled.
+ * Covered: mode change and emergency stop in company settings, the AI Governance sidebar entry that appears once a
+ * mode is on, policy preview then save through the policy builder (and the revision history), the health panel,
+ * pending request with reason and scope, native approval in the native UI then owner apply, retirement reinstate,
+ * recovery cancel control, experiment stop, history filters, and native company settings with governance disabled.
+ * Everything past the mode and emergency stop lives on the AI Governance page (/<prefix>/governance), one tab each.
  */
 
 const PORT = Number(process.env.PAPERCLIP_E2E_PORT ?? 3199);
@@ -68,6 +69,13 @@ async function hireAgent(board: APIRequestContext, companyId: string, name: stri
   return hire.agent;
 }
 
+/** Opens one tab of the AI Governance page and returns the page (its panels are found by their region names). */
+async function openGovernance(page: Page, company: Company, tab: string): Promise<Page> {
+  await page.goto(`${BASE_URL}/${company.issuePrefix}/governance${tab === "overview" ? "" : `?tab=${tab}`}`);
+  await expect(page.getByRole("heading", { name: "AI Governance", level: 1 })).toBeVisible({ timeout: 30_000 });
+  return page;
+}
+
 async function openSettings(page: Page, company: Company): Promise<Locator> {
   await page.goto(`${BASE_URL}/${company.issuePrefix}/company/settings`);
   const section = page.getByRole("region", { name: "AI governance" });
@@ -110,7 +118,9 @@ test.describe("AI governance owner controls", () => {
       await section.getByLabel("Governance mode").selectOption("approval");
       await expect(section.getByText("Revision 1", { exact: true }).first()).toBeVisible();
       expect((await policy()).policy).toMatchObject({ mode: "approval", emergencyStop: false });
-      await expect(section.getByRole("heading", { name: "Governance requests" })).toBeVisible();
+      // Turning governance on adds the AI Governance entry to the sidebar and a link from settings.
+      await expect(page.getByRole("link", { name: "AI Governance", exact: true })).toBeVisible();
+      await expect(section.getByRole("link", { name: /Open AI Governance/ })).toBeVisible();
     });
 
     await test.step("emergency stop on and off", async () => {
@@ -123,10 +133,15 @@ test.describe("AI governance owner controls", () => {
     });
 
     await test.step("policy preview then save", async () => {
+      await page.getByRole("link", { name: "AI Governance", exact: true }).click();
+      await openGovernance(page, company, "policy");
+      const section = page;
+      // The policy builder edits the same draft as the advanced JSON editor.
+      await page.getByRole("region", { name: "Protections" }).getByLabel("Add an agent…").selectOption({ label: "Gov Helper · Engineer" });
+      await page.getByText("Advanced: edit as JSON").click();
       const editor = section.getByLabel("Governance policy JSON");
+      await expect(editor).toHaveValue(new RegExp(`"protectedAgentIds": \\[\\s*"${helper.id}"`));
       await expect(editor).toHaveValue(/"mode": "approval"/);
-      const current = (await policy()).policy;
-      await editor.fill(JSON.stringify({ ...current, protectedAgentIds: [helper.id] }, null, 2));
       const save = section.getByRole("button", { name: "Save policy" });
       await expect(save).toBeDisabled();
       await section.getByRole("button", { name: "Preview changes" }).click();
@@ -146,7 +161,8 @@ test.describe("AI governance owner controls", () => {
     });
 
     await test.step("governance health panel renders real data", async () => {
-      const health = section.getByRole("region", { name: "Governance health" });
+      await openGovernance(page, company, "overview");
+      const health = page.getByRole("region", { name: "Governance health" });
       await expect(health).toContainText("Status:");
       await expect(health).toContainText("mode approval");
       await expect(health.getByLabel("Governance health metrics")).toBeVisible();
@@ -175,8 +191,9 @@ test.describe("AI governance owner controls", () => {
         await db.$client`update heartbeat_runs set status = 'succeeded', finished_at = now() where id = ${run!.id}`;
       }
 
-      await section.getByRole("button", { name: "Refresh requests" }).click();
-      const item = section.locator("div.border-b").filter({ hasText: "Soft-retire agent" });
+      const requests = await openGovernance(page, company, "requests");
+      await requests.getByRole("button", { name: "Refresh requests" }).click();
+      const item = requests.locator("div.border-b").filter({ hasText: "Soft-retire agent" });
       await expect(item).toContainText("awaiting approval");
       await item.getByText("Request details").click();
       await expect(item).toContainText(RETIRE_REASON);
@@ -186,13 +203,13 @@ test.describe("AI governance owner controls", () => {
     });
 
     await test.step("owner approves in the native approval UI, then applies in governance", async () => {
-      const item = section.locator("div.border-b").filter({ hasText: "Soft-retire agent" });
+      const item = page.locator("div.border-b").filter({ hasText: "Soft-retire agent" });
       await item.getByRole("link", { name: "Open approval" }).click();
       await page.getByRole("button", { name: "Approve", exact: true }).click();
       await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
 
-      const settings = await openSettings(page, company);
-      const row = settings.locator("div.border-b").filter({ hasText: "Soft-retire agent" });
+      const requestsTab = await openGovernance(page, company, "requests");
+      const row = requestsTab.locator("div.border-b").filter({ hasText: "Soft-retire agent" });
       await expect(row).toContainText("authorized");
       await row.getByRole("button", { name: "Apply approved request" }).click();
       await expect(row).toContainText("succeeded");
@@ -201,6 +218,7 @@ test.describe("AI governance owner controls", () => {
     });
 
     await test.step("retirement reinstate control", async () => {
+      await openGovernance(page, company, "organization");
       const org = page.getByRole("region", { name: "Organization" });
       const row = org.getByRole("row").filter({ hasText: "Gov Worker" });
       // Retiring while it holds open tasks; this worker holds none, so it is retired at once.
@@ -228,8 +246,8 @@ test.describe("AI governance owner controls", () => {
       }).returning();
       incidentId = incident!.id;
 
-      const settings = await openSettings(page, company);
-      const recoveryItem = settings.locator("li").filter({ hasText: "Paperclip will retry after the provider reset." });
+      const recovery = await openGovernance(page, company, "recovery");
+      const recoveryItem = recovery.locator("li").filter({ hasText: "Paperclip will retry after the provider reset." });
       await expect(recoveryItem).toContainText(/reset/);
       const details = recoveryItem.getByLabel("Recovery incident details");
       await expect(details).toContainText("Attempts");
@@ -257,8 +275,8 @@ test.describe("AI governance owner controls", () => {
         adapterType: "process", candidatePatch: { desiredSkills: [] }, candidateHash: "e".repeat(64), primaryMetric: "success_rate",
         minSample: 5, maxDurationHours: 24, maxCostCents: 500, rollbackPlan: "Restore the previous skills.", proposedByAgentId: helper.id,
       });
-      const settings = await openSettings(page, company);
-      const experiments = settings.getByRole("region", { name: "Experiments" });
+      const improvement = await openGovernance(page, company, "improvement");
+      const experiments = improvement.getByRole("region", { name: "Experiments" });
       await expect(experiments).toContainText("Proposed (awaiting approval)");
       await experiments.getByRole("button", { name: "Stop experiment" }).click();
       await expect(experiments).toContainText("Stopped");
@@ -269,6 +287,7 @@ test.describe("AI governance owner controls", () => {
     });
 
     await test.step("history filters", async () => {
+      await openGovernance(page, company, "history");
       const history = page.getByRole("region", { name: "Organizational history" });
       await history.getByRole("button", { name: "Refresh history" }).click();
       const filters = history.getByRole("toolbar", { name: "History filters" });
@@ -295,6 +314,9 @@ test.describe("AI governance owner controls", () => {
     // Disabled: no governed panels, requests or recovery are shown.
     await expect(section.getByRole("heading", { name: "Governance requests" })).toHaveCount(0);
     await expect(section.getByRole("heading", { name: "Runtime recovery" })).toHaveCount(0);
+    // Disabled: no AI Governance entry in the sidebar; settings offers the setup link instead.
+    await expect(page.getByRole("link", { name: "AI Governance", exact: true })).toHaveCount(0);
+    await expect(section.getByRole("link", { name: /Set up AI Governance/ })).toBeVisible();
 
     const companyUrl = `${BASE_URL}/api/companies/${company.id}`;
     const read = async () => json<{ description: string | null; requireBoardApprovalForNewAgents: boolean }>(
