@@ -592,7 +592,7 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
       queryKey: ["governance-builder", companyId, "adapter-models", runtime.key],
       queryFn: () => agentsApi.adapterModels(companyId, runtime.adapterType,
         runtime.provider ? { provider: runtime.provider, acpxAgent: runtime.acpxAgent } : undefined),
-      staleTime: 5 * 60_000, retry: false,
+      staleTime: 5 * 60_000,
       select: (models: { id: string; label: string }[]) => ({ key: runtime.key, models }),
     })),
   });
@@ -821,7 +821,7 @@ export function GovernancePolicyBuilder({ companyId, draft, onChange, requestLab
 }) {
   const agents = useQuery({ queryKey: queryKeys.agents.list(companyId), queryFn: () => agentsApi.list(companyId) });
   const adapters = useQuery({
-    queryKey: ["governance-builder", companyId, "adapters"], queryFn: () => adaptersApi.list({ companyId }), staleTime: 5 * 60_000, retry: false,
+    queryKey: ["governance-builder", companyId, "adapters"], queryFn: () => adaptersApi.list({ companyId }), staleTime: 5 * 60_000,
   });
   if (!draft) {
     return (

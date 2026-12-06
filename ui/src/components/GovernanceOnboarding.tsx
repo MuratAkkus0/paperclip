@@ -120,8 +120,8 @@ export function GovernanceOnboarding({ companyId, current, onPrepare }: {
                 {step.checks.map(check => (
                   <li key={check.key} data-check={check.key} data-met={String(check.met)}>
                     {check.met === true ? "Done: " : check.met === null
-                      // Only the objectives-backed check can be unknown; a failed load is shown, never "Checking" forever.
-                      ? (objectives.isError ? "Could not load objectives: " : "Checking: ")
+                      // Only the objectives-backed check can be unknown (no cached data); a failed load is shown, never "Checking" forever.
+                      ? (objectives.error ? "Could not load objectives: " : "Checking: ")
                       : check.required ? "Needed: " : "Optional: "}
                     {check.label}
                   </li>
