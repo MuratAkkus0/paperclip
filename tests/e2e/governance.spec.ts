@@ -280,9 +280,9 @@ test.describe("AI governance owner controls", () => {
       const improvement = await openGovernance(page, company, "improvement");
       const experiments = improvement.getByRole("region", { name: "Experiments" });
       await expect(experiments).toContainText("Waiting for approval to start");
-      await experiments.getByRole("button", { name: "Stop experiment" }).click();
+      await experiments.getByRole("button", { name: /Stop the experiment/ }).click();
       await expect(experiments).toContainText("Stopped");
-      await expect(experiments.getByRole("button", { name: "Stop experiment" })).toHaveCount(0);
+      await expect(experiments.getByRole("button", { name: /Stop the experiment/ })).toHaveCount(0);
       const [stopped] = await db.$client<{ state: string }[]>`
         select state from governance_experiments where company_id = ${company.id} and agent_id = ${helper.id}`;
       expect(stopped?.state).toBe("stopped");
