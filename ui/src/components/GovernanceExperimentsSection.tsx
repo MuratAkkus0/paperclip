@@ -116,7 +116,7 @@ export function GovernanceExperimentsSection({ companyId, companyPrefix }: { com
       </div>
       <p className="text-sm text-muted-foreground">
         Agents propose time-limited experiments that change only an agent's model or skills within your experiment catalog.
-        You approve the start; server code compares the baseline and candidate periods and recommends keeping or rolling back.
+        You approve the start, unless you made it automatic in the policy; server code compares the baseline and candidate periods and recommends keeping or rolling back.
         Rollback restores only the changed settings and stops for your review if anyone else changed the agent.
       </p>
       {experiments.isPending && <p role="status" className="text-sm text-muted-foreground">Loading experiments…</p>}

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { ChevronRight, Plus, X } from "lucide-react";
 import {
-  AGENT_ROLE_LABELS, AGENT_ROLES, GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES,
+  AGENT_ROLE_LABELS, AGENT_ROLES, GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES,
   GOVERNANCE_HIRE_RUNNER_PROFILES, GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_AGE_HOURS, GOVERNANCE_RECOVERY_MAX_ATTEMPTS,
   GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS, GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS, GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT,
   GOVERNANCE_REQUEST_ACTIONS, governanceHireRunnerProfile, type Agent, type GovernanceRequest,
@@ -48,7 +48,18 @@ function withKey(target: Draft, key: string, value: unknown): Draft {
 
 const AUTO_APPLY_LABELS: Record<(typeof GOVERNANCE_AUTO_APPLY_KINDS)[number], { label: string; hint: string }> = {
   routine_pause: { label: "Pause a routine", hint: "An agent may pause a routine it runs." },
+  routine_resume: { label: "Resume a routine", hint: "An agent may switch a paused routine of its own back on." },
+  routine_set_schedule: { label: "Change a routine's schedule", hint: "Within the shortest gap between runs you allow." },
+  issue_transfer: { label: "Hand a task to another agent", hint: "Only tasks with no run in progress. Not undone automatically." },
+  agent_soft_retire: { label: "Retire an agent", hint: "Stops new work for it; nothing is deleted. Protected agents and jobs that must stay covered are never touched." },
+  agent_reinstate: { label: "Bring a retired agent back", hint: "Reopens its work and resumes its routines." },
+  experiment_start: { label: "Start an experiment", hint: "Try another allowed model or skill set on an agent and measure the result." },
   experiment_rollback: { label: "Roll back an experiment", hint: "A failing experiment returns to the agent's previous setup." },
+  experiment_keep: { label: "Keep an experiment's result", hint: "Only when the measured result recommends keeping it." },
+  lesson_promote: { label: "Publish a lesson", hint: "A verified lesson becomes shared guidance for all agents." },
+  agent_set_model: { label: "Change an agent's model", hint: "Only to a model in your allowed list for that agent's runtime." },
+  agent_set_skills: { label: "Change an agent's skills", hint: "Only skills your allowed list permits." },
+  worker_hire: { label: "Hire a new agent", hint: "Within your hiring limits and budget. The new agent normally starts at once: no approval card here, and Paperclip's own hire card is approved for you." },
 };
 
 const FAILURE_CLASS_LABELS: Record<(typeof GOVERNANCE_RECOVERY_FAILURE_CLASSES)[number], string> = {
@@ -267,19 +278,70 @@ function AutomaticActionsSection({ draft, onChange }: SectionProps) {
   const autoApply = asObject(draft.autoApply);
   const kinds = asStrings(autoApply?.kinds);
   const autonomy = draft.mode === "policy_autonomy";
-  function update(nextKinds: string[], dailyLimit = asNumber(autoApply?.dailyLimit)) {
+  const all = GOVERNANCE_AUTO_APPLY_KINDS.every(kind => kinds.includes(kind));
+  const limit = asNumber(autoApply?.dailyLimit);
+  function write(nextKinds: string[], dailyLimit: number | undefined) {
+    const { dailyLimit: _previous, ...rest } = autoApply ?? {};
     onChange(withKey(draft, "autoApply", nextKinds.length
-      ? { ...(autoApply ?? {}), kinds: nextKinds, ...(dailyLimit === undefined ? {} : { dailyLimit }) }
+      ? { ...rest, kinds: nextKinds, ...(dailyLimit === undefined ? {} : { dailyLimit }) }
       : undefined));
   }
+  const update = (nextKinds: string[]) => write(nextKinds, limit);
+  const rules = (asObject(draft.requestKinds) ?? {}) as Record<string, { allowed?: boolean }>;
+  const switchedOff = kinds.filter(kind => rules[kind]?.allowed === false);
+  const hire = asObject(draft.hire);
+  const allSkills = asObject(draft.experiments)?.allowAllSkills === true;
+  const warnings = [
+    kinds.length > 1 && (limit ?? GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT) < 10
+      ? `Only ${limit ?? GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT} actions a day run on their own for the whole company; every further one waits for you until the next day. `
+        + "Raise \"At most per day\" below if you want to step out."
+      : null,
+    switchedOff.length > 0
+      ? `Ticked here but switched off under \"What agents may propose\", so no agent can use it: ${switchedOff.map(kind => AUTO_APPLY_LABELS[kind as keyof typeof AUTO_APPLY_LABELS]?.label ?? kind).join(", ")}.`
+      : null,
+    kinds.includes("worker_hire") && hire && asNumber(hire.maxActiveGovernedWorkers) === 0
+      ? "Hiring is ticked here, but the number of agents that may be hired is 0, so no agent can be hired."
+      : null,
+    kinds.includes("worker_hire") && hire && (asNumber(hire.maxHiresPerDay) ?? 1) <= 1
+      ? "Hiring is automatic, but at most 1 agent a day can be hired. Raise the daily hire limit under \"Hiring new agents\" if you want more."
+      : null,
+    !kinds.includes("agent_set_skills") && allSkills && kinds.some(kind => kind === "worker_hire" || kind === "experiment_start")
+      ? "Every company skill is allowed and hires or experiments are automatic: a new hire or an experiment can get any skill of the library without you seeing it."
+      : null,
+    kinds.includes("agent_set_skills") && asObject(draft.experiments)?.allowAllSkills === true
+      ? "Skill changes are automatic and every company skill is allowed: an agent can add a skill to the library and give it to itself or its reports without you seeing it."
+      : null,
+    kinds.includes("worker_hire") && !asObject(draft.hire)
+      ? "Hiring is ticked here but switched off under \"Hiring new agents\", so no agent can be hired yet."
+      : null,
+    kinds.some(kind => ["agent_set_model", "agent_set_skills", "experiment_start", "worker_hire"].includes(kind)) && !asObject(draft.experiments)
+      ? "Model, skill, experiment and hire changes need \"Allowed models and skills\" switched on; until then they are refused."
+      : null,
+  ].filter((warning): warning is string => warning !== null);
   return (
     <Section title="Done without asking you" enabled={autonomy || !!autoApply}
-      description="Low-risk actions an agent's proposal may apply at once. Everything else becomes an approval card and waits for you."
+      description="Tick what your agents may do on their own. A ticked action is applied at once in your name, with no approval card. Everything not ticked still waits for you."
+      explain={[
+        "Nothing is ticked by default. Tick everything and your agents run the company inside the limits you set on this page; untick everything and you approve each change yourself.",
+        "Your limits always hold: the allowed models and skills, the hiring limits and budget, the protected agents and the daily limit below. The emergency stop pauses all of it at once.",
+        "Every automatic action is recorded in the governance history with the policy revision that allowed it.",
+      ]}
       note={autonomy ? undefined : "Works only in Policy autonomy mode. In the current mode every change waits for your approval."}>
-      <div className="flex flex-col gap-2">
+      {!autonomy && autoApply && (
+        <p className="text-xs text-muted-foreground">
+          This list is not accepted in the current mode, so the policy cannot be saved with it.{" "}
+          <button type="button" className="underline" onClick={() => onChange(withKey(draft, "autoApply", undefined))}>Remove the list</button>
+        </p>
+      )}
+      <label className="flex items-center gap-2.5 border-b border-border pb-2 text-sm font-medium">
+        <input type="checkbox" aria-label="Tick every action" checked={all} disabled={!autonomy}
+          onChange={event => update(event.target.checked ? [...GOVERNANCE_AUTO_APPLY_KINDS] : [])} />
+        Everything ({kinds.length} of {GOVERNANCE_AUTO_APPLY_KINDS.length} ticked)
+      </label>
+      <div className="grid gap-2 sm:grid-cols-2">
         {GOVERNANCE_AUTO_APPLY_KINDS.map(kind => (
           <label key={kind} className="flex items-start gap-2.5 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={kinds.includes(kind)} disabled={!autonomy}
+            <input type="checkbox" className="mt-0.5" aria-label={AUTO_APPLY_LABELS[kind].label} checked={kinds.includes(kind)} disabled={!autonomy}
               onChange={event => update(event.target.checked
                 ? GOVERNANCE_AUTO_APPLY_KINDS.filter(item => item === kind || kinds.includes(item))
                 : kinds.filter(item => item !== kind))} />
@@ -290,10 +352,15 @@ function AutomaticActionsSection({ draft, onChange }: SectionProps) {
           </label>
         ))}
       </div>
+      {warnings.map(warning => (
+        <p key={warning} className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">{warning}</p>
+      ))}
       {kinds.length > 0 && (
-        <Field label="At most per day" hint="Automatic applies per 24 hours for the whole company (1–20). Empty: 3." className="max-w-56">
-          <NumberInput value={asNumber(autoApply?.dailyLimit)} min={1} max={20} placeholder="3"
-            onChange={value => update(kinds, value)} />
+        <Field label="At most per day"
+          hint={`Automatic actions per 24 hours for the whole company (1–${GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT}). Empty: 3. Past the limit, proposals wait for you.`}
+          className="max-w-72">
+          <NumberInput value={limit} min={1} max={GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT} placeholder="3"
+            onChange={value => write(kinds, value)} />
         </Field>
       )}
     </Section>
@@ -314,7 +381,7 @@ function ProposalsSection({ draft, onChange, roleOptions, requestLabels }: Secti
   }
   return (
     <Section title="What agents may propose"
-      description="Every kind of change an agent can ask for. Switch one off to refuse it for everyone."
+      description="Every kind of change an agent can ask for. Switch one off and no agent may propose it. Paperclip's own safety checks (for example rolling back a failed experiment) are not affected."
       explain={[
         "A proposal changes nothing by itself: it becomes an approval card for you, unless it is listed under \"Done without asking you\".",
         "\"Only these roles\" is optional. Leave it empty and any agent may propose that kind. Fill it and only agents carrying one of those role labels may.",
@@ -339,7 +406,7 @@ function ProposalsSection({ draft, onChange, roleOptions, requestLabels }: Secti
                     description="Tick the role labels that may propose this. Leave all empty to let any agent propose it."
                     selected={roles} options={roleOptions} emptyLabel="Any agent" chooseLabel="Limit to roles…"
                     onChange={next => setRule(kind, allowed, next)} />
-                ) : <span className="text-xs text-muted-foreground">Refused for everyone</span>}
+                ) : <span className="text-xs text-muted-foreground">No agent may propose this</span>}
               </div>
             );
           })}
@@ -545,7 +612,7 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
     <Section title="Allowed models and skills" enabled={!!experiments}
       description="Your whitelist. When an agent proposes a model change, a skill change, an experiment or a new hire, it may only pick from here."
       explain={[
-        "Listing a model or a skill here gives it to no one. It only makes it something agents are allowed to propose; you still approve the proposal.",
+        "Listing a model or a skill here gives it to no one. It only makes it something agents are allowed to propose; each proposal still waits for you, unless you ticked that kind under \"Done without asking you\".",
         "Models are grouped by how an agent runs: for example \"Runner · Claude\" is the list for your agents that run on Claude. Add the models you are happy to see used there.",
         "An agent's model can only move within its own group. To use another provider, agents propose hiring a new worker on it.",
         "Switched off, every proposal of these kinds is refused.",
@@ -616,7 +683,8 @@ function ModelsSection({ draft, onChange, companyId, runtimes }: SectionProps & 
             {allSkills ? (
               <p className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
                 Every skill in the company library is allowed{skills.data ? ` (${skills.data.length} now)` : ""}, including skills your agents
-                add later. Nothing to pick. Each skill change and each hire still waits for your approval.
+                add later. Nothing to pick. Skills Paperclip never lets agents hand out (connector skills, skills from a restricted source
+                and built-in runtime skills) stay excluded. Each skill change and each hire waits for your approval, unless you ticked it under "Done without asking you".
               </p>
             ) : (
               <GovernancePicker ariaLabel="Allowed skills" title="Skills agents may propose" loading={skills.isPending}
@@ -646,7 +714,7 @@ function HiringSection({ draft, onChange, runtimes }: SectionProps & { runtimes:
   const roles = asStrings(hire?.allowedRoles);
   return (
     <Section title="Hiring new agents" enabled={!!hire}
-      description="Lets agents propose a new worker agent. You approve every hire; nothing is created without you."
+      description={"Lets agents propose a new worker agent, inside the limits below. You approve each hire, unless you ticked hiring under \"Done without asking you\"."}
       explain={[
         "The agent names the worker, its job, how it runs and its model. The model and skills must be in your allowed list above.",
         "The worker need not run like the agent that proposes it: an agent on Claude may propose a worker on Codex, as long as you allowed a Codex model.",

@@ -369,9 +369,11 @@ describe("governance phase 3B: soft retirement and coverage", () => {
   });
 
   it("binds approvals to exact params and the native revision, keeps retirement approval-only, and isolates companies", async () => {
-    // autoApply cannot include soft retirement or reinstatement.
+    // The owner may pre-authorize soft retirement and reinstatement, but only in Policy autonomy.
     for (const kind of ["agent_soft_retire", "agent_reinstate"]) {
       expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "policy_autonomy", emergencyStop: false,
+        autoApply: { kinds: [kind] } }).success).toBe(true);
+      expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "approval", emergencyStop: false,
         autoApply: { kinds: [kind] } }).success).toBe(false);
     }
     const f = await seed();

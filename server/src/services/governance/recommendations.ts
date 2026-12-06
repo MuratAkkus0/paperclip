@@ -52,7 +52,7 @@ export const GOVERNANCE_UNSUPPORTED_CHANGES: Array<{ key: string; reason: string
   { key: "adapter_harness_environment_connection_change", reason: "Changing adapter, harness, environment or AI connection could evade provider limits; not measurable." },
   { key: "router_pool_change", reason: "Router pools are refused; no measurement exists for pooled routing." },
   { key: "agent_merge", reason: "Merging agents is proposal text only (consolidation candidates)." },
-  { key: "auto_apply_structural_change", reason: "Model, skill, hire, retirement and schedule changes are never applied automatically." },
+  { key: "auto_apply_structural_change", reason: "Model, skill, hire, retirement and schedule changes are applied automatically only when the owner listed that kind in autoApply (Policy autonomy)." },
   { key: "instructions_persona_secrets_policy", reason: "Instructions, persona, secrets, policy, audit and owners are outside the optimizer's authority." },
 ];
 

@@ -74,7 +74,7 @@ export const lessonPromoteHandler: KindHandler<"lesson_promote"> = {
       + "as a new skill version. Every agent that uses that skill will receive the lesson text as reference data, including agents "
       + "that cannot read the evidence tasks. Superseding the lesson, or restoring the previous skill version natively, undoes it.",
   }),
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by, _policy, context) {
     if (by.type !== "user") throw forbidden("Lesson promotion requires an owner apply.");
     if (!context?.db) throw conflict("Lesson promotion needs a database connection for the skill package.");
@@ -83,7 +83,8 @@ export const lessonPromoteHandler: KindHandler<"lesson_promote"> = {
     if (!row) throw notFound("Lesson not found");
     if (lessonRevision(row) !== request.expectedRevision)
       throw conflict("The lesson changed since the request was approved.", { code: "governance_stale_revision" });
-    if (row.createdByUserId && row.createdByUserId === by.userId)
+    // The second-person rule is for a person applying their own lesson. A pre-authorized apply has no applying person.
+    if (!by.automatic && row.createdByUserId && row.createdByUserId === by.userId)
       throw forbidden("The owner who wrote this lesson cannot apply its promotion. Another owner must approve and apply it.",
         { code: "governance_lesson_self_approval" });
     // A native restore of an earlier skill version withdrew lessons: reconcile first so the drift check compares like with like.

@@ -424,8 +424,10 @@ describe("governance phase 5B: bounded worker creation through the native hire f
     // A manager above the proposer is accepted.
     await setPolicy(f);
     await submit(f, f.manager.id, hireInput(f, { reportsTo: f.director.id }));
-    // The policy can never pre-authorize a hire, and the cap budget must be positive.
+    // The owner may pre-authorize a hire in Policy autonomy only, and the cap budget must be positive.
     expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "policy_autonomy", emergencyStop: false,
+      autoApply: { kinds: ["worker_hire"] } }).success).toBe(true);
+    expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "approval", emergencyStop: false,
       autoApply: { kinds: ["worker_hire"] } }).success).toBe(false);
     expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "approval", emergencyStop: false,
       hire: { ...hire, maxMonthlyBudgetCents: 0 } }).success).toBe(false);

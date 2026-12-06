@@ -3246,7 +3246,7 @@ export {
   GOVERNANCE_HEALTH_QUEUES, governanceHealthMetricsSchema, type GovernanceHealthMetrics,
 } from "./governance.js";
 export {
-  GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES,
+  GOVERNANCE_AUTO_APPLY_KINDS, GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES,
   GOVERNANCE_REQUEST_ACTIONS, governanceRequestActionSchema, governanceRequestTargetTypeSchema,
   governanceRequestInputSchema, governanceRequestSchema,
   type GovernanceRequestAction, type GovernanceRequestInput, type GovernanceRequest,

@@ -89,7 +89,8 @@ describe("governance owner UI data: request details, recovery details, health an
       expect(risk.reversible, action).toBe(handler!.reversible);
       if (!handler!.reversible) expect(risk.risk, action).toBe("high");
     }
-    for (const kind of GOVERNANCE_AUTO_APPLY_KINDS) expect(GOVERNANCE_REQUEST_RISK[kind].risk).toBe("low");
+    // The owner may pre-authorize any kind an approval card exists for, whatever its risk.
+    expect([...GOVERNANCE_AUTO_APPLY_KINDS].sort()).toEqual(Object.keys(GOVERNANCE_REQUEST_RISK).filter(kind => kind !== "cancel_provider_recovery").sort());
   });
 
   it("shows the bound description, evidence, sanitized params and the rejection reason with the native decision note", async () => {

@@ -22,7 +22,7 @@
  */
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { agentConfigRevisions, agents, approvals, companySkills, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
+import { agentConfigRevisions, agents, approvals, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
 import type { GovernanceExperimentConfigValues } from "@paperclipai/db";
 import {
   GOVERNANCE_DEFAULT_EXPERIMENTS_MAX_CONCURRENT, governanceCatalogAllowsSkill, governanceModelRuntime, type GovernancePolicy,
@@ -35,6 +35,7 @@ import { updateAgentConfigurationInTransaction } from "../agent-lifecycle.js";
 import { authorizationDeniedDetails, authorizationService } from "../authorization.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { modelRefusal } from "./model-admission.js";
+import { skillRefusal } from "./skill-admission.js";
 import { prefetchAdapterModels, type KindPrepared } from "./prepared.js";
 import type { ApplyBy, KindHandler, ResolvedTarget, StoredRequest, Transaction } from "./request-kinds.js";
 import { assertProposerScope } from "./retirement-kinds.js";
@@ -140,6 +141,12 @@ export function sessionResetNeeded(agent: AgentRow, candidate: { model?: string 
   return agent.adapterType === "paperclip_runner" && candidate.model !== undefined && candidate.model !== readModel(agent.adapterConfig);
 }
 
+const SKILL_REFUSALS = {
+  reserved: ["Connector and runtime-managed skills cannot be assigned through governance.", "governance_skills_reserved"],
+  missing: ["Candidate skills must be company skills.", "governance_experiment_skill_missing"],
+  restricted: ["Restricted-source skills need native authorization; assign them natively.", "governance_skills_restricted"],
+} as const;
+
 /**
  * Deny-by-default candidate checks, run at submit and again at apply: owner
  * catalog, adapter compatibility, AI connection compatibility and the
@@ -170,10 +177,8 @@ async function assertCandidateAllowed(tx: Transaction, companyId: string, agent:
     const keys = [...new Set(candidate.desiredSkills)];
     const outside = keys.filter(key => !governanceCatalogAllowsSkill(catalog, key));
     if (outside.length) throw unprocessable("Candidate skills must be in the owner's experiment catalog.", { code: "governance_experiment_catalog", keys: outside });
-    const found = keys.length ? await tx.select({ key: companySkills.key }).from(companySkills)
-      .where(and(eq(companySkills.companyId, companyId), inArray(companySkills.key, keys))) : [];
-    const missing = keys.filter(key => !found.some(row => row.key === key));
-    if (missing.length) throw unprocessable("Candidate skills must be company skills.", { code: "governance_experiment_skill_missing", keys: missing });
+    const skills = await skillRefusal(tx, companyId, agent.adapterType, keys, (readDesiredSkills(config) ?? []).map(entry => entry.key));
+    if (skills) throw unprocessable(SKILL_REFUSALS[skills.reason][0], { code: SKILL_REFUSALS[skills.reason][1], keys: skills.keys });
     const current = (readDesiredSkills(config) ?? []).map(entry => entry.key).sort();
     if (readDesiredSkills(config) !== null && canonicalJson(current) === canonicalJson([...keys].sort()))
       throw unprocessable("The candidate skills are already configured.", { code: "governance_experiment_no_change" });
@@ -327,7 +332,7 @@ async function loadScopedExperiment(tx: Transaction, companyId: string, requeste
 }
 
 export const experimentStartHandler: KindHandler<"experiment_start"> = {
-  action: "experiment_start", targetType: "agent", reversible: true,
+  action: "experiment_start", targetType: "agent", reversible: true, recordBeforeApply: true,
   async prepare(db, { companyId }, params) {
     // The candidate model's native list is read before the transaction, never under the company lock.
     const candidate = record(params.candidate);
@@ -384,7 +389,7 @@ export const experimentStartHandler: KindHandler<"experiment_start"> = {
     };
   },
   // Approval-only: never applied automatically.
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async afterSubmit(tx, request: StoredRequest) {
     const params = request.params;
     await tx.insert(governanceExperiments).values({
@@ -552,7 +557,7 @@ export const experimentKeepHandler: KindHandler<"experiment_keep"> = {
     title: "Keep one experiment's candidate",
     summary: `Close experiment ${params.experimentId} and keep its candidate configuration. No configuration change is made.`,
   }),
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   afterSubmit: (tx, request) => linkExperimentRequest(tx, request.targetId!, request.id),
   async apply(tx, request, by) {
     if (by.type !== "user") throw forbidden("Keeping an experiment requires an owner apply.");

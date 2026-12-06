@@ -157,21 +157,14 @@ export function GovernanceControls({ companyId, current }: { companyId: string; 
         </div>
       )}
       {current.policy.mode === "policy_autonomy" && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-muted-foreground">
-            {current.policy.autoApply
-              ? `An agent may pause a routine it runs without approval, up to ${current.policy.autoApply.dailyLimit ?? 3} times per day.`
-              : "Governed proposals need your approval. Agents can still change routines they run, and agents allowed to assign tasks can still reassign them, through native settings."}
-          </p>
-          <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => {
-            const { autoApply, ...policy } = current.policy;
-            save.mutate({ revision: current.revision, policy: autoApply ? policy : {
-              ...policy, autoApply: { kinds: ["routine_pause"], dailyLimit: 3 },
-            } });
-          }}>
-            {current.policy.autoApply ? "Require approval for routine pauses" : "Allow automatic routine pauses"}
-          </Button>
-        </div>
+        <p className="text-sm text-muted-foreground">
+          {current.policy.autoApply
+            ? `Your agents do ${current.policy.autoApply.kinds.length} ${current.policy.autoApply.kinds.length === 1 ? "kind" : "kinds"} of change on their own, `
+              + `up to ${current.policy.autoApply.dailyLimit ?? 3} a day in total. Everything else waits for your approval.`
+            : "Every governed proposal waits for your approval."}
+          {" "}Choose what runs without asking under AI Governance, Policy, "Done without asking you".
+          Switching to another mode clears that list.
+        </p>
       )}
       {save.error && <p role="alert" className="text-sm text-destructive">{describeError(save.error).body}</p>}
     </div>

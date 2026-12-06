@@ -116,7 +116,7 @@ export function GovernanceWorkerHire({ item, companyPrefix }: { item: Governance
       {item.state === "succeeded" && typeof result?.agentId === "string" && (
         <div>
           Created <Link className="underline" to={`/${companyPrefix}/agents/${result.agentId}`}>pending approval</Link> with hiring disabled and no timer
-          heartbeat. It activates only when you approve its native hire request, which also sets the budget hard stop.
+          heartbeat. It activates when its native hire request is approved (by you, or for you when you made hiring automatic in the policy), which also sets the budget hard stop.
         </div>
       )}
       {withdrawn && <div>The native hire was rejected because the governance policy changed before it was approved.</div>}

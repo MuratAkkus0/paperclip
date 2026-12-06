@@ -175,7 +175,7 @@ export function governanceRoutes(db: Db, options: { heartbeat?: IssueAssignmentW
 
   router.post("/companies/:companyId/governance/agent-requests", validate(governanceRequestInputSchema), audited("request_submit", async (req, res) => {
     const agent = await agentContext(req);
-    res.json(await submitGovernanceRequest(db, { ...req.body, ...agent }, req.actor));
+    res.json(await submitGovernanceRequest(db, { ...req.body, ...agent }, req.actor, { heartbeat: assignmentWakeups() }));
   }));
 
   // Dry-run of the submit above (spec 6 governance_check_action): the same admission without writes, audit or publication.

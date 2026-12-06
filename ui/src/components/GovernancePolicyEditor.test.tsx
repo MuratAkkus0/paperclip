@@ -125,6 +125,9 @@ describe("GovernancePolicyEditor", () => {
     previewPolicy.mockResolvedValue(previewResult({ valid: false, policy: null, changes: [], invalidatedRequests: [], staleHires: [],
       issues: [{ code: "schema", path: "mode", message: "Invalid option" }],
       mode: { before: "approval", after: null, emergencyStopBefore: false, emergencyStopAfter: null, effects: [] } }));
+    // Nothing to save until the draft differs from the saved policy.
+    expect(button(container, "Save").disabled).toBe(true);
+    await act(() => type(container.querySelector("textarea")!, JSON.stringify({ schemaVersion: 1, mode: "nope", emergencyStop: false })));
     await act(() => button(container, "Save").click());
     expect(container.textContent).toContain("Not saved.");
     expect(container.textContent).toContain("Invalid option");

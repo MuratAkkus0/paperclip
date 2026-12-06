@@ -43,7 +43,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import {
-  activityLog, agents, approvals, companyMemberships, companySkills, governancePolicyRevisions, governanceRequests, type Db,
+  activityLog, agents, approvals, companyMemberships, governancePolicyRevisions, governanceRequests, type Db,
 } from "@paperclipai/db";
 import {
   aiRuntimeConnectionBindingSchema, GOVERNANCE_DEFAULT_HIRE_DAILY_LIMIT, GOVERNANCE_HIRE_ADAPTER_TYPES, GOVERNANCE_HIRE_ROLES,
@@ -63,7 +63,14 @@ import { createAgentLifecycle, requestAgentHireInTransaction } from "../agent-li
 import { aiConnectionService } from "../ai-connections.js";
 import { approvalRecords } from "../approvals.js";
 import { authorizationDeniedDetails, authorizationService } from "../authorization.js";
-import { isConnectorSkill } from "../connector-runtime.js";
+import { skillRefusal } from "./skill-admission.js";
+
+const SKILL_REFUSALS = {
+  reserved: ["Connector and runtime-managed skills cannot be assigned through governance.", "governance_skills_reserved"],
+  missing: ["Every skill must be a company skill.", "governance_skills_missing"],
+  restricted: ["Restricted-source skills need native authorization; assign them natively.", "governance_skills_restricted"],
+} as const;
+
 import { inheritNativeRunnerAdapterConfig } from "../native-runtime/native-agent-runtime-inheritance.js";
 import { agentWakesOnItsOwn } from "../routine-standing-checks.js";
 import { governanceRequestStillOpen } from "./experiment-kinds.js";
@@ -137,7 +144,8 @@ const HIRE_MODEL_REFUSAL_CODES = {
  * runner profile and no connection pool. The new worker's manager first, then agents not in error, oldest first,
  * so the choice is stable. Null when no agent of the company uses the profile yet (the owner creates the first natively).
  */
-async function runnerHireSource(tx: Pick<Db, "select">, companyId: string, profile: GovernanceHireRunnerProfile, reportsTo: string) {
+async function runnerHireSource(tx: Pick<Db, "select">, companyId: string, profile: GovernanceHireRunnerProfile, reportsTo: string,
+  boundSourceId?: string) {
   const rows = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.adapterType, RUNNER),
     notInArray(agents.status, ["terminated", "pending_approval"]))).orderBy(asc(agents.createdAt), asc(agents.id));
   const usable = rows.filter(row => {
@@ -145,7 +153,18 @@ async function runnerHireSource(tx: Pick<Db, "select">, companyId: string, profi
     return governanceHireRunnerProfile(config.provider, config.acpxAgent) === profile
       && record(record(row.runtimeConfig).aiConnection).mode !== "router";
   });
+  // An approved hire keeps the source it was approved with: another agent's settings were never shown to the owner.
+  if (boundSourceId) return usable.find(row => row.id === boundSourceId) ?? null;
   return usable.find(row => row.id === reportsTo) ?? usable.find(row => row.status !== "error") ?? usable[0] ?? null;
+}
+
+/**
+ * What a Runner hire takes from its source agent, bound into the request so the owner approves exactly these
+ * settings: a different source, or a change to any of them before apply, no longer matches the approval.
+ */
+function runnerHireSourceSettings(source: AgentRow, configured: ReturnType<typeof runnerHireConfiguration>) {
+  const { model: _model, ...settings } = configured.adapterConfig;
+  return { sourceAgentId: source.id, sourceSettings: { ...settings, aiConnection: configured.binding, environmentId: configured.defaultEnvironmentId } };
 }
 
 /** Runner profiles a governed hire can use right now: those a working company agent already uses. Read-only. */
@@ -303,14 +322,20 @@ async function assertHireAdmissible(tx: Transaction, companyId: string, proposer
   // A Runner hire is configured from a working agent on the same runtime; its connection default is judged like any other.
   let adapterConfig: Record<string, unknown> = { model: params.model };
   let aiConnection: unknown;
+  let sourceSettings: ReturnType<typeof runnerHireSourceSettings> | null = null;
   if (profile) {
-    const source = await runnerHireSource(tx, companyId, profile, params.reportsTo as string);
+    const boundSourceId = typeof params.sourceAgentId === "string" ? params.sourceAgentId : undefined;
+    const source = await runnerHireSource(tx, companyId, profile, params.reportsTo as string, boundSourceId);
+    if (!source && boundSourceId)
+      throw conflict("The agent whose settings this hire was approved with is no longer available. Propose the hire again.",
+        { code: "governance_hire_source_changed" });
     if (!source)
       throw unprocessable("No working agent of this company uses this Runner runtime yet. The owner creates the first one natively.",
         { code: "governance_hire_runtime_unavailable", provider: profile.provider, acpxAgent: profile.acpxAgent });
     const configured = runnerHireConfiguration(source, profile, params.model as string);
     adapterConfig = configured.adapterConfig;
     aiConnection = configured.binding ?? undefined;
+    sourceSettings = runnerHireSourceSettings(source, configured);
   }
   // The same model rules as agent_set_model and experiment_start (model-admission.ts).
   const refusal = await modelRefusal({ companyId, runtime, model: params.model as string, catalog, adapterConfig, aiConnection, prepared: prepared ?? { adapterModels: new Map() } });
@@ -321,16 +346,8 @@ async function assertHireAdmissible(tx: Transaction, companyId: string, proposer
   const keys = params.desiredSkills as string[];
   const outside = keys.filter(key => !governanceCatalogAllowsSkill(catalog, key));
   if (outside.length) throw unprocessable("Every skill must be in the owner's catalog.", { code: "governance_hire_catalog", field: "desiredSkills", keys: outside });
-  const reserved = keys.filter(key => isConnectorSkill(key));
-  if (reserved.length)
-    throw unprocessable("Connector skills cannot be assigned through governance.", { code: "governance_skills_reserved", keys: reserved });
-  const found = keys.length ? await tx.select({ key: companySkills.key, accessSourceId: companySkills.accessSourceId }).from(companySkills)
-    .where(and(eq(companySkills.companyId, companyId), inArray(companySkills.key, keys))) : [];
-  const missing = keys.filter(key => !found.some(row => row.key === key));
-  if (missing.length) throw unprocessable("Every skill must be a company skill.", { code: "governance_skills_missing", keys: missing });
-  const restricted = found.filter(row => row.accessSourceId !== null).map(row => row.key);
-  if (restricted.length)
-    throw unprocessable("Restricted-source skills need native authorization; assign them natively.", { code: "governance_skills_restricted", keys: restricted });
+  const skills = await skillRefusal(tx, companyId, params.adapterType as string, keys);
+  if (skills) throw unprocessable(SKILL_REFUSALS[skills.reason][0], { code: SKILL_REFUSALS[skills.reason][1], keys: skills.keys });
   if (await agentAssignmentsClosed(tx, companyId, proposerId))
     throw conflict("A retiring agent cannot propose new workers.", { code: "governance_hire_manager_state" });
   await assertManagerInChain(tx, companyId, proposerId, params.reportsTo as string);
@@ -345,6 +362,7 @@ async function assertHireAdmissible(tx: Transaction, companyId: string, proposer
     gt(governanceRequests.appliedAt, new Date(Date.now() - DAY_MS)))).limit(dailyLimit);
   if (recent.length >= dailyLimit)
     throw conflict("The owner's daily cap on governed hires is reached.", { code: GOVERNANCE_HIRE_DAILY_LIMIT_CODE, maxHiresPerDay: dailyLimit });
+  return sourceSettings;
 }
 
 /** Native route check assertCanCreateAgentsForCompany (agents:create), re-run because the lifecycle service skips it. */
@@ -354,6 +372,13 @@ async function assertOwnerCanCreateAgents(tx: Transaction, by: Extract<ApplyBy, 
     action: "agents:create", resource: { type: "company", companyId },
   });
   if (!decision.allowed) throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
+}
+
+/** The bound source settings as "key value" pairs for the approval card; nested values (the connection) as JSON. */
+function sourceSettingsText(settings: unknown) {
+  const entries = Object.entries(record(settings)).filter(([, value]) => value !== null && value !== undefined);
+  return entries.length ? entries.map(([key, value]) => `${key} ${typeof value === "object" ? JSON.stringify(value) : String(value)}`).join(", ")
+    : "no settings";
 }
 
 export const workerHireHandler: KindHandler<"worker_hire"> = {
@@ -375,8 +400,11 @@ export const workerHireHandler: KindHandler<"worker_hire"> = {
       // Bound only for a Runner hire, so the parameters of every other hire keep their earlier shape.
       ...(params.adapterType === RUNNER ? { provider: params.provider ?? null, acpxAgent: params.acpxAgent ?? null } : {}),
     };
-    await assertHireAdmissible(tx, companyId, agentId, bound, newAgentId, policy, prepared);
-    return { type: "agent", id: newAgentId, issueId: null, projectId: null, params: bound, expectedRevision: ABSENT, ownedByRequester: false };
+    // At apply the stored request names its source, which admission then keeps; a change to it fails the hash check.
+    const source = await assertHireAdmissible(tx, companyId, agentId,
+      { ...bound, ...(typeof params.sourceAgentId === "string" ? { sourceAgentId: params.sourceAgentId } : {}) }, newAgentId, policy, prepared);
+    return { type: "agent", id: newAgentId, issueId: null, projectId: null, params: { ...bound, ...(source ?? {}) }, expectedRevision: ABSENT,
+      ownedByRequester: false };
   },
   async currentRevision(tx, _companyId, targetId) {
     // Agent ids are global: any existing row with this id is drift.
@@ -390,11 +418,11 @@ export const workerHireHandler: KindHandler<"worker_hire"> = {
       + `reporting to agent ${params.reportsTo}, with skills [${(params.desiredSkills as string[]).join(", ")}] and a monthly budget of `
       + `${params.budgetMonthlyCents} cents. Applying creates it pending approval with hiring disabled (canCreateAgents false) and no timer `
       + "heartbeat, plus a native hire approval: the worker activates only when the native hire is approved, which sets the budget hard stop. "
-      + (params.adapterType === RUNNER ? "It takes the runner settings, environment and AI connection default of a working agent on the same runtime. " : "")
+      + (params.adapterType === RUNNER && params.sourceAgentId ? `It takes these settings from agent ${params.sourceAgentId}: ${sourceSettingsText(params.sourceSettings)}. `
+        + "If that agent or any of these settings changes before you apply, the request is refused and must be proposed again. " : "")
       + `Not automatically reversible; reject the native hire to stop it. Reason: ${params.reason}`,
   }),
-  // Approval-only. The policy schema also refuses this kind in autoApply.
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by) {
     if (by.type !== "user") throw forbidden("Governed hires require an owner apply.");
     await assertOwnerCanCreateAgents(tx, by, request.companyId);
@@ -403,9 +431,10 @@ export const workerHireHandler: KindHandler<"worker_hire"> = {
     const publications: ActivityPublication[] = [];
     // A Runner hire is configured from the profile's source agent, read again under the company lock.
     const profile = hireRunnerProfile(params);
-    const source = profile ? await runnerHireSource(tx, request.companyId, profile, params.reportsTo as string) : null;
+    const source = profile ? await runnerHireSource(tx, request.companyId, profile, params.reportsTo as string,
+      typeof params.sourceAgentId === "string" ? params.sourceAgentId : undefined) : null;
     if (profile && !source)
-      throw conflict("No working agent of this company uses this Runner runtime any more.", { code: "governance_hire_runtime_unavailable" });
+      throw conflict("The agent whose settings this hire was approved with is no longer available.", { code: "governance_hire_source_changed" });
     const runner = profile && source ? runnerHireConfiguration(source, profile, params.model as string) : null;
     let aiConnectionInstall: { connectionId: string; createdByUserId: string | null } | undefined;
     if (runner?.binding) {
@@ -476,8 +505,11 @@ export const workerHireHandler: KindHandler<"worker_hire"> = {
     return {
       result: { agentId: created.id, approvalId: approval.id, status: created.status, name: created.name, role: created.role,
         adapterType: created.adapterType, model: params.model, desiredSkills: params.desiredSkills, reportsTo: created.reportsTo,
-        budgetMonthlyCents: created.budgetMonthlyCents, canCreateAgents: false, heartbeatEnabled: false, reason: params.reason },
+        budgetMonthlyCents: created.budgetMonthlyCents, canCreateAgents: false, heartbeatEnabled: false, reason: params.reason,
+        ...(by.automatic ? { nativeHireApproval: "automatic_after_commit" } : {}) },
       publications,
+      // Pre-authorized by the owner's policy: the native hire card is approved right after commit, with no second wait.
+      ...(by.automatic ? { approveHire: { approvalId: approval.id, userId: by.userId } } : {}),
     };
   },
 };

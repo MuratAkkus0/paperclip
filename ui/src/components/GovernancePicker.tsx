@@ -31,7 +31,7 @@ export function GovernancePicker({ title, description, ariaLabel, selected, opti
   const labelOf = (value: string) => options.find(option => option.value === value)?.label ?? value;
   // Selected values the list no longer offers are still shown, first, so they can be unticked.
   const all: PickerOption[] = [
-    ...selected.filter(value => !options.some(option => option.value === value)).map(value => ({ value, label: value, hint: "Not in the list" })),
+    ...selected.filter(value => !options.some(option => option.value === value)).map(value => ({ value, label: value, ...(options.length > 0 && !loading ? { hint: "Not in the list" } : {}) })),
     ...options,
   ];
   const needle = search.trim().toLowerCase();

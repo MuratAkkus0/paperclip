@@ -392,8 +392,11 @@ describe("governance phase 3A: governed routine changes and task transfer", () =
   it("auto-applies an allowlisted routine pause in policy autonomy as an audited system action, within bounds", async () => {
     expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "approval", emergencyStop: false,
       autoApply: { kinds: ["routine_pause"] } }).success).toBe(false);
+    // Every kind but the approval-free recovery cancel can be pre-authorized in Policy autonomy.
     expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "policy_autonomy", emergencyStop: false,
-      autoApply: { kinds: ["routine_resume"] } }).success).toBe(false);
+      autoApply: { kinds: ["routine_resume"] } }).success).toBe(true);
+    expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "policy_autonomy", emergencyStop: false,
+      autoApply: { kinds: ["cancel_provider_recovery"] } }).success).toBe(false);
     const f = await seed();
     await f.ownerApi.patch(f.base).send({ expectedRevision: 0, policy: { schemaVersion: 1, mode: "approval", emergencyStop: false,
       autoApply: { kinds: ["routine_pause"] } } }).expect(400);

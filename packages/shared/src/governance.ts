@@ -3,7 +3,17 @@ import { z } from "zod";
 export const governanceModeSchema = z.enum(["disabled", "observe", "approval", "policy_autonomy"]);
 
 /** Request kinds an owner may allow to apply without a per-action approval. Narrowing only. */
-export const GOVERNANCE_AUTO_APPLY_KINDS = ["routine_pause", "experiment_rollback"] as const;
+/**
+ * Kinds the owner may pre-authorize in Policy autonomy: every request kind except cancel_provider_recovery, which never
+ * needs an approval. Nothing is pre-authorized by default; the owner lists what applies without asking, and the catalog,
+ * hire caps, protected agents, the daily limit and the emergency stop keep bounding it.
+ */
+export const GOVERNANCE_AUTO_APPLY_KINDS = [
+  "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer", "agent_soft_retire", "agent_reinstate",
+  "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote", "agent_set_model", "agent_set_skills", "worker_hire",
+] as const;
+/** Largest rolling 24-hour cap on automatic applies an owner may set. */
+export const GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT = 500;
 /** Default minimum interval between two runs of a governed routine schedule. */
 export const GOVERNANCE_DEFAULT_MIN_SCHEDULE_INTERVAL_MINUTES = 15;
 /** Default rolling 24-hour cap on automatically applied governance requests per company. */
@@ -274,7 +284,7 @@ export const governancePolicySchema = z.object({
   /** Policy autonomy only: kinds applied without a native approval, under a daily company cap. */
   autoApply: z.object({
     kinds: z.array(z.enum(GOVERNANCE_AUTO_APPLY_KINDS)).min(1).max(GOVERNANCE_AUTO_APPLY_KINDS.length),
-    dailyLimit: z.number().int().min(1).max(20).optional(),
+    dailyLimit: z.number().int().min(1).max(GOVERNANCE_MAX_AUTO_APPLY_DAILY_LIMIT).optional(),
   }).strict().optional(),
   /**
    * Owner catalog and limits for governed experiments (Phase 4B). The same catalog (allowedModels,
@@ -1865,8 +1875,14 @@ export const governanceAgentPolicySchema = z.object({
     /**
      * paperclip_runner hires only: the runner runtimes a hire can name now (a working company agent uses each).
      * Send them as `provider` and `acpxAgent`. Empty when Runner hires are not allowed or no agent uses a supported runtime.
+     * `models` are the models a hire on that runtime can name now: in the owner catalog and offered by the runtime.
      */
-    runnerRuntimes: z.array(z.object({ provider: z.string(), acpxAgent: z.string().nullable() })).optional(),
+    runnerRuntimes: z.array(z.object({ provider: z.string(), acpxAgent: z.string().nullable(), models: z.array(z.string()).optional() })).optional(),
+    /** Where the company stands against the hire caps now, so an agent need not learn them from a refusal. */
+    usage: z.object({
+      activeWorkers: z.number().int().nonnegative(), maxActiveWorkers: z.number().int().nonnegative(),
+      hiresLastDay: z.number().int().nonnegative(), openHireRequests: z.number().int().nonnegative(),
+    }).optional(),
   }).nullable(),
   /** Company provider-recovery bounds that apply to the caller's runs (Policy autonomy only; null otherwise). */
   recovery: z.object({

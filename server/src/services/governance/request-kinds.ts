@@ -77,7 +77,12 @@ export interface StoredRequest {
 }
 
 export type ApplyBy =
-  | { type: "user"; userId: string; actor: ApplyActor }
+  /**
+   * `automatic`: no person clicked apply. The owner pre-authorized the kind in the policy, and the request is applied
+   * as that owner (the one who authorized the policy revision, verified as an active owner), so every native
+   * permission check still runs for a real user.
+   */
+  | { type: "user"; userId: string; actor: ApplyActor; automatic?: true }
   | { type: "system"; accountableUserId: string };
 
 export interface ApplyOutcome {
@@ -87,6 +92,8 @@ export interface ApplyOutcome {
   wake?: { id: string; assigneeAgentId: string; status: string };
   /** Post-commit native lifecycle scheduling after a configuration update of this agent. */
   lifecycleAgentId?: string;
+  /** Post-commit native approval of the hire card an automatic worker_hire created, decided as the accountable owner. */
+  approveHire?: { approvalId: string; userId: string };
 }
 
 export interface KindHandler<A extends GovernanceRequestAction = GovernanceRequestAction> {
@@ -108,6 +115,8 @@ export interface KindHandler<A extends GovernanceRequestAction = GovernanceReque
   /** Optional kind-owned record written in the same transaction as a new request row. */
   afterSubmit?(tx: Transaction, request: StoredRequest, target: ResolvedTarget): Promise<void>;
   reversible: boolean;
+  /** True when apply needs the record afterSubmit writes (experiment_start), so an automatic apply writes it first. */
+  recordBeforeApply?: boolean;
   autoApplicable(target: ResolvedTarget): boolean;
   readonly action: A;
 }
@@ -225,7 +234,7 @@ function routineStatusHandler(action: "routine_pause" | "routine_resume"): KindH
     approvalText: params => pausing
       ? { title: "Pause one routine", summary: `Pause routine ${params.routineId} at revision ${params.expectedRevisionId}. Native restore of that revision undoes it.` }
       : { title: "Resume one routine", summary: `Resume routine ${params.routineId} at revision ${params.expectedRevisionId} and recompute its schedule from now. Native restore of that revision undoes it.` },
-    autoApplicable: target => pausing && target.ownedByRequester,
+    autoApplicable: target => target.ownedByRequester,
     async apply(tx, request, by) {
       const routineId = request.targetId!;
       const locked = await lockRoutine(tx, request.companyId, routineId);
@@ -290,7 +299,7 @@ const routineScheduleHandler: KindHandler<"routine_set_schedule"> = {
     summary: `Set schedule trigger ${params.triggerId} of routine ${params.routineId} to "${params.cronExpression}" in ${params.timezone}, `
       + `keeping its enabled state, at revision ${params.expectedRevisionId}. Native restore of that revision undoes it.`,
   }),
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by, policy) {
     const routineId = request.targetId!;
     const params = request.params;
@@ -393,7 +402,7 @@ const issueTransferHandler: KindHandler<"issue_transfer"> = {
     summary: `Assign task ${params.issueId} to agent ${params.toAgentId} at status version ${params.expectedStatusVersion}. `
       + "Refused while the task has an active run. Not automatically reversible.",
   }),
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by) {
     if (by.type !== "user") throw forbidden("Task transfer requires an owner apply.");
     const issueId = request.targetId!;

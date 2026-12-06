@@ -30,14 +30,13 @@
  * { createdByUserId: approver, source: 'governance:request:<id>' }. The result stores
  * the pre and post native revision ids: native rollback to preRevisionId undoes it.
  */
-import { and, desc, eq, inArray } from "drizzle-orm";
-import { agentConfigRevisions, agents, approvals, companySkills, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
+import { and, desc, eq } from "drizzle-orm";
+import { agentConfigRevisions, agents, approvals, governanceExperiments, governanceRequests, type Db } from "@paperclipai/db";
 import { agentRuntimeSettingsHarness, governanceCatalogAllowsSkill, governanceModelRuntime, type GovernancePolicy } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
-import {
-  PAPERCLIP_OPERATIONAL_SKILL_KEY, readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference,
-} from "@paperclipai/adapter-utils/server-utils";
+import { readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
 import { conflict, forbidden, notFound, unprocessable } from "../../errors.js";
+import { skillRefusal } from "./skill-admission.js";
 import { findActiveServerAdapter } from "../../adapters/registry.js";
 import { readBuiltInAgentMarker } from "../../lib/built-in-agent-metadata.js";
 import { agentConfigurationRevision } from "../../lib/agent-configuration-revision.js";
@@ -45,7 +44,6 @@ import { agentRecordQueries, buildConfigSnapshot, configPatchFromSnapshot, conta
 import { persistActivity, type ActivityPublication } from "../activity-log.js";
 import { agentAssignmentsClosed } from "../agent-assignability.js";
 import { updateAgentConfigurationInTransaction } from "../agent-lifecycle.js";
-import { isConnectorSkill } from "../connector-runtime.js";
 import {
   assertOwnerCanUpdateAgent, experimentRollbackOpen, governanceRequestStillOpen, latestAgentRevisionId, readModel, sessionResetNeeded,
 } from "./experiment-kinds.js";
@@ -188,6 +186,12 @@ function desiredSkillKeys(adapterConfig: unknown) {
   return readPaperclipSkillSyncPreference(record(adapterConfig)).desiredSkillEntries.map(entry => entry.key).sort();
 }
 
+const SKILL_REFUSALS = {
+  reserved: ["Connector and runtime-managed skills cannot be assigned through governance.", "governance_skills_reserved"],
+  missing: ["Every skill must be a company skill.", "governance_skills_missing"],
+  restricted: ["Restricted-source skills need native authorization; assign them natively.", "governance_skills_restricted"],
+} as const;
+
 async function assertSkillsAllowed(tx: Transaction, companyId: string, agent: AgentRow, keys: string[], policy: GovernancePolicy) {
   const catalog = catalogOf(policy);
   const harness = agentRuntimeSettingsHarness(agent.adapterType, record(agent.adapterConfig));
@@ -195,18 +199,8 @@ async function assertSkillsAllowed(tx: Transaction, companyId: string, agent: Ag
     throw unprocessable(`Governed skill changes are not supported for ${agent.adapterType} agents.`, { code: "governance_skills_adapter_unsupported" });
   const outside = keys.filter(key => !governanceCatalogAllowsSkill(catalog, key));
   if (outside.length) throw unprocessable("Every skill must be in the owner's catalog.", { code: "governance_agent_change_catalog", keys: outside });
-  const reserved = keys.filter(key => isConnectorSkill(key)
-    || (agent.adapterType === "paperclip_runner" && key.trim().toLowerCase() === PAPERCLIP_OPERATIONAL_SKILL_KEY));
-  if (reserved.length)
-    throw unprocessable("Connector and runtime-managed skills cannot be assigned through governance.", { code: "governance_skills_reserved", keys: reserved });
-  // Read the library directly: the native list call can write (bundled skill seeding).
-  const found = keys.length ? await tx.select({ key: companySkills.key, accessSourceId: companySkills.accessSourceId }).from(companySkills)
-    .where(and(eq(companySkills.companyId, companyId), inArray(companySkills.key, keys))) : [];
-  const missing = keys.filter(key => !found.some(row => row.key === key));
-  if (missing.length) throw unprocessable("Every skill must be a company skill.", { code: "governance_skills_missing", keys: missing });
-  const restricted = found.filter(row => row.accessSourceId !== null).map(row => row.key);
-  if (restricted.length)
-    throw unprocessable("Restricted-source skills need native authorization; assign them natively.", { code: "governance_skills_restricted", keys: restricted });
+  const refusal = await skillRefusal(tx, companyId, agent.adapterType, keys, desiredSkillKeys(agent.adapterConfig));
+  if (refusal) throw unprocessable(SKILL_REFUSALS[refusal.reason][0], { code: SKILL_REFUSALS[refusal.reason][1], keys: refusal.keys });
   const preference = readPaperclipSkillSyncPreference(record(agent.adapterConfig));
   if (preference.desiredSkillEntries.some(entry => entry.versionId))
     throw unprocessable("The agent has pinned skill versions, which governance would drop. Change its skills natively.",
@@ -291,8 +285,7 @@ export const agentSetModelHandler: KindHandler<"agent_set_model"> = {
       + (params.acknowledgeSessionReset ? "Applying deletes this agent's task sessions. " : "")
       + `Reason: ${params.reason}`,
   }),
-  // Approval-only. The policy schema also refuses this kind in autoApply.
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by) {
     const params = request.params;
     const outcome = await applyAgentChange(tx, request, by, agent => ({ ...record(agent.adapterConfig), model: params.model }), agent => ({
@@ -356,7 +349,7 @@ export const agentSetSkillsHandler: KindHandler<"agent_set_skills"> = {
         + `which equals the live configuration at proposal and apply time. Reason: ${params.reason}`,
     };
   },
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by) {
     const params = request.params;
     const keys = params.desiredSkills as string[];

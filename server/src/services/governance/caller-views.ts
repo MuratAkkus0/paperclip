@@ -19,7 +19,8 @@ import {
 } from "@paperclipai/shared";
 import type { AuthorizationActor } from "../authorization.js";
 import { listGovernanceCapabilities } from "./capabilities.js";
-import { availableRunnerHireProfiles } from "./hire-kinds.js";
+import { availableRunnerHireProfiles, governedHireCapUsage } from "./hire-kinds.js";
+import { runtimeOfferedModels } from "./model-admission.js";
 import { getGovernancePerformance } from "./performance.js";
 import { getGovernancePolicy } from "./policy.js";
 import { agentProposalsSince, governanceProposalRefusal } from "./requests.js";
@@ -81,8 +82,21 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
   const callerRuntime = caller ? governanceModelRuntime(caller.adapterType, caller.adapterConfig) : null;
   const catalog = policy.experiments;
   const hireEnabled = governanceHireDisabledReason(policy) === null && policy.hire && catalog;
+  const lists = new Map<string, ReturnType<typeof runtimeOfferedModels>>();
+  const offeredModels = (runtime: NonNullable<ReturnType<typeof governanceModelRuntime>>) => {
+    const pending = lists.get(runtime.modelAdapterType) ?? runtimeOfferedModels(runtime, undefined);
+    lists.set(runtime.modelAdapterType, pending);
+    return pending;
+  };
   const runnerRuntimes = hireEnabled && (policy.hire!.allowedAdapterTypes as string[]).includes("paperclip_runner")
-    ? await availableRunnerHireProfiles(db, companyId) : [];
+    ? await Promise.all((await availableRunnerHireProfiles(db, companyId)).map(async profile => {
+      const runtime = governanceModelRuntime("paperclip_runner", { provider: profile.provider, acpxAgent: profile.acpxAgent ?? undefined });
+      // One native list read per model adapter, however many runtimes share it.
+      const offered = runtime ? new Set((await offeredModels(runtime)).map(model => model.id)) : new Set<string>();
+      return { ...profile, models: runtime ? [...new Set(catalog!.allowedModels
+        .filter(entry => governanceCatalogEntryCoversRuntime(entry, runtime) && offered.has(entry.model)).map(entry => entry.model))] : [] };
+    })) : [];
+  const hireUsage = hireEnabled ? await governedHireCapUsage(db, companyId, policy, new Date()) : null;
   return {
     revision, mode: policy.mode, emergencyStop: policy.emergencyStop, proposalsOpen: gate === null, kinds,
     autoApply: {
@@ -110,6 +124,8 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
       models: catalog!.allowedModels.filter(entry => (policy.hire!.allowedAdapterTypes as string[]).includes(entry.adapterType))
         .map(entry => ({ ...entry })),
       runnerRuntimes,
+      ...(hireUsage ? { usage: { activeWorkers: hireUsage.active, maxActiveWorkers: hireUsage.maxActive,
+        hiresLastDay: hireUsage.hiredLastDay, openHireRequests: hireUsage.open } } : {}),
     } : null,
     // Same rule as the recovery read: the owner's bounds apply only in Policy autonomy.
     recovery: policy.mode === "policy_autonomy" && policy.recovery ? {

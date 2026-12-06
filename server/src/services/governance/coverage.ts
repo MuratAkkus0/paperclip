@@ -60,7 +60,7 @@ export async function governanceCoverage(db: Pick<Db, "select">, companyId: stri
       key: "agent_model_skills", label: "Change an agent's model or skills", enforcement: "approval_gated",
       detail: "Governed proposals (agent_set_model, agent_set_skills) stay inside the owner catalog, bind the native configuration revision, "
         + "apply through the native agent update with a recorded revision, and are undone by native config rollback (only proposed when the latest revision equals the live configuration, because rollback restores "
-        + "the whole snapshot). Never applied automatically.",
+        + "the whole snapshot). Applied automatically only when the owner listed the kind in autoApply.",
       bypasses: ["Native agent configuration edits (PATCH /agents/:id, skills sync, roster runtime settings) by anyone with agent_config:update"],
     },
     {

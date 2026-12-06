@@ -37,14 +37,26 @@ function parseObject(text: string): Record<string, unknown> | null {
   }
 }
 
+/** One plain line on how much runs without the owner under the saved policy, so widened autonomy is never a surprise. */
+function autonomySummary(policy: GovernancePolicy) {
+  if (policy.mode !== "policy_autonomy" || !policy.autoApply) return "Every change your agents propose waits for your approval.";
+  const count = policy.autoApply.kinds.length;
+  return `Your agents do ${count} ${count === 1 ? "kind" : "kinds"} of change on their own, up to ${policy.autoApply.dailyLimit ?? 3} a day in total.`;
+}
+
 /** Experiments the save changes now; an experiment that only stays in the catalog is not a side effect. */
 function affectedExperiments(preview: GovernancePolicyPreview) {
   return preview.experiments.filter(item => item.effect !== "catalog_only");
 }
 
+/** Requests this save closes. A rejected or expired request closes anyway, so it is not an effect of the save. */
+function closedRequests(preview: GovernancePolicyPreview) {
+  return preview.invalidatedRequests.filter(item => item.reason === "policy_changed");
+}
+
 /** True when saving does more than store the new settings, so the owner is asked first. */
 function hasSideEffects(preview: GovernancePolicyPreview) {
-  return preview.invalidatedRequests.length > 0 || preview.staleHires.length > 0 || affectedExperiments(preview).length > 0
+  return closedRequests(preview).length > 0 || preview.staleHires.length > 0 || affectedExperiments(preview).length > 0
     || preview.mode.effects.length > 0;
 }
 
@@ -97,7 +109,12 @@ export function GovernancePolicyEditor({ companyId, companyPrefix, current, requ
   const check = useMutation({
     mutationFn: (input: { text: string; policy: Record<string, unknown> }) => governanceApi.previewPolicy(companyId, current.revision, input.policy),
     onSuccess: (value, input) => {
-      if (!value.valid || !value.policy) setRejected({ text: input.text, issues: value.issues });
+      if (!value.valid || !value.policy) {
+        setRejected({ text: input.text, issues: value.issues });
+        // Someone saved a newer revision: load it, so the next Save is checked against it. The draft is kept.
+        if (value.issues.some(issue => issue.code === "stale_revision"))
+          void client.invalidateQueries({ queryKey: ["governance", companyId, "policy"] });
+      }
       else if (hasSideEffects(value)) setConfirming(value);
       else save.mutate(value);
     },
@@ -147,8 +164,10 @@ export function GovernancePolicyEditor({ companyId, companyPrefix, current, requ
           <ul className="flex list-disc flex-col gap-1 pl-5">
             {issues.map((issue, index) => (
               <li key={`${issue.code}-${issue.path}-${index}`}>
-                {issue.message}
-                {issue.path && <span className="text-xs text-muted-foreground"> (setting: <span className="font-mono">{issue.path}</span>)</span>}
+                {issue.code === "stale_revision"
+                  ? "The policy was changed somewhere else while you were editing. Your edits are kept, but they are based on the older policy: saving them puts the other change back. Check your settings and press Save again, or Discard to see the new policy."
+                  : issue.message}
+                {issue.path && issue.code !== "stale_revision" && <span className="text-xs text-muted-foreground"> (setting: <span className="font-mono">{issue.path}</span>)</span>}
               </li>
             ))}
           </ul>
@@ -156,14 +175,14 @@ export function GovernancePolicyEditor({ companyId, companyPrefix, current, requ
       )}
       <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/95 p-3 backdrop-blur">
         <span className="mr-auto text-sm text-muted-foreground">
-          {check.isPending ? "Checking…" : save.isPending ? "Saving…" : dirty ? "Unsaved changes." : `Saved as revision ${current.revision}.`}
+          {check.isPending ? "Checking…" : save.isPending ? "Saving…" : dirty ? "Unsaved changes." : `No changes. Saved as revision ${current.revision}. ${autonomySummary(current.policy)}`}
         </span>
         {dirty && (
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(null); setRejected(null); setParseError(null); }}>
             Discard
           </Button>
         )}
-        <Button size="sm" disabled={busy} onClick={runSave}>Save</Button>
+        <Button size="sm" disabled={busy || !dirty} onClick={runSave}>Save</Button>
       </div>
       <Dialog open={confirming !== null} onOpenChange={open => { if (!open && !save.isPending) setConfirming(null); }}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
@@ -191,6 +210,7 @@ function SaveEffects({ preview, companyPrefix, requestLabels }: {
   preview: GovernancePolicyPreview; companyPrefix: string; requestLabels: Record<GovernanceRequest["action"], string>;
 }) {
   const experiments = affectedExperiments(preview);
+  const closed = closedRequests(preview);
   return (
     <div className="flex flex-col gap-3 text-sm" aria-label="Effects of saving">
       {preview.mode.effects.length > 0 && (
@@ -198,17 +218,17 @@ function SaveEffects({ preview, companyPrefix, requestLabels }: {
           {preview.mode.effects.map(effect => <li key={effect}>{EFFECT_LABELS[effect]}</li>)}
         </ul>
       )}
-      {preview.invalidatedRequests.length > 0 && (
+      {closed.length > 0 && (
         <div className="flex flex-col gap-1">
           <p className="font-medium">
-            {count(preview.invalidatedRequests.length, "open proposal is closed", "open proposals are closed")}. Agents can file them
-            again under the new policy.
+            {count(closed.length, "open proposal is closed", "open proposals are closed")}. An agent can propose it again if the new
+            policy still allows it.
           </p>
           <ul className="flex list-disc flex-col gap-0.5 pl-5 text-muted-foreground">
-            {preview.invalidatedRequests.map(item => (
+            {closed.map(item => (
               <li key={item.id}>
                 {requestLabels[item.action]}
-                {item.catalogConflict && " (no longer allowed by the new lists)"}
+                {item.catalogConflict && " (the new policy no longer allows it)"}
                 {item.approvalId && <> · <Link className="underline" to={`/${companyPrefix}/approvals/${item.approvalId}`}>approval card</Link></>}
               </li>
             ))}

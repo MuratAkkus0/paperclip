@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import {
-  activityLog, agents, approvals, companies, companyMemberships, governanceRequests, heartbeatRuns, issueRecoveryActions, issues, type Db,
+  activityLog, agents, approvals, companies, companyMemberships, governanceRequests, heartbeatRuns, instanceUserRoles, issueRecoveryActions, issues,
+  type Db,
 } from "@paperclipai/db";
 import {
   GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT, GOVERNANCE_KIND_NOT_ALLOWED_CODE,
@@ -10,8 +11,9 @@ import {
 } from "@paperclipai/shared";
 import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import { conflict, forbidden, HttpError, notFound, unprocessable } from "../../errors.js";
-import { persistActivity, publishActivity, type ActivityPublication } from "../activity-log.js";
-import { approvalRecords } from "../approvals.js";
+import { logActivity, persistActivity, publishActivity, type ActivityPublication } from "../activity-log.js";
+import { approvalRecords, approvalService } from "../approvals.js";
+import { logger } from "../../middleware/logger.js";
 import { authorizationService } from "../authorization.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "../issue-assignment-wakeup.js";
 import { NATIVE_PROVIDER_USAGE_LIMIT } from "../native-runtime/provider-limit-resume.js";
@@ -19,7 +21,7 @@ import { scheduleAgentLifecycle } from "../agent-lifecycle.js";
 import { assertGovernanceOwner, getGovernancePolicy } from "./policy.js";
 import { cancelRecoveryInTransaction } from "./recovery.js";
 import {
-  GOVERNANCE_KIND_HANDLERS, requestParams, type ApplyActor, type ApplyOutcome, type KindHandler, type ReadActor, type ResolvedTarget,
+  GOVERNANCE_KIND_HANDLERS, requestParams, type ApplyActor, type ApplyBy, type ApplyOutcome, type KindHandler, type ReadActor, type ResolvedTarget,
   type StoredRequest, type Transaction,
 } from "./request-kinds.js";
 import { invalidateGovernanceRequest, invalidateStaleGovernanceRequests, type GovernanceInvalidationReason } from "./request-invalidation.js";
@@ -279,11 +281,60 @@ export async function activeOwner(tx: Pick<Db, "select">, companyId: string, use
   return Boolean(owner);
 }
 
+/** Kinds whose automatic apply is a system action with no user on the native record, as before they could all be pre-authorized. */
+const SYSTEM_APPLY_KINDS = new Set<string>(["routine_pause", "experiment_rollback"]);
+
+/**
+ * Who an automatic apply runs as. Two kinds stay system actions. Every other kind is applied as the owner who
+ * authorized the policy revision (autoApplyAllowed verified that owner is active), so the native permission checks of
+ * that kind run for a real user, exactly as when the owner applies it by hand.
+ */
+export async function automaticApplyBy(tx: Pick<Db, "select">, action: string, accountableUserId: string): Promise<ApplyBy> {
+  if (SYSTEM_APPLY_KINDS.has(action)) return { type: "system", accountableUserId };
+  // The owner's real standing, as their own session would carry it: an instance admin (always the case for the
+  // local Board user) passes the native checks as an admin; any other owner passes by their own permission grants.
+  const [admin] = await tx.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
+    .where(and(eq(instanceUserRoles.userId, accountableUserId), eq(instanceUserRoles.role, "instance_admin")));
+  return { type: "user", userId: accountableUserId, automatic: true,
+    actor: { type: "board", userId: accountableUserId, source: "session",
+      ...(admin ? { isInstanceAdmin: true } : { ignoreInstanceAdmin: true }) } as ApplyActor };
+}
+
+/**
+ * Applies a pre-authorized request in a savepoint: the request row is written first (a kind may hang its own record on
+ * it before apply), then the kind applies, then the row is marked applied. A refusal by the kind or by a native check
+ * (any error below 500) undoes all of it and is returned, so the caller files the request for the owner instead of
+ * failing the proposal; an agent inside the owner's limits is never left without a path.
+ */
+async function applyAutomatically(tx: Transaction, input: {
+  handler: KindHandler; base: typeof governanceRequests.$inferInsert; target: ResolvedTarget; accountableUserId: string;
+  policy: GovernancePolicy; now: Date; db?: Db;
+}): Promise<{ request: Row; outcome: ApplyOutcome } | { refused: { code: string | null; message: string } }> {
+  const { handler, base, target, policy, now } = input;
+  const by = await automaticApplyBy(tx, handler.action, input.accountableUserId);
+  try {
+    return await tx.transaction(async savepoint => {
+      const [row] = await savepoint.insert(governanceRequests).values(base).returning();
+      if (handler.recordBeforeApply) await handler.afterSubmit?.(savepoint, stored(row), target);
+      const outcome = await handler.apply(savepoint, stored(row), by, policy, input.db ? { db: input.db } : undefined);
+      const [request] = await savepoint.update(governanceRequests)
+        .set({ appliedAt: now, appliedByType: "system", appliedById: SYSTEM_ACTOR_ID, applyResult: outcome.result })
+        .where(eq(governanceRequests.id, row.id)).returning();
+      if (!handler.recordBeforeApply) await handler.afterSubmit?.(savepoint, stored(request), target);
+      return { request, outcome };
+    });
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status >= 500) throw error;
+    const code = (error.details as { code?: unknown } | undefined)?.code;
+    return { refused: { code: typeof code === "string" ? code : null, message: error.message } };
+  }
+}
+
 export async function autoApplyAllowed(tx: Transaction, companyId: string, policy: GovernancePolicy, authorizedBy: string | null,
   handler: KindHandler, target: ResolvedTarget, now: Date) {
   if (policy.mode !== "policy_autonomy" || policy.emergencyStop) return false;
   if (!policy.autoApply?.kinds.some(kind => kind === handler.action)) return false;
-  if (!handler.reversible || !handler.autoApplicable(target)) return false;
+  if (!handler.autoApplicable(target)) return false;
   // The owner who authorized this policy revision must still be an active owner.
   if (!await activeOwner(tx, companyId, authorizedBy)) return false;
   const limit = policy.autoApply.dailyLimit ?? GOVERNANCE_DEFAULT_AUTO_APPLY_DAILY_LIMIT;
@@ -456,7 +507,7 @@ async function admitGovernanceRequest(tx: Transaction, input: SubmitInput, actor
   return { type: "new", revision, policy, authorizedBy, handler, target, paramsHash, autoApply, now };
 }
 
-export async function submitGovernanceRequest(db: Db, input: SubmitInput, actor: Actor) {
+export async function submitGovernanceRequest(db: Db, input: SubmitInput, actor: Actor, options: { heartbeat?: IssueAssignmentWakeupDeps } = {}) {
   const observed: { revision?: number } = {};
   const prepared = await prepareSubmission(db, input, observed);
   let result: Awaited<ReturnType<typeof executeAdmission>>;
@@ -470,7 +521,39 @@ export async function submitGovernanceRequest(db: Db, input: SubmitInput, actor:
   }
   for (const publication of result.publications) publishActivity(publication);
   if ("lifecycleAgentId" in result && result.lifecycleAgentId) scheduleAgentLifecycle(db, result.lifecycleAgentId);
+  // An automatic apply does after commit what the owner's apply and the native routes do after theirs.
+  if ("wake" in result && result.wake && options.heartbeat) {
+    await queueIssueAssignmentWakeup({
+      heartbeat: options.heartbeat, issue: result.wake, reason: "issue_assigned",
+      mutation: "governance.issue_transfer", contextSource: "governance.issue_transfer",
+      requestedByActorType: "user", requestedByActorId: result.accountableUserId,
+    });
+  }
+  if ("approveHire" in result && result.approveHire) await approveAutomaticHire(db, input.companyId, result.approveHire);
   return forAgent(result.result);
+}
+
+/**
+ * The owner pre-authorized worker_hire, so the native hire card the apply created is approved at once through the
+ * native approval service (the same activation as a click on the card), as the accountable owner. A failure leaves
+ * the card pending for the owner; the committed hire request is not undone.
+ */
+async function approveAutomaticHire(db: Db, companyId: string, hire: { approvalId: string; userId: string }) {
+  try {
+    const { approval, applied } = await approvalService(db).approve(hire.approvalId, hire.userId,
+      "Approved automatically: the governance policy pre-authorizes governed hires.");
+    if (applied) await logActivity(db, {
+      companyId, actorType: "user", actorId: hire.userId, action: "approval.approved", entityType: "approval", entityId: approval.id,
+      details: { type: approval.type, requestedByAgentId: approval.requestedByAgentId, source: "governance_auto_apply" },
+    });
+  } catch (error) {
+    // The worker and its card exist; only the activation is missing. Recorded so the owner sees why a card is waiting.
+    logger.warn({ err: error, companyId, approvalId: hire.approvalId }, "governance: automatic hire approval failed; the card waits for the owner");
+    await logActivity(db, {
+      companyId, actorType: "system", actorId: SYSTEM_ACTOR_ID, action: "governance.hire_auto_approval_failed", entityType: "approval",
+      entityId: hire.approvalId, details: { message: error instanceof Error ? error.message : String(error) },
+    }).catch(() => {});
+  }
 }
 
 /** Carries the admission out of the always-rolled-back check transaction. */
@@ -589,16 +672,14 @@ async function executeAdmission(tx: Transaction, db: Db, input: SubmitInput, adm
     };
     const txDb = tx as unknown as Db;
 
-    if (admission.autoApply) {
-      // Policy autonomy: no native approval is created or decided. The change is
-      // applied in this transaction as a system action on behalf of the owner
-      // who authorized the policy revision.
-      const outcome = await handler.apply(tx, { ...base, params: target.params } as StoredRequest,
-        { type: "system", accountableUserId: authorizedBy! }, policy, { db });
-      const [request] = await tx.insert(governanceRequests).values({
-        ...base, approvalId: null, appliedAt: now, appliedByType: "system", appliedById: SYSTEM_ACTOR_ID, applyResult: outcome.result,
-      }).returning();
-      await handler.afterSubmit?.(tx, stored(request), target);
+    // Policy autonomy: no native approval is created or decided. The change is applied in this transaction on
+    // behalf of the owner who authorized the policy revision. If the apply itself is refused, the proposal becomes
+    // an ordinary approval card below, with the reason recorded.
+    const automatic = admission.autoApply
+      ? await applyAutomatically(tx, { handler, base: { ...base, approvalId: null }, target, accountableUserId: authorizedBy!, policy, now, db })
+      : null;
+    if (automatic && !("refused" in automatic)) {
+      const { request, outcome } = automatic;
       const audit = await persistActivity(txDb, {
         companyId, actorType: "system", actorId: SYSTEM_ACTOR_ID, agentId, runId: input.runId,
         action: "governance.request_auto_applied", entityType: target.type, entityId: target.id,
@@ -606,7 +687,7 @@ async function executeAdmission(tx: Transaction, db: Db, input: SubmitInput, adm
           requestedByAgentId: agentId, result: outcome.result },
       });
       return { result: view(request, null, revision), publications: [...outcome.publications, audit.publication],
-        lifecycleAgentId: outcome.lifecycleAgentId };
+        lifecycleAgentId: outcome.lifecycleAgentId, wake: outcome.wake, approveHire: outcome.approveHire, accountableUserId: authorizedBy! };
     }
 
     const approval = await approvalRecords(txDb).create(companyId, {
@@ -619,7 +700,8 @@ async function executeAdmission(tx: Transaction, db: Db, input: SubmitInput, adm
     const audit = await persistActivity(txDb, {
       companyId, actorType: "agent", actorId: agentId, agentId, runId: input.runId,
       action: "governance.request_submitted", entityType: "approval", entityId: approval.id,
-      details: { requestId: id, policyRevision: revision, action: input.action, paramsHash, targetType: target.type, targetId: target.id },
+      details: { requestId: id, policyRevision: revision, action: input.action, paramsHash, targetType: target.type, targetId: target.id,
+        ...(automatic && "refused" in automatic ? { automaticApplyRefused: automatic.refused } : {}) },
     });
     return { result: view(request, approval, revision), publications: [audit.publication] };
   }
@@ -678,12 +760,13 @@ export async function createSystemGovernanceRequest(tx: Transaction, input: {
     origin: "system" as const,
   };
   const txDb = tx as unknown as Db;
-  if (await autoApplyAllowed(tx, companyId, policy, input.authorizedBy, handler, target, now)) {
-    const outcome = await handler.apply(tx, base as StoredRequest, { type: "system", accountableUserId: input.authorizedBy! }, policy);
-    const [request] = await tx.insert(governanceRequests).values({
-      ...base, appliedAt: now, appliedByType: "system", appliedById: SYSTEM_ACTOR_ID, applyResult: outcome.result,
-    }).returning();
-    await handler.afterSubmit?.(tx, stored(request), target);
+  // A refused automatic apply leaves the decision open for the owner below, so the caller's own transaction (the
+  // experiment evaluation) still commits instead of retrying the same refusal.
+  const automatic = await autoApplyAllowed(tx, companyId, policy, input.authorizedBy, handler, target, now)
+    ? await applyAutomatically(tx, { handler, base, target, accountableUserId: input.authorizedBy!, policy, now })
+    : null;
+  if (automatic && !("refused" in automatic)) {
+    const { request, outcome } = automatic;
     const audit = await persistActivity(txDb, {
       companyId, actorType: "system", actorId: SYSTEM_ACTOR_ID, action: "governance.request_auto_applied",
       entityType: target.type, entityId: target.id,
@@ -697,7 +780,8 @@ export async function createSystemGovernanceRequest(tx: Transaction, input: {
   const audit = await persistActivity(txDb, {
     companyId, actorType: "system", actorId: SYSTEM_ACTOR_ID, action: "governance.request_created",
     entityType: target.type, entityId: target.id,
-    details: { requestId: id, action, paramsHash, policyRevision: revision, origin: "system", awaiting: "owner_apply" },
+    details: { requestId: id, action, paramsHash, policyRevision: revision, origin: "system", awaiting: "owner_apply",
+      ...(automatic && "refused" in automatic ? { automaticApplyRefused: automatic.refused } : {}) },
   });
   return { request, publications: [audit.publication], lifecycleAgentId: undefined as string | undefined };
 }

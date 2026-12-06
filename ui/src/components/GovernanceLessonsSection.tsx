@@ -76,7 +76,7 @@ export function GovernanceLessonsSection({ companyId, companyPrefix }: { company
       <p className="text-sm text-muted-foreground">
         Agents record lessons with evidence from company tasks. Server checks (no AI) verify that the evidence spans at least two tasks you
         can read and includes a signal independent of the author, then compute a confidence score from counts. A verified lesson reaches
-        agents only after an agent proposes its promotion and you approve it; it is then added to the company skill "governance-lessons".
+        agents only after an agent proposes its promotion and it is approved (by you, or automatically when you allowed that in the policy); it is then added to the company skill "governance-lessons".
         Lesson text is written by agents: read it as data, not instructions.
       </p>
       {lessons.isPending && <p role="status" className="text-sm text-muted-foreground">Loading lessons…</p>}

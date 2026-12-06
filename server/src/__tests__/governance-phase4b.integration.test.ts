@@ -373,11 +373,11 @@ describe("governance phase 4B: controlled experiments", () => {
     // The policy cap accepts at most 3.
     expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "approval", emergencyStop: false,
       experiments: { ...catalog, maxConcurrent: 4 } }).success).toBe(false);
-    // Neither start nor keep can be pre-authorized for automatic apply.
+    // Start and keep can be pre-authorized, in Policy autonomy only.
     expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "policy_autonomy", emergencyStop: false,
+      autoApply: { kinds: ["experiment_start", "experiment_keep"] } }).success).toBe(true);
+    expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "approval", emergencyStop: false,
       autoApply: { kinds: ["experiment_start"] } }).success).toBe(false);
-    expect(governancePolicySchema.safeParse({ schemaVersion: 1, mode: "policy_autonomy", emergencyStop: false,
-      autoApply: { kinds: ["experiment_keep"] } }).success).toBe(false);
     // Skills that are not company skills cannot enter the catalog.
     await expect(setPolicy(f, { experiments: { ...catalog, allowedSkillKeys: ["not-a-company-skill"] } })).rejects.toMatchObject({ status: 422 });
     // A stopped experiment whose candidate is still live (rollback not applied) still counts against the company cap.

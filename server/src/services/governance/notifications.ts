@@ -102,7 +102,7 @@ const displayText = (value: string) => String((summarizeForHistory({ value }) as
 async function autoApplicableNow(tx: Transaction, companyId: string, policy: Awaited<ReturnType<typeof getGovernancePolicy>>["policy"],
   request: RequestRow) {
   const handler = GOVERNANCE_KIND_HANDLERS[request.action];
-  if (!handler || !handler.reversible || !request.targetId) return false;
+  if (!handler || !request.targetId) return false;
   const requester = { type: "agent", agentId: request.agentId, companyId, source: "agent_jwt" } as unknown as KindActor;
   try {
     return await tx.transaction(async savepoint => {

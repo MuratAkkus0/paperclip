@@ -16,13 +16,15 @@ describe("governance policy example", () => {
   it("documents the rules the schema enforces", () => {
     // The default (no row) policy is Disabled.
     expect(governancePolicySchema.parse(DEFAULT_GOVERNANCE_POLICY)).toMatchObject({ mode: "disabled", emergencyStop: false });
-    // Automatic apply only in Policy autonomy and only for the allowlisted kinds.
+    // Automatic apply only in Policy autonomy; the owner may list any kind except the approval-free recovery cancel.
     const autonomy = { ...example, mode: "policy_autonomy", autoApply: { kinds: ["routine_pause", "experiment_rollback"], dailyLimit: 3 } };
     expect(governancePolicySchema.safeParse(autonomy).success).toBe(true);
     expect(governancePolicySchema.safeParse({ ...autonomy, mode: "approval" }).success).toBe(false);
     for (const kind of ["agent_set_model", "agent_set_skills", "worker_hire", "agent_soft_retire", "experiment_start"]) {
-      expect(governancePolicySchema.safeParse({ ...autonomy, autoApply: { kinds: [kind] } }).success, kind).toBe(false);
+      expect(governancePolicySchema.safeParse({ ...autonomy, autoApply: { kinds: [kind] } }).success, kind).toBe(true);
     }
+    expect(governancePolicySchema.safeParse({ ...autonomy, autoApply: { kinds: ["cancel_provider_recovery"] } }).success).toBe(false);
+    expect(governancePolicySchema.safeParse({ ...autonomy, autoApply: { kinds: ["routine_pause"], dailyLimit: 501 } }).success).toBe(false);
     // A governed hire needs a positive budget cap (zero means no cap natively) and never allows the ceo role.
     const hire = example.hire as Record<string, unknown>;
     expect(governancePolicySchema.safeParse({ ...example, hire: { ...hire, maxMonthlyBudgetCents: 0 } }).success).toBe(false);

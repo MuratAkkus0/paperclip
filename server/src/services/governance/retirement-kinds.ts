@@ -125,8 +125,7 @@ export const agentSoftRetireHandler: KindHandler<"agent_soft_retire"> = {
       + "Its open tasks stay with it so it can finish them; nothing is reassigned, archived or deleted, and the agent's status is not changed. "
       + `Reinstate through an approved agent_reinstate request. Reason: ${params.reason}`,
   }),
-  // Approval-only. The policy schema also refuses this kind in autoApply.
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by, policy) {
     if (by.type !== "user") throw forbidden("Soft retirement requires an owner apply.");
     const agentId = request.targetId!;
@@ -201,7 +200,7 @@ export const agentReinstateHandler: KindHandler<"agent_reinstate"> = {
     summary: `Reopen new assignments to agent ${params.targetAgentId} by closing retirement ${params.retirementId}. `
       + "Routines it paused are resumed only if nobody changed them since; their schedules are recomputed from now. The agent's status is not changed.",
   }),
-  autoApplicable: () => false,
+  autoApplicable: () => true,
   async apply(tx, request, by) {
     if (by.type !== "user") throw forbidden("Reinstatement requires an owner apply.");
     return reinstateRetirement(tx, {

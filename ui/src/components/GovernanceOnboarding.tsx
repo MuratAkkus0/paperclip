@@ -138,7 +138,7 @@ export function GovernanceOnboarding({ companyId, current, onPrepare }: {
             Prepare {next.label} in the policy editor
           </Button>
           <span className="text-xs text-muted-foreground">
-            {next.ready ? "Fills the editor only. Preview and save it there to change the mode." : "Complete the needed items first."}
+            {next.ready ? "Fills the editor only. Save it there to change the mode." : "Complete the needed items first."}
           </span>
         </div>
       ) : (
