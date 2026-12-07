@@ -377,7 +377,8 @@ export function GovernanceDashboard() {
             {summary.data && <OverviewTab companyId={companyId} summary={summary.data} onOpenTab={openTab} />}
           </TabsContent>
           <TabsContent value="requests" className="mt-4">
-            <div className="flex min-w-0 flex-col gap-4">
+            {/* Side by side on wide screens; each list scrolls on its own, so neither pushes the other off the page. */}
+            <div className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-2">
               <SectionCard><GovernanceRequestsPanel companyId={companyId} companyPrefix={companyPrefix} current={current} /></SectionCard>
               <GovernanceOwnerDecisionsSection companyId={companyId} companyPrefix={companyPrefix} />
             </div>

@@ -198,8 +198,9 @@ export function GovernanceRequestsPanel({ companyId, companyPrefix, current }: {
       {requests.error && <p role="alert" className="text-sm text-destructive">{describeError(requests.error).body}</p>}
       {apply.error && <p role="alert" className="text-sm text-destructive">{describeError(apply.error).body}</p>}
       {requests.data?.length === 0 && <p className="text-sm text-muted-foreground">No governance requests.</p>}
+      <div className="flex min-w-0 flex-col gap-3 max-h-[60vh] overflow-y-auto overscroll-contain pr-2 lg:max-h-[calc(100vh-18rem)]" role="list" aria-label="Request list" tabIndex={0}>
       {requests.data?.map(item => (
-        <div key={item.id} className="flex flex-wrap items-center gap-2 border-b border-border pb-2 text-sm last:border-b-0">
+        <div key={item.id} role="listitem" className="flex flex-wrap items-center gap-2 border-b border-border pb-2 text-sm last:border-b-0">
           <span className="font-medium">{REQUEST_LABELS[item.action]}</span>
           <GovernanceStateChip state={item.state} />
           {item.appliedBy?.type === "system" && <span className="text-muted-foreground">applied by policy</span>}
@@ -241,6 +242,7 @@ export function GovernanceRequestsPanel({ companyId, companyPrefix, current }: {
           <GovernanceRequestDetails item={item} currentRevision={current.revision} companyPrefix={companyPrefix} />
         </div>
       ))}
+      </div>
     </section>
   );
 }

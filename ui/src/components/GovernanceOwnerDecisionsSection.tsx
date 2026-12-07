@@ -120,7 +120,7 @@ function Body({ data, companyPrefix, names }: { data: GovernanceOwnerDecisions; 
   const nothing = data.items.length === 0 && data.waiting.length === 0 && data.recent.length === 0;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4 max-h-[60vh] overflow-y-auto overscroll-contain pr-2 lg:max-h-[calc(100vh-18rem)]" tabIndex={0} aria-label="Decisions list">
       {!data.enabled ? (
         <p className="text-sm text-muted-foreground">
           No agent decides in your place: every question and confirmation addressed to you waits for you.{" "}
