@@ -6478,7 +6478,9 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       const incomingOwner = asString(incomingMeta.owner);
       const incomingRepo = asString(incomingMeta.repo);
       const incomingKind = asString(incomingMeta.sourceKind);
-      if (existing?.currentVersionId && incomingKind === "paperclip_bundled") {
+      // A bundled skill whose text is unchanged is left alone. When the bundled SKILL.md changed (an upgrade of this
+      // installation), it is published as a new version below, so agents receive the current guide.
+      if (existing?.currentVersionId && incomingKind === "paperclip_bundled" && existing.markdown === skill.markdown) {
         out.push(existing);
         continue;
       }
