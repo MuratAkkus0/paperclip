@@ -227,7 +227,7 @@
     "packages/shared/src/composio-app-setup.ts": "dfefc5aded0e4a437d929c355e6ce968f4d10004",
     "packages/shared/src/composio-search-catalog.json": "483d391b1dbd68f46848dffa83f2e735375835c1",
     "packages/shared/src/config-schema.test.ts": "5810f2c152e612326bc377aa47f23f623b206ec8",
-    "packages/shared/src/config-schema.ts": "f9c8d41cb09fbc51c3e7a038089b54376cc9150c",
+    "packages/shared/src/config-schema.ts": "2e414d637203dbac3b06a9af18e6fc9f6d24accd",
     "packages/shared/src/connection-instructions.test.ts": "5095a9eeaa378b8d881feafa699c1705f207717f",
     "packages/shared/src/connection-instructions.ts": "61b3e102838bd8bcab20eb9d0497a182f86eaac0",
     "packages/shared/src/connection-intent-guidance.ts": "c121d7e31f3c44c7b0879db3929c23be20ef7987",
