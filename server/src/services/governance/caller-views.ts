@@ -42,6 +42,7 @@ export const GOVERNANCE_PROPOSER_SCOPE: Readonly<Record<GovernanceRequestAction,
   agent_set_model: "You, or an agent that reports directly to you, to a model in the owner catalog for its adapter type.",
   agent_set_skills: "You, or an agent that reports directly to you, to skill keys in the owner catalog.",
   worker_hire: "Any agent, for a new worker reporting to you or an agent above you, within the owner's hire caps.",
+  agent_delete: "Any agent, for any agent of the company. Built-in, protected, planner, decider and last agents are refused. Always decided, never automatic.",
 });
 
 /** Why a kind is refused for every target under this policy, before any target is resolved. Null when it may be proposed. */

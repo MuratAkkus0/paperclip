@@ -16,6 +16,7 @@
  *   agent below it in the native reportsTo chain (see retirement-kinds.ts).
  * - agent_set_model / agent_set_skills: only the target agent itself or the agent
  *   it reports to directly (see agent-change-kinds.ts).
+ * - agent_delete: any agent, for any agent of the company; always decided, never automatic (see delete-kinds.ts).
  * - worker_hire: any agent, for a new worker reporting to itself or an agent above
  *   it in its reportsTo chain, within the owner's hire caps (see hire-kinds.ts).
  * - lesson_promote: any agent that itself passes the lesson's verification
@@ -43,6 +44,7 @@ import { experimentKeepHandler, experimentRollbackHandler, experimentStartHandle
 import { lessonPromoteHandler } from "./lesson-kinds.js";
 import { agentSetModelHandler, agentSetSkillsHandler } from "./agent-change-kinds.js";
 import { workerHireHandler } from "./hire-kinds.js";
+import { agentDeleteHandler } from "./delete-kinds.js";
 import type { KindPrepared } from "./prepared.js";
 
 export type { KindPrepared } from "./prepared.js";
@@ -94,6 +96,8 @@ export interface ApplyOutcome {
   lifecycleAgentId?: string;
   /** Post-commit native approval of the hire card an automatic worker_hire created, decided as the accountable owner. */
   approveHire?: { approvalId: string; userId: string };
+  /** Post-commit native termination and purge of the agent an applied agent_delete names (see delete-kinds.ts). */
+  deleteAgent?: { agentId: string; requestId: string; userId: string };
 }
 
 export interface KindHandler<A extends GovernanceRequestAction = GovernanceRequestAction> {
@@ -461,6 +465,7 @@ export const GOVERNANCE_KIND_HANDLERS: Partial<Record<GovernanceRequestAction, K
   agent_set_model: agentSetModelHandler,
   agent_set_skills: agentSetSkillsHandler,
   worker_hire: workerHireHandler,
+  agent_delete: agentDeleteHandler,
 };
 
 /** Bound parameters of a proposal: the input without its action and idempotency key. */

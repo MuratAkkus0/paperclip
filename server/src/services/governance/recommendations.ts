@@ -48,7 +48,7 @@ export const GOVERNANCE_RECOMMENDATION_THRESHOLDS: Record<string, string> = {
 export const GOVERNANCE_UNSUPPORTED_CHANGES: Array<{ key: string; reason: string }> = [
   { key: "budget_raise", reason: "Budgets and company limits change only through native Board-only controls; never automatic." },
   { key: "permission_or_grant_change", reason: "Permissions, grants and canCreateAgents are outside governance authority." },
-  { key: "agent_termination_or_deletion", reason: "Native mandatory Board workflow only; governance never terminates or deletes." },
+  { key: "agent_termination_without_deletion", reason: "Governance deletes an agent for good through agent_delete (always decided); terminating without deleting stays a native Board action." },
   { key: "adapter_harness_environment_connection_change", reason: "Changing adapter, harness, environment or AI connection could evade provider limits; not measurable." },
   { key: "router_pool_change", reason: "Router pools are refused; no measurement exists for pooled routing." },
   { key: "agent_merge", reason: "Merging agents is proposal text only (consolidation candidates)." },

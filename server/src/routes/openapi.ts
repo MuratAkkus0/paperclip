@@ -14554,8 +14554,9 @@ for (const [suffix, description, item] of [
     request: { params: governanceParams }, responses: { 200: r.ok(z.array(item)), 403: r.forbidden } });
 }
 registry.registerPath({ method: "post", path: governancePath + "/agent-requests", tags: ["companies"],
-  summary: "Submit an exact governance proposal for native Board approval: cancel provider recovery, pause, resume or reschedule a routine, transfer a task, soft-retire or reinstate an agent, start, roll back or keep a controlled experiment, promote a verified lesson, change an agent's model or skills, or hire one bounded worker",
-  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer, agent_soft_retire, agent_reinstate, experiment_start, experiment_rollback, experiment_keep, lesson_promote, agent_set_model, agent_set_skills, worker_hire. "
+  summary: "Submit an exact governance proposal, applied under the owner's policy or decided in the owner's name: cancel provider recovery, pause, resume or reschedule a routine, transfer a task, soft-retire or reinstate an agent, start, roll back or keep a controlled experiment, promote a verified lesson, change an agent's model or skills, hire one bounded worker, or delete an agent for good",
+  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer, agent_soft_retire, agent_reinstate, experiment_start, experiment_rollback, experiment_keep, lesson_promote, agent_set_model, agent_set_skills, worker_hire, agent_delete. "
+    + "agent_delete terminates and permanently deletes any agent of the company (targetAgentId, expectedLifecycleVersion, reason); it is never applied automatically and is decided by the decider agent when governance requests are delegated. "
     + "Routine kinds are limited to routines assigned to the calling agent and bind to the routine's latestRevisionId. "
     + "issue_transfer moves a task the agent is assigned to or created to another invokable agent and is refused while the task has an active run. "
     + "agent_soft_retire closes new assignments to the calling agent or an agent it manages and pauses its active routines; open tasks stay with it to finish. "

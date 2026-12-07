@@ -85,3 +85,19 @@ export async function notifyGovernanceOwnerDecision(tx: Db, item: DelegableItem)
   }).onConflictDoNothing().returning({ id: governanceOwnerDecisions.id });
   if (filed) await notifyDeliveryWork(tx, DELIVERY_QUEUES.governanceOwnerDecisions, JSON.stringify({ companyId: item.row.companyId, id: filed.id }));
 }
+
+/**
+ * Seam called inside the transaction that files an agent's governance request for a decision (a native approval
+ * card). A no-op unless delegation is in force and covers governance requests; otherwise the request is filed for
+ * the worker like any other owner decision, and the decider accepts (approve and apply) or rejects it in the owner's name.
+ */
+export async function notifyGovernanceRequestOwnerDecision(tx: Db,
+  input: { companyId: string; requestId: string; issueId: string | null; agentId: string }) {
+  const state = await delegationState(tx, input.companyId);
+  if (!state.active || !state.settings.kinds.includes("governance_requests")) return;
+  const [filed] = await tx.insert(governanceOwnerDecisions).values({
+    companyId: input.companyId, itemType: "governance_request", itemId: input.requestId, issueId: input.issueId,
+    createdByAgentId: input.agentId, dueAt: new Date(Date.now() + state.settings.waitMinutes * 60_000),
+  }).onConflictDoNothing().returning({ id: governanceOwnerDecisions.id });
+  if (filed) await notifyDeliveryWork(tx, DELIVERY_QUEUES.governanceOwnerDecisions, JSON.stringify({ companyId: input.companyId, id: filed.id }));
+}

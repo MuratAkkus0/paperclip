@@ -795,6 +795,7 @@ const OWNER_DECISION_KIND_LABELS: Record<GovernanceOwnerDecisionKind, { label: s
   verdicts: { label: "Item-by-item verdicts", hint: "An agent asks for a verdict on each item of a list." },
   task_suggestions: { label: "Suggested tasks", hint: "An agent suggests tasks and asks which ones to create." },
   decisions: { label: "Decision cards", hint: "An agent puts a decision card in front of you." },
+  governance_requests: { label: "Governance requests", hint: "Changes agents propose that are not applied on their own, such as deleting an agent for good. The decider approves and applies them, or rejects them." },
 };
 
 function OwnerDecisionsSection({ draft, onChange, agentOptions }: SectionProps) {

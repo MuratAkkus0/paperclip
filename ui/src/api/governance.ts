@@ -14,7 +14,7 @@ export interface GovernanceRetirementReinstateResult {
 
 /** One question, confirmation, verdict list, task suggestion or decision card addressed to the owner and routed to the decider agent. */
 export interface GovernanceOwnerDecisionItem {
-  itemType: "interaction" | "decision";
+  itemType: "interaction" | "decision" | "governance_request";
   itemId: string;
   kind: GovernanceOwnerDecisionKind;
   nativeKind: string;
@@ -37,7 +37,7 @@ export type GovernanceOwnerDecisionState = "answered" | "escalated" | "refused" 
 /** An outcome of the past 30 days. `kind` and `title` are null when the card behind it is gone; `rationale` is agent-written text. */
 export interface GovernanceOwnerDecisionOutcome {
   id: string;
-  itemType: "interaction" | "decision";
+  itemType: "interaction" | "decision" | "governance_request";
   itemId: string;
   issueId: string | null;
   kind: GovernanceOwnerDecisionKind | null;

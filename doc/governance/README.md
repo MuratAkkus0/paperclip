@@ -208,7 +208,11 @@ In **Approval** or **Policy autonomy**, an agent can propose four more exact act
 
 To restrict these agents, change their native permissions or routine assignments.
 
-Termination, deletion, permission and budget changes are not governance actions. Governance never unpauses a manually paused agent.
+Permission and budget changes are not governance actions. Governance never unpauses a manually paused agent.
+
+## Permanent agent deletion
+
+In **Approval** or **Policy autonomy**, any agent can propose `agent_delete` for any agent of the company, with a short reason. Applying it terminates the agent natively and deletes it for good, with its runs, sessions, keys and instruction files. It cannot be undone, so it can never be listed in `autoApply.kinds`: a decision is always made. With `governance_requests` among the delegated owner decision kinds, the decider agent makes that decision in the owner's name (it approves the native approval card and applies the request as the owner who saved the policy); otherwise the owner decides on the card. Built-in agents, agents in `protectedAgentIds`, objective planners, the decider agent, agents waiting for hire approval and the company's last agent that can run work are refused, at submit and again at apply. A deletion that was decided but not finished before a restart is finished at the next server start.
 
 ## Soft retirement and coverage
 

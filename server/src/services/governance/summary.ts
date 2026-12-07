@@ -54,6 +54,7 @@ const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   agent_set_model: "change an agent's model within its harness",
   agent_set_skills: "change an agent's desired skills",
   worker_hire: "create one bounded worker through the native hire approval",
+  agent_delete: "terminate and permanently delete an agent",
 };
 
 /** An automatic Retry this long past its due time without a requested Retry is overdue. */

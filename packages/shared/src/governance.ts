@@ -5,7 +5,8 @@ export const governanceModeSchema = z.enum(["disabled", "observe", "approval", "
 /** Request kinds an owner may allow to apply without a per-action approval. Narrowing only. */
 /**
  * Kinds the owner may pre-authorize in Policy autonomy: every request kind except cancel_provider_recovery, which never
- * needs an approval. Nothing is pre-authorized by default; the owner lists what applies without asking, and the catalog,
+ * needs an approval, and agent_delete, which is permanent and so is always decided (by the owner's decider agent when
+ * governance requests are delegated, otherwise by the owner). Nothing is pre-authorized by default; the owner lists what applies without asking, and the catalog,
  * hire caps, protected agents, the daily limit and the emergency stop keep bounding it.
  */
 export const GOVERNANCE_AUTO_APPLY_KINDS = [
@@ -28,7 +29,9 @@ export function governanceProposalLimits(policy: { proposals?: { dailyLimitPerAg
   };
 }
 /** Item kinds an owner may delegate to the decider agent (policy.ownerDecisions.kinds). */
-export const GOVERNANCE_OWNER_DECISION_KINDS = ["questions", "confirmations", "verdicts", "task_suggestions", "decisions"] as const;
+export const GOVERNANCE_OWNER_DECISION_KINDS = [
+  "questions", "confirmations", "verdicts", "task_suggestions", "decisions", "governance_requests",
+] as const;
 export type GovernanceOwnerDecisionKind = (typeof GOVERNANCE_OWNER_DECISION_KINDS)[number];
 export const GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS = 720;
 export const GOVERNANCE_MAX_OWNER_DECISION_WAIT_MINUTES = GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS * 60;
@@ -499,7 +502,7 @@ export type GovernanceRecoveryIncident = z.infer<typeof governanceRecoveryIncide
 export const GOVERNANCE_REQUEST_ACTIONS = [
   "cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
   "agent_soft_retire", "agent_reinstate", "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote",
-  "agent_set_model", "agent_set_skills", "worker_hire",
+  "agent_set_model", "agent_set_skills", "worker_hire", "agent_delete",
 ] as const;
 export const governanceRequestActionSchema = z.enum(GOVERNANCE_REQUEST_ACTIONS);
 
@@ -525,6 +528,7 @@ export const GOVERNANCE_REQUEST_RISK: Readonly<Record<(typeof GOVERNANCE_REQUEST
   agent_set_model: { risk: "medium", reversible: true, note: "Undo with the native configuration revision rollback." },
   agent_set_skills: { risk: "medium", reversible: true, note: "Undo with the native configuration revision rollback." },
   worker_hire: { risk: "high", reversible: false, note: "Creates an agent; reject the native hire or terminate the agent natively." },
+  agent_delete: { risk: "high", reversible: false, note: "Terminates and permanently deletes the agent. Never applied without a decision." },
 });
 
 /** Why a governance request closed without being applied. */
@@ -606,6 +610,15 @@ export const governanceRequestInputSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("agent_soft_retire"),
     /** The agent to retire. Named targetAgentId because agentId is the calling agent in route context. */
+    targetAgentId: z.uuid(),
+    /** The agent's native lifecycleVersion the proposer observed. Apply refuses any drift. */
+    expectedLifecycleVersion: z.number().int().nonnegative(),
+    reason: z.string().trim().min(1).max(GOVERNANCE_RETIREMENT_REASON_MAX),
+    idempotencyKey: z.uuid(),
+  }).strict(),
+  z.object({
+    action: z.literal("agent_delete"),
+    /** The agent to delete for good. Named targetAgentId because agentId is the calling agent in route context. */
     targetAgentId: z.uuid(),
     /** The agent's native lifecycleVersion the proposer observed. Apply refuses any drift. */
     expectedLifecycleVersion: z.number().int().nonnegative(),

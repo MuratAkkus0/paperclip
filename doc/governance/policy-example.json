@@ -56,6 +56,6 @@
     "enabled": true,
     "deciderAgentId": "22222222-2222-4222-8222-222222222222",
     "waitMinutes": 0,
-    "kinds": ["questions", "confirmations", "verdicts", "task_suggestions", "decisions"]
+    "kinds": ["questions", "confirmations", "verdicts", "task_suggestions", "decisions", "governance_requests"]
   }
 }

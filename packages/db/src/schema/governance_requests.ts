@@ -17,7 +17,8 @@ export type GovernanceRequestAction =
   | "lesson_promote"
   | "agent_set_model"
   | "agent_set_skills"
-  | "worker_hire";
+  | "worker_hire"
+  | "agent_delete";
 
 export const governanceRequests = pgTable("governance_requests", {
   id: uuid("id").primaryKey().defaultRandom(),

@@ -1,6 +1,6 @@
 /**
  * Owner decision delegation (full delegation). With policy.ownerDecisions enabled, the questions, confirmations,
- * item verdicts, task suggestions and decision cards that agents file for the human owner are routed to one decider
+ * item verdicts, task suggestions, decision cards and governance requests that agents file for the human owner are routed to one decider
  * agent, which answers in the owner's name with its own judgment or hands the item back. The server only routes,
  * records and enforces structure: governance on and not stopped, only the configured decider, never the item's
  * creator, never a card a human must decide (governed actions, connection intents, addressed chat cards, quality
@@ -14,7 +14,7 @@
 import { and, asc, desc, eq, gt, gte, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import {
-  agents, decisions, governanceOwnerDecisions, instanceUserRoles, issues, issueThreadInteractions, projects, type Db,
+  agents, decisions, governanceOwnerDecisions, heartbeatRuns, instanceUserRoles, issues, issueThreadInteractions, projects, type Db,
 } from "@paperclipai/db";
 import {
   askUserQuestionsAnswerSchema, decisionEffectTargetIssueIds, requestItemVerdictValueSchema,
@@ -33,10 +33,13 @@ import { issueThreadInteractionService, resolveSelectedSuggestedTasks } from "..
 import { resolveChatTaskAssignment } from "../chat-task-assignment.js";
 import { validateNativeQuestionResponseInput } from "../native-runtime/native-question-bridge.js";
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
-import { activeOwner } from "./requests.js";
+import { approvalService } from "../approvals.js";
+import type { GovernedAgentDeletionDeps } from "./delete-kinds.js";
+import { activeOwner, applyGovernanceRequest, governanceRequestsForDecision } from "./requests.js";
+import type { ApplyActor } from "./request-kinds.js";
 import { delegationState, OWNER_DECISION_INTERACTION_KINDS } from "./owner-decision-notify.js";
 
-export const OWNER_DECISION_ITEM_TYPES = ["interaction", "decision"] as const;
+export const OWNER_DECISION_ITEM_TYPES = ["interaction", "decision", "governance_request"] as const;
 export type OwnerDecisionItemType = (typeof OWNER_DECISION_ITEM_TYPES)[number];
 
 /** The system actor an interaction answer is recorded under. */
@@ -53,6 +56,9 @@ const MAX_UNAVAILABLE_CHECKS = 25;
 const unavailableDelayMs = (checks: number) => checks <= 1 ? 15 * 60_000 : 3_600_000;
 const RECENT_DAYS = 30;
 const RECENT_LIMIT = 50;
+/** Start of the native approval note of a governance request the decider decided; the delegation row id follows. */
+const REQUEST_NOTE_PREFIX = "Decided by the governance decider in the owner's name, owner decision ";
+const REQUEST_NOTE_MAX = 1000;
 
 type Row = typeof governanceOwnerDecisions.$inferSelect;
 
@@ -67,7 +73,7 @@ type ItemView = {
   issueId: string | null; issueIdentifier: string | null; issueTitle: string | null;
   createdByAgentId: string | null; createdByAgentName: string | null;
   title: string | null; prompt: string | null;
-  /** Interactions: the card payload (questions, options, items, tasks). Decisions: { options, inputs }. */
+  /** Interactions: the card payload (questions, options, items, tasks). Decisions: { options, inputs }. Governance requests: the bound action. */
   details: unknown;
   createdAt: string; dueAt: string; routedAt: string | null; expiresAt: string | null;
 };
@@ -81,9 +87,10 @@ async function loadItems(db: Db, rows: Row[]) {
   if (!rows.length) return loaded;
   const interactionIds = rows.filter(row => row.itemType === "interaction").map(row => row.itemId);
   const decisionIds = rows.filter(row => row.itemType === "decision").map(row => row.itemId);
-  const [interactionRows, decisionRows] = await Promise.all([
+  const [interactionRows, decisionRows, requestById] = await Promise.all([
     interactionIds.length ? db.select().from(issueThreadInteractions).where(inArray(issueThreadInteractions.id, interactionIds)) : [],
     decisionIds.length ? db.select().from(decisions).where(inArray(decisions.id, decisionIds)) : [],
+    governanceRequestsForDecision(db, rows.filter(row => row.itemType === "governance_request").map(row => row.itemId)),
   ]);
   const issueIds = [...new Set(rows.flatMap(row => row.issueId ? [row.issueId] : []))];
   const agentIds = [...new Set(rows.flatMap(row => row.createdByAgentId ? [row.createdByAgentId] : []))];
@@ -104,6 +111,20 @@ async function loadItems(db: Db, rows: Row[]) {
       createdByAgentId: row.createdByAgentId, createdByAgentName: row.createdByAgentId ? agentById.get(row.createdByAgentId) ?? null : null,
       dueAt: row.dueAt.toISOString(), routedAt: row.routedAt?.toISOString() ?? null,
     };
+    if (row.itemType === "governance_request") {
+      const loadedRequest = requestById.get(row.itemId);
+      if (!loadedRequest) continue;
+      const { request, note } = loadedRequest;
+      // An approved request still waits for its apply, so the decider can finish it.
+      loaded.set(row.id, { pending: request.state === "awaiting_approval" || request.state === "authorized", status: request.state,
+        ours: ["succeeded", "rejected"].includes(request.state) && Boolean(note?.startsWith(`${REQUEST_NOTE_PREFIX}${row.id}`)),
+        view: { ...base, kind: "governance_requests", nativeKind: request.action, title: request.description?.title ?? request.action,
+          prompt: request.description?.summary ?? null,
+          details: { action: request.action, target: request.target, params: request.displayParams, state: request.state,
+            requestedByAgentId: request.requestedByAgentId, answerWith: "decision: accept (approve and apply) or reject (with reason)" },
+          createdAt: request.createdAt, expiresAt: request.expiresAt } });
+      continue;
+    }
     if (row.itemType === "decision") {
       const decision = decisionById.get(row.itemId);
       if (!decision) continue;
@@ -291,7 +312,7 @@ export function registerGovernanceOwnerDecisionWork(db: Db, heartbeat: IssueAssi
 export const governanceOwnerDecisionAnswerSchema = z.object({
   /** Why the decider chose this answer; recorded in the audit trail. */
   rationale: z.string().trim().min(1).max(2000),
-  /** Confirmations and task suggestions: accept or reject. */
+  /** Confirmations, task suggestions and governance requests: accept or reject. */
   decision: z.enum(["accept", "reject"]).optional(),
   /** Rejection reason shown to the waiting agent. */
   reason: z.string().trim().max(4000).optional(),
@@ -324,7 +345,7 @@ type ResolvedWakeup = (input: {
 }) => Promise<unknown>;
 
 export type OwnerDecisionServiceDeps = {
-  heartbeat: IssueAssignmentWakeupDeps;
+  heartbeat: IssueAssignmentWakeupDeps & GovernedAgentDeletionDeps;
   /** The native continuation wake of a resolved interaction (routes/issues.ts), bound to this heartbeat. */
   resolvedInteractionWakeup: ResolvedWakeup;
   decisionOptions: DecisionServiceOptions;
@@ -570,6 +591,66 @@ export function ownerDecisionService(db: Db, deps: OwnerDecisionServiceDeps) {
       chosenOptionId: outcome.chosenOptionId ?? null };
   }
 
+  /**
+   * A governance request filed for a decision. Accept: the native approval is approved and the request applied, both as the
+   * accountable owner, so every native check of the kind runs for a real user. Reject: the native approval is rejected.
+   * The requesting agent is woken on its task with the outcome.
+   */
+  async function resolveGovernanceRequest(caller: Caller, row: Row, body: GovernanceOwnerDecisionAnswer, authorizedBy: string | null) {
+    if (!body.decision) throw unprocessable("decision (accept or reject) is required", { code: "governance_owner_decision_invalid_answer" });
+    const owner = await accountableOwner(row.companyId, authorizedBy);
+    if (!owner) return refuse(caller, row, "accountable_owner_unavailable",
+      "The owner who authorized the delegation is no longer an active company owner; the request stays with the owner", authorizedBy, "governance_requests");
+    const current = (await governanceRequestsForDecision(db, [row.itemId])).get(row.itemId)?.request;
+    if (!current?.approvalId) throw notFound("Governance request not found");
+    const approvals = approvalService(db);
+    const note = `${REQUEST_NOTE_PREFIX}${row.id}: ${body.decision === "reject" ? body.reason ?? body.rationale : body.rationale}`.slice(0, REQUEST_NOTE_MAX);
+    const logDecision = (action: "approval.approved" | "approval.rejected") => logActivity(db, {
+      companyId: row.companyId, actorType: "user", actorId: owner.userId, action, entityType: "approval", entityId: current.approvalId!,
+      details: { type: "request_board_approval", requestedByAgentId: current.requestedByAgentId, source: "governance_owner_decision",
+        governanceRequestId: current.id, governanceOwnerDecision: { deciderAgentId: caller.agentId, runId: caller.runId, rationale: body.rationale } },
+    });
+    let outcome: Record<string, unknown>;
+    if (body.decision === "reject") {
+      if (current.state !== "awaiting_approval")
+        throw conflict("The owner already approved this request. Accept it to apply it, or hand it back.", { code: "governance_owner_decision_invalid_answer" });
+      const { applied } = await approvals.reject(current.approvalId, owner.userId, note);
+      if (applied) await logDecision("approval.rejected");
+      outcome = { accountableUserId: owner.userId, action: current.action, requestState: "rejected" };
+    } else {
+      if (current.state === "awaiting_approval") {
+        const { applied } = await approvals.approve(current.approvalId, owner.userId, note);
+        if (applied) await logDecision("approval.approved");
+      }
+      const applied = await applyGovernanceRequest(db, { companyId: row.companyId, userId: owner.userId, requestId: current.id },
+        owner.actor as unknown as ApplyActor, { heartbeat: deps.heartbeat });
+      outcome = { accountableUserId: owner.userId, action: current.action, requestState: applied.state, result: applied.result };
+    }
+    await wakeRequester(caller, row, current, String(outcome.requestState)).catch(error => logger.warn({ err: error, companyId: row.companyId,
+      governanceRequestId: current.id }, "owner decision: waking the requesting agent failed; it reads the outcome on its next run"));
+    return outcome;
+  }
+
+  /** Event-driven continuation: the requesting agent is woken on the task it was working on when it proposed. */
+  async function wakeRequester(caller: Caller, row: Row, request: { id: string; action: string; requestedByAgentId: string;
+    requesterRunId: string | null; issueId: string | null }, requestState: string) {
+    const [requester] = await db.select({ id: agents.id }).from(agents)
+      .where(and(eq(agents.id, request.requestedByAgentId), eq(agents.companyId, row.companyId)));
+    if (!requester) return;
+    const [run] = request.issueId || !request.requesterRunId ? [] : await db.select({ issueId: heartbeatRuns.issueId }).from(heartbeatRuns)
+      .where(and(eq(heartbeatRuns.id, request.requesterRunId), eq(heartbeatRuns.companyId, row.companyId)));
+    const issueId = request.issueId ?? run?.issueId ?? null;
+    if (!issueId) return;
+    await deps.heartbeat.wakeup(requester.id, {
+      source: "automation", triggerDetail: "system", reason: "governance_request_decided",
+      payload: { companyId: row.companyId, issueId, governanceRequestId: request.id, governanceAction: request.action, requestState },
+      idempotencyKey: `governance-request-decided:${request.id}`,
+      requestedByActorType: "agent", requestedByActorId: caller.agentId,
+      contextSnapshot: { wakeReason: "governance_request_decided", source: "governance.owner_decision", issueId, taskId: issueId,
+        governanceRequestId: request.id, governanceAction: request.action, requestState },
+    });
+  }
+
   return {
     /** Items routed to the decider and still pending. */
     async listForDecider(caller: Caller) {
@@ -647,7 +728,9 @@ export function ownerDecisionService(db: Db, deps: OwnerDecisionServiceDeps) {
       try {
         outcome = itemType === "decision"
           ? await resolveDecision(caller, row, body, state.authorizedBy)
-          : await resolveInteraction(caller, row, item, body, state);
+          : itemType === "governance_request"
+            ? await resolveGovernanceRequest(caller, row, body, state.authorizedBy)
+            : await resolveInteraction(caller, row, item, body, state);
       } catch (error) {
         // A concurrent replay of the same answer resolved the item first: answer with its recorded outcome.
         if (error instanceof HttpError && error.status === 409) {

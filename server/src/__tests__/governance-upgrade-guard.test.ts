@@ -219,9 +219,9 @@ describe("governance upgrade guard: shared contracts (packages/shared/src/govern
     expect([...GOVERNANCE_REQUEST_ACTIONS], "GOVERNANCE_REQUEST_ACTIONS changed: agents, the skill and policy catalogs depend on this list").toEqual([
       "cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
       "agent_soft_retire", "agent_reinstate", "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote",
-      "agent_set_model", "agent_set_skills", "worker_hire",
+      "agent_set_model", "agent_set_skills", "worker_hire", "agent_delete",
     ]);
-    expect([...GOVERNANCE_AUTO_APPLY_KINDS], "GOVERNANCE_AUTO_APPLY_KINDS must be every request action except cancel_provider_recovery").toEqual([
+    expect([...GOVERNANCE_AUTO_APPLY_KINDS], "GOVERNANCE_AUTO_APPLY_KINDS must be every request action except cancel_provider_recovery and agent_delete (always decided)").toEqual([
       "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer", "agent_soft_retire", "agent_reinstate",
       "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote", "agent_set_model", "agent_set_skills", "worker_hire",
     ]);
@@ -253,7 +253,7 @@ describe("governance upgrade guard: shared contracts (packages/shared/src/govern
 
   it("pins the owner decision delegation policy contract (default off, strict, decider required)", () => {
     expect([...GOVERNANCE_OWNER_DECISION_KINDS], "policy.ownerDecisions.kinds changed: the skill, docs/api/governance.md and the item scope depend on it")
-      .toEqual(["questions", "confirmations", "verdicts", "task_suggestions", "decisions"]);
+      .toEqual(["questions", "confirmations", "verdicts", "task_suggestions", "decisions", "governance_requests"]);
     expect(governanceOwnerDecisionSettings({}), "delegation must stay off by default").toEqual({
       enabled: false, deciderAgentId: null, waitMinutes: 0, kinds: [...GOVERNANCE_OWNER_DECISION_KINDS] });
     const base = { schemaVersion: 1, mode: "observe", emergencyStop: false } as const;
@@ -295,12 +295,12 @@ describe("governance upgrade guard: database", () => {
   });
 
   it("keeps the governance migrations and lists them in order in the journal", () => {
-    // Upstream owns 0515-0518; the fork's governance migrations were renumbered to 0519-0527 when upstream took those slots;
-    // 0528 adds governance_owner_decisions (owner decision delegation).
+    // Upstream owns 0515-0520; the fork's governance migrations were renumbered to 0521-0529 when upstream took those slots;
+    // 0530 adds governance_owner_decisions (owner decision delegation).
     const tags = [
-      "0519_glorious_psynapse", "0520_living_master_chief", "0521_premium_enchantress", "0522_curious_invisible_woman",
-      "0523_brainy_shen", "0524_bitter_sugar_man", "0525_gorgeous_lord_hawal", "0526_living_nighthawk", "0527_thankful_millenium_guard",
-      "0528_graceful_iron_lad",
+      "0521_glorious_psynapse", "0522_living_master_chief", "0523_premium_enchantress", "0524_curious_invisible_woman",
+      "0525_brainy_shen", "0526_bitter_sugar_man", "0527_gorgeous_lord_hawal", "0528_living_nighthawk", "0529_thankful_millenium_guard",
+      "0530_graceful_iron_lad",
     ];
     const folder = "packages/db/src/migrations";
     for (const tag of tags) {

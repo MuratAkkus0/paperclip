@@ -30,6 +30,7 @@ export const REQUEST_LABELS: Record<GovernanceRequest["action"], string> = {
   agent_set_model: "Change agent model",
   agent_set_skills: "Change agent skills",
   worker_hire: "Hire bounded worker",
+  agent_delete: "Delete agent for good",
 };
 
 /** Automatic apply is accepted only in Policy autonomy, so leaving that mode drops it. */
@@ -230,7 +231,7 @@ export function GovernanceRequestsPanel({ companyId, companyPrefix, current }: {
               Check that no newer revision exists first.
             </span>
           )}
-          {item.state === "succeeded" && item.target.type === "agent" && item.action !== "worker_hire" && (
+          {item.state === "succeeded" && item.target.type === "agent" && item.action !== "worker_hire" && item.action !== "agent_delete" && (
             <GovernanceRetirementResult item={item} companyPrefix={companyPrefix} />
           )}
           {item.action === "worker_hire" && <GovernanceWorkerHire item={item} companyPrefix={companyPrefix} />}

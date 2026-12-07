@@ -15,6 +15,7 @@ import { registerNativeRuntimeResponseDelivery } from "./services/native-runtime
 import { attentionRetentionService, registerAttentionRetentionWork } from "./services/attention-retention.js";
 import { registerGovernanceObjectiveWork } from "./services/governance/objectives.js";
 import { registerGovernanceOwnerDecisionWork } from "./services/governance/owner-decisions.js";
+import { resumeGovernedAgentDeletions } from "./services/governance/delete-kinds.js";
 import { registerGovernanceExperimentWork } from "./services/governance/experiments.js";
 import { registerGovernanceNotificationWork } from "./services/governance/notifications.js";
 import { registerRoutineExecutionStatusWork } from "./services/routine-execution-status-work.js";
@@ -1950,6 +1951,8 @@ async function startServerWithDatabaseTeardown(
         () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
       await pass("GovernanceOwnerDecisions", () => registerGovernanceOwnerDecisionWork(db, heartbeat, deliveryWork,
         () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped).ready);
+      // Agent deletions that were decided but not finished before the last stop. Never blocks startup.
+      void resumeGovernedAgentDeletions(db, heartbeat).catch(error => logger.warn({ err: error }, "governance: resuming agent deletions failed"));
       await pass("RunDispatch", async () => {
         const work = heartbeat.registerRunDispatchWork(deliveryWork,
           () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped);

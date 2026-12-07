@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import {
   activityLog, agents, approvals, companies, companyMemberships, governanceRequests, heartbeatRuns, instanceUserRoles, issueRecoveryActions, issues,
   type Db,
@@ -27,6 +27,8 @@ import {
 import { invalidateGovernanceRequest, invalidateStaleGovernanceRequests, type GovernanceInvalidationReason } from "./request-invalidation.js";
 import { summarizeForHistory } from "./display-sanitize.js";
 import { recordGovernedHireCapRefusal } from "./hire-kinds.js";
+import { completeGovernedAgentDeletion, type GovernedAgentDeletionDeps } from "./delete-kinds.js";
+import { notifyGovernanceRequestOwnerDecision } from "./owner-decision-notify.js";
 
 type Row = typeof governanceRequests.$inferSelect;
 type Approval = typeof approvals.$inferSelect;
@@ -566,7 +568,7 @@ class CheckRollback extends Error {
 
 const CHECK_NEXT_STEPS: Record<GovernanceDecisionOutcome, string> = {
   allowed: "Submit the same body to POST …/agent-requests. It applies without a native approval card under the owner's policy.",
-  requires_human_approval: "Submit the same body to POST …/agent-requests. The company owner decides on a native approval card; continue other work while waiting.",
+  requires_human_approval: "Submit the same body to POST …/agent-requests. It is decided in the owner's name, by the company's decider agent when governance requests are delegated, and you are woken with the outcome; continue other work meanwhile.",
   requires_verification: "Do not submit yet. The lesson must pass verification first (verified state, readable evidence, an independent signal).",
   denied: "Do not submit this unchanged. Fix the input if it is your mistake (re-read expected… values), otherwise report it on your task.",
   disabled: "Governance does not accept proposals now. Continue with native workflows.",
@@ -617,7 +619,7 @@ function admissionCheck(kind: GovernanceRequestCheck["kind"], admission: Admissi
       nextStep: CHECK_NEXT_STEPS.allowed };
   }
   return { ...base, outcome: "requires_human_approval",
-    reasons: [{ code: "approval_required", message: "A native Board approval card is created; only the company owner approves and applies." }],
+    reasons: [{ code: "approval_required", message: "A decision is made in the owner's name: by the company's decider agent when governance requests are delegated, otherwise by the owner on the native approval card." }],
     nextStep: CHECK_NEXT_STEPS.requires_human_approval };
 }
 
@@ -700,6 +702,8 @@ async function executeAdmission(tx: Transaction, db: Db, input: SubmitInput, adm
     const [request] = await tx.insert(governanceRequests).values({ ...base, approvalId: approval.id }).returning();
     // Kind-owned record created with the proposal (experiment_start: the proposed experiment).
     await handler.afterSubmit?.(tx, stored(request), target);
+    // With governance requests delegated, the company's decider agent decides this card in the owner's name.
+    await notifyGovernanceRequestOwnerDecision(txDb, { companyId, requestId: id, issueId: target.issueId, agentId });
     const audit = await persistActivity(txDb, {
       companyId, actorType: "agent", actorId: agentId, agentId, runId: input.runId,
       action: "governance.request_submitted", entityType: "approval", entityId: approval.id,
@@ -862,6 +866,7 @@ async function writeRecovery(tx: Transaction, input: RecoveryInput, revision: nu
     idempotencyKey: input.idempotencyKey, policyRevision: revision, expiresAt, createdAt: now,
     targetType: "recovery_incident", targetId: input.incidentId, params, paramsHash, expectedRevision: null,
   }).returning();
+  await notifyGovernanceRequestOwnerDecision(txDb, { companyId, requestId: id, issueId: incident.issueId, agentId });
   const audit = await persistActivity(txDb, {
     companyId, actorType: "agent", actorId: agentId, agentId, runId: input.runId,
     action: "governance.request_submitted", entityType: "approval", entityId: approval.id,
@@ -871,7 +876,7 @@ async function writeRecovery(tx: Transaction, input: RecoveryInput, revision: nu
 }
 
 export async function applyGovernanceRequest(db: Db, input: { companyId: string; userId: string; requestId: string },
-  actor: ApplyActor, options: { heartbeat?: IssueAssignmentWakeupDeps } = {}) {
+  actor: ApplyActor, options: { heartbeat?: IssueAssignmentWakeupDeps & GovernedAgentDeletionDeps } = {}) {
   const { companyId, userId, requestId } = input;
   // Slow native reads for the bound parameters (immutable once stored) happen before the transaction and the company lock.
   const [pending] = await db.select({ action: governanceRequests.action, agentId: governanceRequests.agentId, params: governanceRequests.params })
@@ -958,7 +963,7 @@ export async function applyGovernanceRequest(db: Db, input: { companyId: string;
         targetType: request.targetType, targetId: request.targetId, origin: request.origin, result: outcome.result },
     });
     return { result: view(applied, approval ?? null, revision), publications: [...outcome.publications, audit.publication],
-      wake: outcome.wake, lifecycleAgentId: outcome.lifecycleAgentId };
+      wake: outcome.wake, lifecycleAgentId: outcome.lifecycleAgentId, deleteAgent: outcome.deleteAgent };
   });
   if ("refused" in result) {
     if ("refusedCode" in result && result.refusedCode) throw forbidden(result.refused, { code: result.refusedCode });
@@ -975,5 +980,32 @@ export async function applyGovernanceRequest(db: Db, input: { companyId: string;
       requestedByActorType: "user", requestedByActorId: userId,
     });
   }
+  if ("deleteAgent" in result && result.deleteAgent) {
+    // Native termination and purge after commit; the returned request shows whether the deletion finished.
+    await completeGovernedAgentDeletion(db, { companyId, ...result.deleteAgent }, options.heartbeat);
+    const [row] = await db.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
+      .leftJoin(approvals, and(eq(approvals.companyId, companyId), eq(approvals.id, governanceRequests.approvalId)))
+      .where(and(eq(governanceRequests.companyId, companyId), eq(governanceRequests.id, requestId)));
+    if (row) return view(row.request, row.approval, row.request.policyRevision);
+  }
   return result.result;
+}
+
+/**
+ * The requests behind delegated owner decisions, with their current state and approval-card text
+ * (owner-decisions.ts). `note` is the native approval's decision note.
+ */
+export async function governanceRequestsForDecision(db: Db, ids: string[]) {
+  const loaded = new Map<string, { request: GovernanceRequest; note: string | null }>();
+  if (!ids.length) return loaded;
+  const rows = await db.select({ request: governanceRequests, approval: approvals }).from(governanceRequests)
+    .leftJoin(approvals, and(eq(approvals.companyId, governanceRequests.companyId), eq(approvals.id, governanceRequests.approvalId)))
+    .where(inArray(governanceRequests.id, ids));
+  const revisions = new Map<string, number>();
+  for (const row of rows) {
+    const companyId = row.request.companyId;
+    if (!revisions.has(companyId)) revisions.set(companyId, (await getGovernancePolicy(db, companyId)).revision);
+    loaded.set(row.request.id, { request: view(row.request, row.approval, revisions.get(companyId)!), note: row.approval?.decisionNote ?? null });
+  }
+  return loaded;
 }

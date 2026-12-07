@@ -18,6 +18,7 @@ export const OWNER_DECISION_KIND_LABELS: Record<GovernanceOwnerDecisionKind, str
   verdicts: "Item-by-item verdict",
   task_suggestions: "Suggested tasks",
   decisions: "Decision card",
+  governance_requests: "Governance request",
 };
 
 const STATE: Record<GovernanceOwnerDecisionOutcome["state"], { label: string; color: BrandChipColor }> = {

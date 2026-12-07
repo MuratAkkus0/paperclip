@@ -354,4 +354,35 @@ describe("governance owner decision delegation", () => {
     expect(f.wakeup).toHaveBeenCalledWith(f.other.id, expect.objectContaining({ reason: "issue_assigned" }));
     expect((await f.audit("issue.thread_interaction_accepted"))[0]).toMatchObject({ actorType: "system", actorId: "governance:decider" });
   });
+  it("lets the decider approve and apply an agent's request to delete another agent for good", async () => {
+    const f = await seed({}, { mode: "approval" });
+    // Already terminated natively, so the decided deletion goes straight to the native purge.
+    await db.update(agents).set({ status: "terminated", lifecycleState: "terminated" }).where(eq(agents.id, f.other.id));
+    const app = express();
+    app.use(express.json(), (req, _res, next) => {
+      req.actor = { type: "agent", agentId: f.creator.id, runId: f.runs.get(f.creator.id), companyId: f.companyId, source: "agent_jwt" } as Request["actor"];
+      next();
+    });
+    app.use(governanceRoutes(db, { heartbeat: { wakeup: f.wakeup } }), errorHandler);
+    const [target] = await db.select().from(agents).where(eq(agents.id, f.other.id));
+    const submitted = await request(app).post(`/companies/${f.companyId}/governance/agent-requests`).send({ action: "agent_delete",
+      targetAgentId: f.other.id, expectedLifecycleVersion: target!.lifecycleVersion, reason: "Duplicate of Creator.", idempotencyKey: randomUUID() });
+    expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
+    expect(submitted.body).toMatchObject({ action: "agent_delete", state: "awaiting_approval" });
+    const row = await rowOf(submitted.body.id);
+    expect(row).toMatchObject({ itemType: "governance_request", state: "waiting", createdByAgentId: f.creator.id });
+    await advanceOwnerDecisionItem(db, { heartbeat: { wakeup: f.wakeup } }, row!.id);
+    const listed = await f.as(f.decider).list();
+    expect(listed.body.items).toEqual([expect.objectContaining({ itemType: "governance_request", kind: "governance_requests", nativeKind: "agent_delete" })]);
+    // The proposer never decides its own request.
+    expect((await f.as(f.creator).answer("governance_request", submitted.body.id, { rationale: "Mine.", decision: "accept" })).status).toBe(403);
+    const answered = await f.as(f.decider).answer("governance_request", submitted.body.id, { rationale: "It duplicates Creator and holds no work.", decision: "accept" });
+    expect(answered.status, JSON.stringify(answered.body)).toBe(200);
+    expect(answered.body.outcome).toMatchObject({ action: "agent_delete", requestState: "succeeded", accountableUserId: f.owner,
+      result: expect.objectContaining({ deletion: "completed" }) });
+    expect(await db.select().from(agents).where(eq(agents.id, f.other.id))).toHaveLength(0);
+    expect(await rowOf(submitted.body.id)).toMatchObject({ state: "answered" });
+    expect(f.wakeup).toHaveBeenCalledWith(f.creator.id, expect.objectContaining({ reason: "governance_request_decided" }));
+    expect((await f.audit("agent.deleted"))[0]).toMatchObject({ actorType: "user", actorId: f.owner });
+  });
 });
