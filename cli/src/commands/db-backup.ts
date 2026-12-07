@@ -74,7 +74,12 @@ export async function dbBackupCommand(opts: DbBackupOptions): Promise<void> {
     const result = await runDatabaseBackup({
       connectionString: connection.value,
       backupDir,
-      retention: { dailyDays: retentionDays, weeklyWeeks: 4, monthlyMonths: 1 },
+      retention: {
+        dailyDays: retentionDays,
+        weeklyWeeks: 4,
+        monthlyMonths: 1,
+        ...(config?.database.backup.maxBackups ? { maxCount: config.database.backup.maxBackups } : {}),
+      },
       filenamePrefix,
     });
     const message = `Backup saved: ${formatDatabaseBackupResult(result)}`;

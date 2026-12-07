@@ -979,7 +979,10 @@ async function startServerWithDatabaseTeardown(
   const runServerDatabaseBackup = createDatabaseBackupOwner({
     connectionString: activeDatabaseConnectionString,
     backupDir: config.databaseBackupDir,
-    getRetention: async () => (await backupSettingsSvc.getGeneral()).backupRetention,
+    getRetention: async () => ({
+      ...(await backupSettingsSvc.getGeneral()).backupRetention,
+      ...(config.databaseBackupMaxCount ? { maxCount: config.databaseBackupMaxCount } : {}),
+    }),
     logger,
   });
   const pluginWorkerManager = createPluginWorkerManager();

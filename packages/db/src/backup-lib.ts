@@ -13,6 +13,8 @@ export type BackupRetentionPolicy = {
   dailyDays: number;
   weeklyWeeks: number;
   monthlyMonths: number;
+  /** Keep at most this many backups in total. The backup just written is always one of them. */
+  maxCount?: number;
 };
 
 export type RunDatabaseBackupOptions = {
@@ -124,8 +126,15 @@ function monthlyRetentionCutoff(nowMs: number, monthlyMonths: number): number {
  * - Weekly tier: keep the NEWEST backup per calendar week for `weeklyWeeks` weeks
  * - Monthly tier: keep the NEWEST backup per calendar month for `monthlyMonths` months
  * - Everything else is deleted
+ * - With `maxCount`, only the newest `maxCount` of the backups the tiers keep survive.
+ *   `justWritten` is never deleted and counts as the newest, whatever its timestamp.
  */
-function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, filenamePrefix: string): number {
+function pruneOldBackups(
+  backupDir: string,
+  retention: BackupRetentionPolicy,
+  filenamePrefix: string,
+  justWritten?: string,
+): number {
   if (!existsSync(backupDir)) return 0;
 
   const now = Date.now();
@@ -181,6 +190,16 @@ function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, fi
 
     // Beyond all retention tiers — delete
     toDelete.push(entry.fullPath);
+  }
+
+  if (retention.maxCount !== undefined && Number.isFinite(retention.maxCount)) {
+    const maxCount = Math.max(1, Math.trunc(retention.maxCount));
+    const written = justWritten ? resolve(justWritten) : null;
+    const dropped = new Set(toDelete);
+    // Entries are newest first; the backup just written takes the first slot.
+    const kept = entries.filter((entry) => !dropped.has(entry.fullPath) && entry.fullPath !== written);
+    const slots = written ? maxCount - 1 : maxCount;
+    for (const entry of kept.slice(slots)) toDelete.push(entry.fullPath);
   }
 
   for (const filePath of toDelete) {
@@ -586,7 +605,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         await writer.abort();
         const sizeBytes = statSync(backupFile).size;
         await opts.verifyBeforePrune?.(backupFile);
-        const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
+        const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix, backupFile);
         return { backupFile, sizeBytes, prunedCount };
       }
     }
@@ -1076,7 +1095,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
 
     const sizeBytes = statSync(backupFile).size;
     await opts.verifyBeforePrune?.(backupFile);
-    const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
+    const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix, backupFile);
 
     return {
       backupFile,
