@@ -31,13 +31,13 @@ function record(value: unknown): Record<string, unknown> {
 /**
  * The delegable kind of an interaction, or null when a human must decide it: governed actions (tool action, secret
  * proposal), connection intents and the server-authored responsibility kinds (not in the kind map), cards addressed to
- * a user or an agent, quality reviews, native completion reviews, human_only cards, and cards no agent filed.
+ * a user or an agent, quality reviews, native completion reviews, and cards no agent filed. The configured decider acts
+ * on behalf of the owner via the system resolution path, so otherwise eligible human_only cards can be delegated.
  */
 export function interactionDelegationKind(row: Pick<InteractionRow,
-  "kind" | "payload" | "addresseeUserId" | "addresseeAgentId" | "createdByAgentId" | "effectiveResolverPolicy">) {
+  "kind" | "payload" | "addresseeUserId" | "addresseeAgentId" | "createdByAgentId">) {
   const kind = OWNER_DECISION_INTERACTION_KINDS[row.kind];
   if (!kind || !row.createdByAgentId || row.addresseeUserId || row.addresseeAgentId) return null;
-  if (row.effectiveResolverPolicy === "human_only") return null;
   const payload = record(row.payload);
   if (payload.toolAction !== undefined || payload.secretProposal !== undefined || payload.qualityReview) return null;
   const target = record(payload.target);
@@ -81,7 +81,7 @@ export async function notifyGovernanceOwnerDecision(tx: Db, item: DelegableItem)
   if (!state.active || !state.settings.kinds.includes(meta.kind)) return;
   const [filed] = await tx.insert(governanceOwnerDecisions).values({
     companyId: item.row.companyId, itemType: item.itemType, itemId: item.row.id, issueId: meta.issueId,
-    createdByAgentId: meta.createdByAgentId, dueAt: new Date(Date.now() + state.settings.waitHours * 3_600_000),
+    createdByAgentId: meta.createdByAgentId, dueAt: new Date(Date.now() + state.settings.waitMinutes * 60_000),
   }).onConflictDoNothing().returning({ id: governanceOwnerDecisions.id });
   if (filed) await notifyDeliveryWork(tx, DELIVERY_QUEUES.governanceOwnerDecisions, JSON.stringify({ companyId: item.row.companyId, id: filed.id }));
 }

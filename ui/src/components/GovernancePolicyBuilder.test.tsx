@@ -173,7 +173,8 @@ describe("GovernancePolicyBuilder", () => {
 
   describe("Deciding in your place", () => {
     const DECIDER = "00000000-0000-4000-8000-000000000001";
-    const withDecider = { schemaVersion: 1, mode: "approval", ownerDecisions: { enabled: true, deciderAgentId: DECIDER, waitHours: 6, kinds: ["questions", "decisions"] } };
+    const ownerDecisions = { enabled: true, deciderAgentId: DECIDER, kinds: ["questions", "decisions"] };
+    const withDecider = { schemaVersion: 1, mode: "approval", ownerDecisions: { ...ownerDecisions, waitHours: 6 } };
     const agent = { id: DECIDER, name: "Jarvis", role: "general", status: "idle" };
     const section = () => container.querySelector<HTMLElement>('section[aria-label="Deciding in your place"]')!;
 
@@ -181,7 +182,7 @@ describe("GovernancePolicyBuilder", () => {
       vi.mocked(agentsApi.list).mockResolvedValueOnce([agent] as never);
       await mount(withDecider);
       expect((byLabel("Agent that decides for me") as HTMLSelectElement).value).toBe(DECIDER);
-      expect(numberField("Hours to wait for me first").value).toBe("6");
+      expect(numberField("Minutes to wait for me first").value).toBe("360");
       expect(byLabel("Questions").getAttribute("aria-checked")).toBe("true");
       expect(byLabel("Confirmations").getAttribute("aria-checked")).toBe("false");
       expect(section().textContent).toContain("anything the agent hands back");
@@ -190,8 +191,8 @@ describe("GovernancePolicyBuilder", () => {
     it("editing the wait and a kind rewrites only ownerDecisions in the draft", async () => {
       vi.mocked(agentsApi.list).mockResolvedValueOnce([agent] as never);
       await mount(withDecider);
-      await typeInto(numberField("Hours to wait for me first"), "0");
-      expect(emitted().ownerDecisions).toEqual({ ...withDecider.ownerDecisions, waitHours: 0 });
+      await typeInto(numberField("Minutes to wait for me first"), "5");
+      expect(emitted().ownerDecisions).toEqual({ ...ownerDecisions, waitMinutes: 5 });
       await click("Confirmations");
       expect(emitted().ownerDecisions).toEqual({ ...withDecider.ownerDecisions, kinds: ["questions", "confirmations", "decisions"] });
       expect(emitted().mode).toBe("approval");
@@ -200,8 +201,8 @@ describe("GovernancePolicyBuilder", () => {
     it("turning it on without a decider writes enabled and shows the hint", async () => {
       await mount({ schemaVersion: 1, mode: "approval" });
       await click("Let an agent decide in my place");
-      expect(emitted().ownerDecisions).toMatchObject({ enabled: true, deciderAgentId: null, waitHours: 0 });
-      await mount({ schemaVersion: 1, mode: "approval", ownerDecisions: { enabled: true, deciderAgentId: null, waitHours: 0, kinds: ["questions"] } });
+      expect(emitted().ownerDecisions).toMatchObject({ enabled: true, deciderAgentId: null, waitMinutes: 0 });
+      await mount({ schemaVersion: 1, mode: "approval", ownerDecisions: { enabled: true, deciderAgentId: null, waitMinutes: 0, kinds: ["questions"] } });
       expect(section().textContent).toContain("Choose the agent that decides for you");
     });
   });

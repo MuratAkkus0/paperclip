@@ -31,14 +31,15 @@ export function governanceProposalLimits(policy: { proposals?: { dailyLimitPerAg
 export const GOVERNANCE_OWNER_DECISION_KINDS = ["questions", "confirmations", "verdicts", "task_suggestions", "decisions"] as const;
 export type GovernanceOwnerDecisionKind = (typeof GOVERNANCE_OWNER_DECISION_KINDS)[number];
 export const GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS = 720;
+export const GOVERNANCE_MAX_OWNER_DECISION_WAIT_MINUTES = GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS * 60;
 /** The effective owner decision delegation settings of a policy (default: off, route at once, every kind). */
 export function governanceOwnerDecisionSettings(policy: {
-  ownerDecisions?: { enabled?: boolean; deciderAgentId?: string | null; waitHours?: number; kinds?: readonly GovernanceOwnerDecisionKind[] };
+  ownerDecisions?: { enabled?: boolean; deciderAgentId?: string | null; waitMinutes?: number; waitHours?: number; kinds?: readonly GovernanceOwnerDecisionKind[] };
 }) {
   return {
     enabled: policy.ownerDecisions?.enabled ?? false,
     deciderAgentId: policy.ownerDecisions?.deciderAgentId ?? null,
-    waitHours: policy.ownerDecisions?.waitHours ?? 0,
+    waitMinutes: policy.ownerDecisions?.waitMinutes ?? (policy.ownerDecisions?.waitHours ?? 0) * 60,
     kinds: [...(policy.ownerDecisions?.kinds ?? GOVERNANCE_OWNER_DECISION_KINDS)],
   };
 }
@@ -351,8 +352,10 @@ export const governancePolicySchema = z.object({
   ownerDecisions: z.object({
     enabled: z.boolean().default(false),
     deciderAgentId: z.uuid().nullable().default(null),
-    /** Hours the owner gets first; 0 routes at once. */
-    waitHours: z.number().int().min(0).max(GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS).default(0),
+    /** Minutes the owner gets first; 0 routes at once. */
+    waitMinutes: z.number().int().min(0).max(GOVERNANCE_MAX_OWNER_DECISION_WAIT_MINUTES).optional(),
+    /** Legacy policy revisions store the wait in whole hours. */
+    waitHours: z.number().int().min(0).max(GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS).optional(),
     kinds: z.array(z.enum(GOVERNANCE_OWNER_DECISION_KINDS)).min(1).default([...GOVERNANCE_OWNER_DECISION_KINDS]),
   }).strict().optional(),
 }).strict().superRefine((policy, ctx) => {
@@ -1955,7 +1958,8 @@ export const governanceAgentPolicySchema = z.object({
   ownerDecisions: z.object({
     enabled: z.boolean(),
     isDecider: z.boolean(),
-    waitHours: z.number().int().nonnegative(),
+    waitMinutes: z.number().int().nonnegative(),
+    waitHours: z.number().nonnegative(),
     kinds: z.array(z.enum(GOVERNANCE_OWNER_DECISION_KINDS)),
   }).optional(),
 });

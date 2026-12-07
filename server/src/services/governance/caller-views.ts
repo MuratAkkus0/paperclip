@@ -99,7 +99,7 @@ export async function getGovernanceAgentPolicy(db: Db, companyId: string, agentI
   const delegation = governanceOwnerDecisionSettings(policy);
   const delegationOn = delegation.enabled && policy.mode !== "disabled" && !policy.emergencyStop && delegation.deciderAgentId !== null;
   const ownerDecisionsView = { enabled: delegationOn, isDecider: delegationOn && delegation.deciderAgentId === agentId,
-    waitHours: delegation.waitHours, kinds: delegation.kinds };
+    waitMinutes: delegation.waitMinutes, waitHours: delegation.waitMinutes / 60, kinds: delegation.kinds };
   const hireUsage = hireEnabled ? await governedHireCapUsage(db, companyId, policy, new Date()) : null;
   return {
     revision, mode: policy.mode, emergencyStop: policy.emergencyStop, proposalsOpen: gate === null, kinds,

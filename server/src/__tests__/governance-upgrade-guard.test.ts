@@ -255,12 +255,17 @@ describe("governance upgrade guard: shared contracts (packages/shared/src/govern
     expect([...GOVERNANCE_OWNER_DECISION_KINDS], "policy.ownerDecisions.kinds changed: the skill, docs/api/governance.md and the item scope depend on it")
       .toEqual(["questions", "confirmations", "verdicts", "task_suggestions", "decisions"]);
     expect(governanceOwnerDecisionSettings({}), "delegation must stay off by default").toEqual({
-      enabled: false, deciderAgentId: null, waitHours: 0, kinds: [...GOVERNANCE_OWNER_DECISION_KINDS] });
+      enabled: false, deciderAgentId: null, waitMinutes: 0, kinds: [...GOVERNANCE_OWNER_DECISION_KINDS] });
     const base = { schemaVersion: 1, mode: "observe", emergencyStop: false } as const;
     const decider = "11111111-1111-4111-8111-111111111111";
-    expect(governancePolicySchema.parse({ ...base, ownerDecisions: { enabled: true, deciderAgentId: decider } }).ownerDecisions)
-      .toEqual({ enabled: true, deciderAgentId: decider, waitHours: 0, kinds: [...GOVERNANCE_OWNER_DECISION_KINDS] });
+    const readWait = (wait: Record<string, number>) => governanceOwnerDecisionSettings(governancePolicySchema.parse({
+      ...base, ownerDecisions: { enabled: true, deciderAgentId: decider, ...wait },
+    }));
+    expect(readWait({})).toEqual({ enabled: true, deciderAgentId: decider, waitMinutes: 0, kinds: [...GOVERNANCE_OWNER_DECISION_KINDS] });
+    expect(readWait({ waitHours: 2 }).waitMinutes).toBe(120);
+    expect(readWait({ waitHours: 2, waitMinutes: 5 }).waitMinutes).toBe(5);
     for (const bad of [{ enabled: true }, { enabled: true, deciderAgentId: decider, waitHours: 721 },
+      { enabled: true, deciderAgentId: decider, waitMinutes: 43_201 },
       { enabled: true, deciderAgentId: decider, kinds: ["questions", "questions"] }, { enabled: true, deciderAgentId: decider, amount: 5 }]) {
       expect(governancePolicySchema.safeParse({ ...base, ownerDecisions: bad }).success, JSON.stringify(bad)).toBe(false);
     }

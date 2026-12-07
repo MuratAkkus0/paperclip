@@ -34,7 +34,8 @@ const recentSchema = z.object({
 const listSchema = z.object({
   items: z.array(itemSchema),
   enabled: z.boolean().optional(), active: z.boolean().optional(), deciderAgentId: z.string().uuid().nullable().optional(),
-  waitHours: z.number().int().optional(), kinds: z.array(z.enum(GOVERNANCE_OWNER_DECISION_KINDS)).optional(),
+  waitMinutes: z.number().int().optional(), waitHours: z.number().optional(),
+  kinds: z.array(z.enum(GOVERNANCE_OWNER_DECISION_KINDS)).optional(),
   waiting: z.array(itemSchema).optional(), recent: z.array(recentSchema).optional(),
 });
 const answerResultSchema = z.object({

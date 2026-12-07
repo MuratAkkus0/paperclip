@@ -18,7 +18,7 @@
  * - agent_set_skills sets the complete desired skill set to exact company skill keys
  *   read directly from company_skills (no side effects); restricted, connector and
  *   reserved keys and existing version pins are refused, never silently rewritten.
- * - Refused for terminated, pending-approval, retiring, protected and built-in agents,
+ * - Refused for terminated, pending-approval, retiring and built-in agents,
  *   while the agent is not lifecycle-ready (a change would re-trigger verification or
  *   setup), while the agent holds a Phase 4B experiment, and unless the latest native
  *   config revision's snapshot equals the live configuration in every field (native
@@ -84,11 +84,9 @@ async function assertNoExperimentHold(tx: Transaction, companyId: string, agentI
     { code: "governance_agent_change_experiment", experimentId: held.row.id });
 }
 
-async function assertConfigurableTarget(tx: Transaction, companyId: string, agent: AgentRow, policy: GovernancePolicy) {
+async function assertConfigurableTarget(tx: Transaction, companyId: string, agent: AgentRow) {
   if (agent.status === "terminated" || agent.status === "pending_approval")
     throw conflict(`A ${agent.status.replaceAll("_", " ")} agent cannot be changed by governance.`, { code: "governance_agent_change_state" });
-  if (policy.protectedAgentIds?.includes(agent.id))
-    throw conflict("The company owner protected this agent from governed changes.", { code: "governance_agent_change_protected" });
   if (readBuiltInAgentMarker(agent.metadata))
     throw conflict("Built-in agents cannot be changed by governance.", { code: "governance_agent_change_protected" });
   if (await agentAssignmentsClosed(tx, companyId, agent.id))
@@ -260,7 +258,7 @@ export const agentSetModelHandler: KindHandler<"agent_set_model"> = {
     assertDirectProposer(agentId, agent);
     if (agentConfigurationRevision(agent) !== params.expectedConfigurationRevision)
       throw conflict("The agent's configuration changed. Read it again before proposing.", { code: "governance_stale_revision" });
-    await assertConfigurableTarget(tx, companyId, agent, policy);
+    await assertConfigurableTarget(tx, companyId, agent);
     await assertModelAllowed(companyId, agent, params, policy, prepared);
     await assertReversibleBaseline(tx, agent);
     return {
@@ -320,7 +318,7 @@ export const agentSetSkillsHandler: KindHandler<"agent_set_skills"> = {
     assertDirectProposer(agentId, agent);
     if (agentConfigurationRevision(agent) !== params.expectedConfigurationRevision)
       throw conflict("The agent's configuration changed. Read it again before proposing.", { code: "governance_stale_revision" });
-    await assertConfigurableTarget(tx, companyId, agent, policy);
+    await assertConfigurableTarget(tx, companyId, agent);
     const keys = [...new Set(params.desiredSkills as string[])].sort();
     await assertSkillsAllowed(tx, companyId, agent, keys, policy);
     const preference = readPaperclipSkillSyncPreference(record(agent.adapterConfig));

@@ -6,7 +6,7 @@ import {
   GOVERNANCE_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_DEFAULT_REQUEST_EXPIRY_HOURS, GOVERNANCE_HIRE_RUNNER_PROFILES,
   GOVERNANCE_MAX_AGENT_DAILY_PROPOSAL_LIMIT, GOVERNANCE_MAX_REQUEST_EXPIRY_HOURS, GOVERNANCE_RECOVERY_FAILURE_CLASSES, GOVERNANCE_RECOVERY_MAX_AGE_HOURS, GOVERNANCE_RECOVERY_MAX_ATTEMPTS,
   GOVERNANCE_RECOVERY_MAX_BACKOFF_CEILING_SECONDS, GOVERNANCE_RECOVERY_MAX_JITTER_SECONDS, GOVERNANCE_MAX_EXPERIMENTS_CONCURRENT,
-  GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_OWNER_DECISION_KINDS, GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS, governanceHireRunnerProfile,
+  GOVERNANCE_REQUEST_ACTIONS, GOVERNANCE_OWNER_DECISION_KINDS, GOVERNANCE_MAX_OWNER_DECISION_WAIT_MINUTES, governanceHireRunnerProfile,
   type GovernanceOwnerDecisionKind, type Agent, type GovernanceRequest,
 } from "@paperclipai/shared";
 import { adaptersApi } from "@/api/adapters";
@@ -802,15 +802,16 @@ function OwnerDecisionsSection({ draft, onChange, agentOptions }: SectionProps) 
   const enabled = current.enabled === true;
   const deciderId = typeof current.deciderAgentId === "string" ? current.deciderAgentId : "";
   const kinds = Array.isArray(current.kinds) ? asStrings(current.kinds) : [...GOVERNANCE_OWNER_DECISION_KINDS];
-  const waitHours = asNumber(current.waitHours);
+  const legacyWaitHours = asNumber(current.waitHours);
+  const waitMinutes = asNumber(current.waitMinutes) ?? (legacyWaitHours === undefined ? undefined : legacyWaitHours * 60);
   const set = (key: string, value: unknown) => onChange(withKey(draft, "ownerDecisions", withKey(current, key, value)));
   const known = agentOptions.some(option => option.value === deciderId);
   return (
     <Section title="Deciding in your place" switchLabel="Let an agent decide in my place"
-      description="Name one agent to answer in your name when other agents ask you something. It can also hand an item back to you."
+      description="Name one agent to answer in your name, including eligible cards marked human only. It can also hand an item back to you."
       enabled={enabled}
       onEnabledChange={on => onChange(withKey(draft, "ownerDecisions", {
-        enabled: on, deciderAgentId: deciderId || null, waitHours: waitHours ?? 0, kinds,
+        enabled: on, deciderAgentId: deciderId || null, waitMinutes: waitMinutes ?? 0, kinds,
       }))}>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Agent that decides for me" hint="Pick one agent of your company.">
@@ -821,9 +822,10 @@ function OwnerDecisionsSection({ draft, onChange, agentOptions }: SectionProps) 
             {agentOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </NativeSelect>
         </Field>
-        <Field label="Hours to wait for me first" hint={`0 means the agent decides at once. Up to ${GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS} hours (30 days).`}>
-          <NumberInput value={waitHours} min={0} max={GOVERNANCE_MAX_OWNER_DECISION_WAIT_HOURS} placeholder="0"
-            onChange={value => set("waitHours", value)} />
+        <Field label="Minutes to wait for me first" hint="0 routes the card at once. Maximum 30 days.">
+          <NumberInput value={waitMinutes} min={0} max={GOVERNANCE_MAX_OWNER_DECISION_WAIT_MINUTES} placeholder="0"
+            onChange={value => onChange(withKey(draft, "ownerDecisions",
+              withKey(withKey(current, "waitHours", undefined), "waitMinutes", value ?? 0)))} />
         </Field>
       </div>
       {!deciderId && (

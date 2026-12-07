@@ -15,11 +15,13 @@ import {
 import type { GovernancePolicy } from "@paperclipai/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { errorHandler } from "../middleware/error-handler.js";
+import { createRunDispatch } from "../modules/run-dispatch/index.js";
 import { governanceRoutes } from "../routes/governance.js";
 import { decisionService } from "../services/decisions.js";
 import { advanceOwnerDecisionItem } from "../services/governance/owner-decisions.js";
 import { getGovernanceHistory, resolveGovernanceHistoryRange } from "../services/governance/history.js";
 import { getGovernancePolicy, saveGovernancePolicy } from "../services/governance/policy.js";
+import type { IssueAssignmentWakeupDeps } from "../services/issue-assignment-wakeup.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -64,7 +66,7 @@ describe("governance owner decision delegation", () => {
     await saveGovernancePolicy(db, { companyId, userId: owner, expectedRevision: revision, policy: { schemaVersion: 1, mode: "observe",
       emergencyStop: false, ...(ownerDecisions ? { ownerDecisions: { enabled: true, deciderAgentId: decider!.id, ...ownerDecisions } } : {}),
       ...policyExtra } as GovernancePolicy });
-    const wakeup = vi.fn(async () => null);
+    const wakeup = vi.fn<IssueAssignmentWakeupDeps["wakeup"]>(async () => null);
     const app = express();
     app.use(express.json(), (req, _res, next) => {
       const agentId = String(req.header("x-agent"));
@@ -102,10 +104,24 @@ describe("governance owner decision delegation", () => {
 
   it("routes a question to the decider, answers it in the owner's name and delivers it to the waiting agent", async () => {
     const f = await seed();
-    const { card, row } = await f.file(f.creator, question);
+    const { card, row } = await f.file(f.creator, { ...question, resolverPolicy: "human_only" });
     expect(row).toMatchObject({ state: "routed", deciderAgentId: f.decider.id, createdByAgentId: f.creator.id });
     expect(f.wakeup).toHaveBeenCalledWith(f.decider.id, expect.objectContaining({ reason: "governance_owner_decision",
       payload: expect.objectContaining({ itemType: "interaction", itemId: card.id, kind: "questions" }) }));
+
+    const [, wake] = f.wakeup.mock.calls[0]!;
+    const [queued] = await db.insert(heartbeatRuns).values({
+      companyId: f.companyId, agentId: f.decider.id, status: "queued", invocationSource: "automation",
+      contextSnapshot: { ...wake.contextSnapshot, issueId: wake.payload?.issueId },
+    }).returning();
+    expect(await createRunDispatch(db).cancelStaleQueuedRun({
+      companyId: f.companyId, runId: queued!.id, expectedStatus: "queued", now: new Date(),
+    })).toMatchObject({ outcome: "not_stale" });
+    const [executionTask] = await db.select().from(issues).where(eq(issues.id, String(wake.payload?.issueId)));
+    expect(executionTask).toMatchObject({ assigneeAgentId: f.decider.id, hiddenAt: expect.any(Date) });
+    expect(executionTask!.id).not.toBe(f.issue.id);
+    const [sourceTask] = await db.select().from(issues).where(eq(issues.id, f.issue.id));
+    expect(sourceTask!.assigneeAgentId).toBe(f.creator.id);
 
     const listed = await f.as(f.decider).list();
     expect(listed.body.items).toEqual([expect.objectContaining({ itemType: "interaction", itemId: card.id, kind: "questions",
@@ -145,7 +161,7 @@ describe("governance owner decision delegation", () => {
 
   it("accepts a confirmation and wakes the assignee with the accepted continuation", async () => {
     const f = await seed();
-    const { card } = await f.file(f.creator, confirmation);
+    const { card } = await f.file(f.creator, { ...confirmation, resolverPolicy: "human_only" });
     const accepted = await f.as(f.decider).answer("interaction", card.id, { rationale: "Tests are green.", decision: "accept" });
     expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
     const [resolved] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, card.id));
@@ -197,12 +213,10 @@ describe("governance owner decision delegation", () => {
     expect(still!.status).toBe("pending");
   });
 
-  it("never routes a card a human must decide", async () => {
+  it("never routes an addressed card", async () => {
     const f = await seed();
-    const addressed = await f.file(f.creator, { ...question, addresseeUserId: f.owner });
-    const humanOnly = await f.file(f.creator, { ...confirmation, resolverPolicy: "human_only" });
+    const addressed = await f.file(f.creator, { ...question, addresseeUserId: f.owner, resolverPolicy: "human_only" });
     expect(addressed.row).toBeUndefined();
-    expect(humanOnly.row).toBeUndefined();
     expect(await f.delegations()).toEqual([]);
   });
 
@@ -230,11 +244,13 @@ describe("governance owner decision delegation", () => {
     const none = await seed(null);
     expect((await none.file(none.creator, question)).row).toBeUndefined();
     // Inside the owner's wait nothing is routed yet.
-    const waiting = await seed({ waitHours: 2 });
+    const waiting = await seed({ waitMinutes: 5 });
+    const beforeCreate = Date.now();
     const created = await waiting.interactions.create({ id: waiting.issue.id, companyId: waiting.companyId }, question, { agentId: waiting.creator.id });
     const [filed] = await waiting.delegations();
     expect(filed).toMatchObject({ itemId: created.id, state: "waiting" });
-    expect(filed!.dueAt.getTime()).toBeGreaterThan(Date.now() + 90 * 60_000);
+    expect(filed!.dueAt.getTime()).toBeGreaterThanOrEqual(beforeCreate + 5 * 60_000);
+    expect(filed!.dueAt.getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
     expect((await waiting.as(waiting.decider).list()).body.items).toEqual([]);
 
     const f = await seed(null);
@@ -268,7 +284,7 @@ describe("governance owner decision delegation", () => {
     await advance();
     expect(await rowOf(card.id)).toMatchObject({ state: "routed", attempts: 3 });
     expect(f.wakeup.mock.calls.map(call => (call as unknown as [string, { idempotencyKey: string }])[1].idempotencyKey))
-      .toEqual([1, 2, 3].map(attempt => `governance-owner-decision:${filed.id}:${attempt}`));
+      .toEqual([1, 2, 3].map(attempt => `governance-owner-decision:${filed.id}:${f.decider.id}:${attempt}`));
     expect(await advance()).toBeNull();
     expect(await rowOf(card.id)).toMatchObject({ state: "escalated", reason: "decider_did_not_answer" });
     expect((await f.audit("governance.owner_decision_escalated"))[0]!.details).toMatchObject({ reason: "decider_did_not_answer", attempts: 3 });

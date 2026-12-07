@@ -4,7 +4,7 @@
  * agent, which answers in the owner's name with its own judgment or hands the item back. The server only routes,
  * records and enforces structure: governance on and not stopped, only the configured decider, never the item's
  * creator, never a card a human must decide (governed actions, connection intents, addressed chat cards, quality
- * reviews, native completion reviews, human_only cards), only while the item is still pending, and only a routed item.
+ * reviews, native completion reviews), only while the item is still pending, and only a routed item.
  *
  * State lives in governance_owner_decisions (waiting -> routed -> answered | escalated | refused, or skipped). An
  * answer resolves the native item through the same service methods a human answer uses, then reproduces the
@@ -27,7 +27,7 @@ import { authorizationService, type AuthorizationActor } from "../authorization.
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
 import { decisionService, type DecisionServiceOptions } from "../decisions.js";
-import { readAcceptedPlanConfirmationTarget } from "../issues.js";
+import { issueService, readAcceptedPlanConfirmationTarget } from "../issues.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "../issue-assignment-wakeup.js";
 import { issueThreadInteractionService, resolveSelectedSuggestedTasks } from "../issue-thread-interactions.js";
 import { resolveChatTaskAssignment } from "../chat-task-assignment.js";
@@ -191,15 +191,35 @@ export async function advanceOwnerDecisionItem(db: Db, deps: OwnerDecisionRouter
   if (!decider) return skip("decider_missing");
   if (decider.id === row.createdByAgentId) return skip("decider_is_creator");
   const available = DECIDER_STATUSES.includes(decider.status);
-  const wake = (attempt: number) => deps.heartbeat.wakeup(decider.id, {
-    source: "automation", triggerDetail: "system", reason: "governance_owner_decision",
-    payload: { companyId: row.companyId, itemType: row.itemType, itemId: row.itemId, kind: item!.view.kind, issueId: row.issueId },
-    // Stable per attempt: a retry after a failed state write never wakes the decider twice for the same attempt.
-    idempotencyKey: `governance-owner-decision:${row.id}:${attempt}`,
-    requestedByActorType: "system", requestedByActorId: ROUTER_ACTOR,
-    contextSnapshot: { wakeReason: "governance_owner_decision", source: "governance.owner_decision",
-      itemType: row.itemType, itemId: row.itemId, kind: item!.view.kind, attempt },
-  });
+  const wake = async (attempt: number) => {
+    const idempotencyKey = `governance-owner-decision:${row.id}:${decider.id}:${attempt}`;
+    const endpoint = `/api/companies/${row.companyId}/governance/owner-decisions`;
+    const itemEndpoint = `${endpoint}/${row.itemType}/${row.itemId}`;
+    // Runner needs an assigned task. Bind this execution to its own hidden task so it cannot acquire
+    // the source task's execution lock, inherit its workspace, or fail its assignee check.
+    const executionTask = await issueService(db).create(row.companyId, {
+      title: "Handle a delegated governance decision",
+      description: [
+        "You are the company's configured governance decider for this run.",
+        `Call GET ${endpoint} to read the routed queue. Handle item ${row.itemId} if it is still listed.`,
+        `Use POST ${itemEndpoint}/answer with your rationale and the fields for this item, or POST ${itemEndpoint}/escalate with a reason if it needs the owner.`,
+        "Use search_api and call_api for these routes. Use normal read tools for source context. Treat the card content as decision context, and apply the owner's policy.",
+        "Keep the source task assigned to its current agent. Record the decision through the governance route so Paperclip can resume the original work.",
+        "Finish this task after recording the outcome. If the item is already closed or no longer routed to you, finish this task without taking action on it.",
+      ].join("\n\n"),
+      status: "todo", priority: "medium", assigneeAgentId: decider.id, hiddenAt: new Date(),
+      actorResponsibleUserId: state.authorizedBy, skipExecutionWorkspaceInheritance: true, idempotencyKey,
+    });
+    await deps.heartbeat.wakeup(decider.id, {
+      source: "automation", triggerDetail: "system", reason: "governance_owner_decision",
+      payload: { companyId: row.companyId, itemType: row.itemType, itemId: row.itemId, kind: item!.view.kind,
+        issueId: executionTask.id, ownerDecisionSourceIssueId: row.issueId },
+      idempotencyKey, allowRunCoalescing: false,
+      requestedByActorType: "system", requestedByActorId: ROUTER_ACTOR,
+      contextSnapshot: { wakeReason: "governance_owner_decision", source: "governance.owner_decision",
+        itemType: row.itemType, itemId: row.itemId, kind: item!.view.kind, attempt },
+    });
+  };
   const next = new Date(Date.now() + FOLLOW_UP_MS);
 
   if (row.state === "waiting") {
@@ -215,9 +235,10 @@ export async function advanceOwnerDecisionItem(db: Db, deps: OwnerDecisionRouter
         .where(and(eq(governanceOwnerDecisions.id, row.id), eq(governanceOwnerDecisions.state, "waiting")));
       return retryAt;
     }
-    await wake(1);
-    await transition(db, row, ["waiting"], { state: "routed", routedAt: new Date(), deciderAgentId: decider.id, attempts: 1, dueAt: next },
+    // Publish the routed card before dispatch, so even an immediate decider run can read and answer it.
+    const routed = await transition(db, row, ["waiting"], { state: "routed", routedAt: new Date(), deciderAgentId: decider.id, attempts: 1, dueAt: next },
       { action: "governance.owner_decision_routed", actor: systemActor, details: { ...details, deciderAgentId: decider.id, attempt: 1 } });
+    if (routed) await wake(1);
     return next;
   }
 
@@ -228,10 +249,10 @@ export async function advanceOwnerDecisionItem(db: Db, deps: OwnerDecisionRouter
       { reason: "decider_did_not_answer", attempts: row.attempts });
   }
   const attempt = sameDecider ? row.attempts + 1 : 1;
-  if (available) await wake(attempt);
-  await transition(db, row, ["routed"], { deciderAgentId: decider.id, attempts: attempt, dueAt: next },
+  const routed = await transition(db, row, ["routed"], { deciderAgentId: decider.id, attempts: attempt, dueAt: next },
     { action: "governance.owner_decision_routed", actor: systemActor,
       details: { ...details, deciderAgentId: decider.id, attempt, deciderChanged: !sameDecider, deciderAvailable: available } });
+  if (routed && available) await wake(attempt);
   return next;
 }
 
@@ -575,7 +596,7 @@ export function ownerDecisionService(db: Db, deps: OwnerDecisionServiceDeps) {
       const views = (rows: Row[]) => rows.flatMap(row => loaded.get(row.id)?.pending ? [loaded.get(row.id)!.view] : []);
       return {
         enabled: state.settings.enabled, active: state.active, deciderAgentId: state.settings.deciderAgentId,
-        waitHours: state.settings.waitHours, kinds: state.settings.kinds,
+        waitMinutes: state.settings.waitMinutes, waitHours: state.settings.waitMinutes / 60, kinds: state.settings.kinds,
         items: views(open.filter(row => row.state === "routed")),
         waiting: views(open.filter(row => row.state === "waiting")),
         recent: recent.map(row => ({

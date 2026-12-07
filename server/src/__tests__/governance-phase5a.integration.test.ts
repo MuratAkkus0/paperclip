@@ -159,9 +159,15 @@ describe("governance phase 5A: approval-gated agent model and skills changes", (
     expect((await latestRevision(f.worker.id))).toMatchObject({ source: "rollback", rolledBackFromRevisionId: f.baseline.id });
   });
 
-  it("applies an approved model or skill change once under concurrent applies", async () => {
+  it("applies approved model and skill changes once while the agent is protected from retirement", async () => {
     const f = await seed();
-    await setPolicy(f);
+    await setPolicy(f, { protectedAgentIds: [f.worker.id] });
+    const retirement = await submit(f, f.manager.id, {
+      action: "agent_soft_retire", targetAgentId: f.worker.id, reason: "Consolidate review work.",
+      expectedLifecycleVersion: (await agentRow(f.worker.id)).lifecycleVersion,
+      idempotencyKey: randomUUID(),
+    }, 409);
+    expect(retirement.details?.code ?? retirement.code).toBe("governance_retire_protected");
     const governanceRevisions = async (requestId: string) => (await db.select().from(agentConfigRevisions)
       .where(eq(agentConfigRevisions.agentId, f.worker.id))).filter(row => row.source === `governance:request:${requestId}`);
     for (const input of [modelInput, skillsInput]) {
@@ -218,12 +224,9 @@ describe("governance phase 5A: approval-gated agent model and skills changes", (
     await submit(f, f.worker.id, await modelInput(f), 200);
   });
 
-  it("refuses protected, retiring and terminated agents", async () => {
+  it("refuses configuration changes for retiring and terminated agents", async () => {
     const f = await seed();
-    await setPolicy(f, { protectedAgentIds: [f.worker.id] });
-    const protectedBody = await submit(f, f.manager.id, await modelInput(f), 409);
-    expect(protectedBody.details?.code ?? protectedBody.code).toBe("governance_agent_change_protected");
-    await setPolicy(f, { protectedAgentIds: undefined });
+    await setPolicy(f);
     await db.insert(governanceAgentRetirements).values({ companyId: f.companyId, agentId: f.worker.id, appliedByUserId: f.owner, reason: "test" });
     const retiring = await submit(f, f.manager.id, await skillsInput(f), 409);
     expect(retiring.details?.code ?? retiring.code).toBe("governance_agent_change_state");

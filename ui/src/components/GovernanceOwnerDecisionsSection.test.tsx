@@ -12,7 +12,7 @@ vi.mock("@/api/agents", () => ({ agentsApi: { list: vi.fn().mockResolvedValue([{
 
 import { GovernanceOwnerDecisionsSection } from "./GovernanceOwnerDecisionsSection";
 
-const base = { enabled: true, active: true, deciderAgentId: "a1", waitHours: 0, kinds: ["questions"], items: [], waiting: [], recent: [] };
+const base = { enabled: true, active: true, deciderAgentId: "a1", waitMinutes: 0, kinds: ["questions"], items: [], waiting: [], recent: [] };
 const outcome = (id: string, state: string, extra: Record<string, unknown> = {}) => ({
   id, itemType: "interaction", itemId: id, issueId: "iss-1", kind: "questions", title: `Item ${id}`, createdByAgentId: "a2", state,
   reason: null, rationale: null, deciderAgentId: "a1", accountableUserId: "u1", routedAt: null, resolvedAt: "2026-12-05T10:00:00.000Z", outcome: {}, ...extra,

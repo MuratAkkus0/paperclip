@@ -58,7 +58,7 @@ export interface GovernanceOwnerDecisions {
   /** True only while delegation is in force (switched on, with a usable decider). */
   active: boolean;
   deciderAgentId: string | null;
-  waitHours: number;
+  waitMinutes: number;
   kinds: GovernanceOwnerDecisionKind[];
   items: GovernanceOwnerDecisionItem[];
   waiting: GovernanceOwnerDecisionItem[];

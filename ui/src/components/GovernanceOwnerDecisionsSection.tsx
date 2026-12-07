@@ -133,7 +133,7 @@ function Body({ data, companyPrefix, names }: { data: GovernanceOwnerDecisions; 
       ) : (
         <p className="text-sm text-muted-foreground">
           {decider} decides in your name
-          {data.waitHours > 0 ? ` after waiting ${data.waitHours} ${data.waitHours === 1 ? "hour" : "hours"} for you` : " at once"}.
+          {data.waitMinutes > 0 ? ` after waiting ${data.waitMinutes} ${data.waitMinutes === 1 ? "minute" : "minutes"} for you` : " at once"}.
         </p>
       )}
 
