@@ -9,11 +9,14 @@
  * Apply only validates and records the decision inside the transaction. The native termination and purge need the
  * root database and are asynchronous, so they run after commit (completeGovernedAgentDeletion). A deletion that was
  * decided but not finished (a restart in between) is finished by resumeGovernedAgentDeletions at server start.
+ *
+ * Native Paperclip keeps the record of an agent that cost history refers to. For such an agent the outcome is final
+ * at termination: it can no longer run and is hidden from the agent list, its record stays (`deletion: "record_kept"`).
  */
 import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { agents, governanceObjectives, governanceRequests, type Db } from "@paperclipai/db";
 import { governanceOwnerDecisionSettings, isAgentStatusInvokable, type GovernancePolicy } from "@paperclipai/shared";
-import { conflict, forbidden, notFound } from "../../errors.js";
+import { conflict, forbidden, HttpError, notFound } from "../../errors.js";
 import { readBuiltInAgentMarker } from "../../lib/built-in-agent-metadata.js";
 import { logger } from "../../middleware/logger.js";
 import { logActivity, persistActivity } from "../activity-log.js";
@@ -69,6 +72,7 @@ export const agentDeleteHandler: KindHandler<"agent_delete"> = {
     title: "Permanently delete one agent",
     summary: `Terminate agent ${params.targetAgentId} at lifecycle version ${params.expectedLifecycleVersion} and delete it for good, `
       + "with its runs, sessions, keys and instruction files. Its running work is cancelled and agents that reported to it report to nobody. "
+      + "An agent with cost history is terminated for good and only its record is kept, so the company's cost history stays complete. "
       + `This cannot be undone. Reason: ${params.reason}`,
   }),
   // A decision is always made; the policy schema also refuses this kind in autoApply.
@@ -131,6 +135,14 @@ export async function completeGovernedAgentDeletion(db: Db,
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    // Final, not a failure: the agent is terminated and native accounting keeps its record. Never retried.
+    if (error instanceof HttpError && (error.details as { code?: unknown } | undefined)?.code === "agent_cost_history_retained") {
+      await recordDeletion(db, requestId, { deletion: "record_kept", terminatedAt: new Date().toISOString(), deletionError: null,
+        deletionNote: "Terminated for good. The agent record is kept because the company's cost history refers to it." });
+      await logActivity(db, { ...actor, action: "governance.agent_delete_record_kept",
+        details: { governanceRequestId: requestId, reason: "agent_cost_history_retained" } }).catch(() => {});
+      return true;
+    }
     logger.warn({ err: error, companyId, agentId, requestId }, "governance: agent deletion did not finish; it is retried at the next server start");
     await recordDeletion(db, requestId, { deletion: "pending", deletionError: message.slice(0, 500) }).catch(() => {});
     return false;
