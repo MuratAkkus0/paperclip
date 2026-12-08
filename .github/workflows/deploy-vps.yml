@@ -1,0 +1,178 @@
+name: Deploy to VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit SHA, tag or branch to deploy (must be on master)"
+        required: false
+        default: master
+
+# Builds the application image on the runner and ships it to the VPS over SSH:
+# the server compiles nothing and needs no registry login. Same connection
+# settings as the other Akkus Studio deploys: secrets VPS_HOST and VPS_SSH_KEY,
+# variables VPS_PORT and VPS_KNOWN_HOSTS. The login user is the dedicated
+# "paperclip" user (variable PAPERCLIP_VPS_USER overrides it), never the
+# agents' own server user. Never two deploys at once; cancel-in-progress stays
+# false: killing a deploy mid-flight can leave a half-started release.
+concurrency:
+  group: deploy-vps-paperclip
+  cancel-in-progress: false
+
+# Least privilege for the GITHUB_TOKEN.
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # This fork only: upstream and other forks have no such server.
+    if: github.repository == 'MuratAkkus0/paperclip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+
+    env:
+      # Relative to the deploy user's home (ssh starts there). Must match
+      # APP_DIR in deploy/vps/remote-deploy.sh.
+      APP_ROOT: app
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          # Full history: the next step checks the commit is on master.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # github.sha is NOT the deployed code on workflow_dispatch: it is the head
+      # of the branch the workflow runs from, whatever 'ref' says.
+      - name: Resolve release SHA
+        id: release
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # 'ref' is free input, so without this check any branch could be deployed.
+      - name: Require a commit that is on master
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "Commit $(git rev-parse HEAD) is not on master: only merged code is deployed." >&2
+            exit 1
+          fi
+
+      # Before the long build, so a connection problem fails in seconds.
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ vars.VPS_PORT }}
+          VPS_USER: ${{ vars.PAPERCLIP_VPS_USER || 'paperclip' }}
+          # Required: the server's known_hosts line(s). The host key is pinned,
+          # never trusted on first use.
+          VPS_KNOWN_HOSTS: ${{ vars.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in SSH_KEY VPS_HOST VPS_PORT VPS_KNOWN_HOSTS; do
+            test -n "${!name}" || { echo "$name is not set in the repository secrets/variables." >&2; exit 1; }
+          done
+          mkdir -p ~/.ssh
+
+          # umask before the write: the key must never exist as world-readable.
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key)
+
+          # No key content is printed, only whether it parses.
+          if ! ssh-keygen -y -P "" -f ~/.ssh/deploy_key > /dev/null 2>&1; then
+            echo "VPS_SSH_KEY is not a usable private key (expected BEGIN/END markers and the original line breaks)." >&2
+            exit 1
+          fi
+
+          (umask 077; cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $VPS_HOST
+            Port $VPS_PORT
+            User $VPS_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+          EOF
+          )
+          printf '%s\n' "$VPS_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+
+          # shellcheck disable=SC2029
+          ssh vps "test -f '$APP_ROOT/.env' && echo \"ssh reachable as \$(whoami), $APP_ROOT/.env present\""
+
+      - name: Free runner disk
+        run: |
+          set -euo pipefail
+          sudo apt-get clean || true
+          sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/lib/android /usr/local/share/boost \
+            /usr/local/share/powershell /opt/ghc /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby || true
+          docker system prune -af || true
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      # The GitHub Actions cache backend needs these two values in the shell.
+      - name: Expose the Actions cache to Buildx
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+
+      - name: Build the application image
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+        timeout-minutes: 110
+        run: |
+          set -euo pipefail
+          # Upstream's public build cache covers the toolchain and dependency
+          # layers this fork shares with it; a failed import only costs time.
+          docker buildx build \
+            --target production \
+            --build-arg "PAPERCLIP_BUILD_COMMIT=$SHA" \
+            --cache-from type=registry,ref=ghcr.io/paperclipai/paperclip:buildcache-amd64 \
+            --cache-from type=gha,scope=deploy-vps \
+            --cache-to type=gha,scope=deploy-vps,mode=max,ignore-error=true \
+            --tag "paperclip:$SHA" \
+            --load \
+            .
+          docker image inspect "paperclip:$SHA" --format 'image size: {{.Size}} bytes'
+
+      - name: Ship the image to the server
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Streamed, never written to the server's disk as an archive.
+          docker save "paperclip:$SHA" | zstd -3 -T0 | ssh vps '
+            set -euo pipefail
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+            unzstd | docker load
+          '
+
+      - name: Upload the compose file
+        run: |
+          set -euo pipefail
+          scp deploy/vps/docker-compose.yml "vps:$APP_ROOT/docker-compose.yml.tmp"
+          # shellcheck disable=SC2029
+          ssh vps "mv '$APP_ROOT/docker-compose.yml.tmp' '$APP_ROOT/docker-compose.yml'"
+
+      - name: Activate release
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          ssh vps 'bash -s' -- "$SHA" < deploy/vps/remote-deploy.sh
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/config
