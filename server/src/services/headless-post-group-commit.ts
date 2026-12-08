@@ -1,5 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { credentialSafeTaskTitle } from "./task-title-secrets.js";
 import {
   channels,
   companies,
@@ -400,7 +401,7 @@ async function runCoalescedChannelPostsBatch(
             channelId: pi.channel.id,
             visibility: pi.issueVisibility,
             privacyRootIssueId: pi.privacyRootIssueId,
-            title: item.resolvedTitle,
+            title: credentialSafeTaskTitle(item.resolvedTitle),
             description: item.resolvedDescription,
             status: item.requestedStatus,
             scope: pi.scope,
@@ -488,7 +489,7 @@ async function runCoalescedChannelPostsBatch(
           identifier: pi.identifier,
           actor: item.actor,
           payload: {
-            title: item.resolvedTitle,
+            title: credentialSafeTaskTitle(item.resolvedTitle),
             ...(item.resolvedDescription
               ? { description: item.resolvedDescription.slice(0, 4000) }
               : {}),
@@ -529,7 +530,7 @@ async function runCoalescedChannelPostsBatch(
           id: pi.newIssueId,
           companyId,
           identifier: pi.identifier,
-          title: item.resolvedTitle,
+          title: credentialSafeTaskTitle(item.resolvedTitle),
           description: item.resolvedDescription,
           status: item.requestedStatus,
           scope: pi.scope,
