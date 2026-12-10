@@ -1,6 +1,6 @@
 import { GOVERNANCE_OWNER_DECISION_KINDS } from "@paperclipai/shared";
 import { z } from "zod";
-import { governanceOwnerDecisionAnswerSchema, governanceOwnerDecisionEscalateSchema } from "../services/governance/owner-decisions.js";
+import { governanceOwnerDecisionAnswerSchema, governanceOwnerDecisionEscalateSchema } from "../services/governance/owner-decision-schemas.js";
 
 /**
  * OpenAPI catalog of the owner decision delegation routes (routes/governance.ts). Kept here so openapi.ts only calls

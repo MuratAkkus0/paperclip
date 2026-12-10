@@ -12,14 +12,13 @@
  * actor governance:decider; decision cards are decided as the accountable owner who authorized the policy revision.
  */
 import { and, asc, desc, eq, gt, gte, inArray, ne } from "drizzle-orm";
-import { z } from "zod";
 import {
   agents, decisions, governanceOwnerDecisions, heartbeatRuns, instanceUserRoles, issues, issueThreadInteractions, projects, type Db,
 } from "@paperclipai/db";
 import {
-  askUserQuestionsAnswerSchema, decisionEffectTargetIssueIds, requestItemVerdictValueSchema,
-  respondIssueThreadInteractionSchema, type GovernanceOwnerDecisionKind,
+  decisionEffectTargetIssueIds, type GovernanceOwnerDecisionKind,
 } from "@paperclipai/shared";
+import type { GovernanceOwnerDecisionAnswer } from "./owner-decision-schemas.js";
 import { conflict, forbidden, HttpError, notFound, unprocessable } from "../../errors.js";
 import { logger } from "../../middleware/logger.js";
 import { logActivity, persistActivity, publishActivity } from "../activity-log.js";
@@ -308,32 +307,8 @@ export function registerGovernanceOwnerDecisionWork(db: Db, heartbeat: IssueAssi
   }, canRun);
 }
 
-/** The body of an answer. Which fields apply depends on the item; the native schemas validate them again on resolve. */
-export const governanceOwnerDecisionAnswerSchema = z.object({
-  /** Why the decider chose this answer; recorded in the audit trail. */
-  rationale: z.string().trim().min(1).max(2000),
-  /** Confirmations, task suggestions and governance requests: accept or reject. */
-  decision: z.enum(["accept", "reject"]).optional(),
-  /** Rejection reason shown to the waiting agent. */
-  reason: z.string().trim().max(4000).optional(),
-  /** Task suggestions: the suggested tasks to create (default all). */
-  selectedClientKeys: z.array(z.string().trim().min(1).max(120)).min(1).max(50).optional(),
-  /** Checkbox confirmations: the ticked options. */
-  selectedOptionIds: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
-  /** Questions. */
-  answers: z.array(askUserQuestionsAnswerSchema).max(64).optional(),
-  summaryMarkdown: respondIssueThreadInteractionSchema.shape.summaryMarkdown,
-  /** Item verdicts. */
-  verdicts: z.array(z.object({
-    id: z.string().trim().min(1).max(120), verdict: requestItemVerdictValueSchema, reason: z.string().trim().max(4000).nullable().optional(),
-  })).min(1).max(100).optional(),
-  /** Decision cards: the chosen option and its input values. */
-  optionId: z.string().trim().min(1).max(120).optional(),
-  inputs: z.record(z.string(), z.string()).optional(),
-}).strict();
-export type GovernanceOwnerDecisionAnswer = z.infer<typeof governanceOwnerDecisionAnswerSchema>;
-
-export const governanceOwnerDecisionEscalateSchema = z.object({ reason: z.string().trim().min(1).max(2000) }).strict();
+export { governanceOwnerDecisionAnswerSchema, governanceOwnerDecisionEscalateSchema } from "./owner-decision-schemas.js";
+export type { GovernanceOwnerDecisionAnswer };
 
 type ResolvedWakeup = (input: {
   issue: { id: string; companyId: string; assigneeAgentId: string | null; status: string };
