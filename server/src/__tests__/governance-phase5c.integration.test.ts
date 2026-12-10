@@ -691,7 +691,7 @@ describe("governance phase 5C: organizational history, before/after measurement 
         expect(["agent_set_skills", "agent_soft_retire", "routine_set_schedule", "issue_transfer"]).toContain(row.via.action);
     }
     expect(first.unsupported.map(row => row.key)).toEqual(expect.arrayContaining(["budget_raise", "permission_or_grant_change",
-      "agent_termination_or_deletion", "adapter_harness_environment_connection_change", "router_pool_change", "agent_merge",
+      "agent_termination_without_deletion", "adapter_harness_environment_connection_change", "router_pool_change", "agent_merge",
       "auto_apply_structural_change"]));
     expect(first.thresholds).toHaveProperty("unused_worker");
     // Reading recommendations changes nothing.
