@@ -1417,11 +1417,11 @@ describe("openapi routes", () => {
     const serialized = JSON.stringify(body);
     for (const action of ["cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
       "agent_soft_retire", "agent_reinstate", "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote",
-      "agent_set_model", "agent_set_skills", "worker_hire"]) {
+      "agent_set_model", "agent_set_skills", "worker_hire", "agent_delete"]) {
       expect(serialized).toContain(action);
       expect(submit.summary + submit.description).toContain(action === "cancel_provider_recovery" ? "provider recovery" : action);
     }
-    expect(body.oneOf ?? body.anyOf).toHaveLength(14);
+    expect(body.oneOf ?? body.anyOf).toHaveLength(15);
     // Lessons: agents record and read through agent-lessons; the owner routes stay behind a Board session.
     expect(spec.paths[`${base}/agent-lessons`].post["x-paperclip-authorization"]).toEqual({ actor: "agent", heartbeatBound: true });
     expect(spec.paths[`${base}/lessons/{lessonId}/supersede`].post["x-paperclip-authorization"])

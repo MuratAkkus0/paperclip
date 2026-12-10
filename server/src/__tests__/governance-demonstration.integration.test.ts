@@ -247,19 +247,10 @@ describe("governance demonstration", () => {
   it("3. denied unauthorized operations: a proposer cannot approve, apply or change policy, a protected agent cannot be retired; refusals are audited", async () => {
     const f = await company("Demo: denied operations");
     const { manager, worker } = await team(f, { current: "gpt-5.6-terra" });
-    await f.setPolicy({ experiments: { allowedModels: [{ adapterType: "codex_local", model: "gpt-6-sol" }], allowedSkillKeys: [] },
-      protectedAgentIds: [worker.id] });
-    const managerApi = await f.agentApi(manager.id);
-    const submitted = await expectStatus(managerApi.post(`${f.base}/agent-requests`).send({
-      action: "agent_set_model", targetAgentId: worker.id, harness: "codex_local", model: "gpt-6-sol", expectedModel: "gpt-5.6-terra",
-      expectedConfigurationRevision: agentConfigurationRevision(await agentRow(worker.id)), reason: "Try the newer model.",
-      idempotencyKey: randomUUID(),
-    }), 409);
-    // The protected worker is refused for model changes too (deny by default).
-    expect(submitted.details).toMatchObject({ code: "governance_agent_change_protected" });
-
-    // Unprotect it, propose again, then try to approve and apply as the proposer and as the subject agent.
+    // protectedAgentIds guards soft retirement only; model changes follow their own rules (docs/api/governance.md).
     await f.setPolicy({ experiments: { allowedModels: [{ adapterType: "codex_local", model: "gpt-6-sol" }], allowedSkillKeys: [] } });
+    const managerApi = await f.agentApi(manager.id);
+    // Propose a model change, then try to approve and apply as the proposer and as the subject agent.
     const proposal = await expectStatus(managerApi.post(`${f.base}/agent-requests`).send({
       action: "agent_set_model", targetAgentId: worker.id, harness: "codex_local", model: "gpt-6-sol", expectedModel: "gpt-5.6-terra",
       expectedConfigurationRevision: agentConfigurationRevision(await agentRow(worker.id)), reason: "Try the newer model.",
@@ -318,8 +309,6 @@ describe("governance demonstration", () => {
       .map(({ actorType, actorId, entityType, entityId, details }) => ({ actorType, actorId, entityType, entityId, details }));
     const request = { entityType: "governance_request", entityId: proposal.id };
     expect(denied).toMatchObject([
-      { actorType: "agent", actorId: manager.id, entityType: "company", entityId: f.companyId,
-        details: { attempt: "request_submit", status: 409, code: "governance_agent_change_protected" } },
       { actorType: "agent", actorId: manager.id, ...request, details: { attempt: "request_apply", status: 403 } },
       { actorType: "agent", actorId: worker.id, ...request, details: { attempt: "request_apply", status: 403 } },
       { actorType: "user", actorId: f.owner, ...request, details: { attempt: "request_apply", status: 409 } },
