@@ -149,7 +149,7 @@ jobs:
           read -r -a specs <<< "$(node ./scripts/e2e-shard.mjs --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }})"
           pnpm run test:e2e "${specs[@]}"
       - name: Upload Playwright report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: playwright-report-${{ matrix.shard_index }}
