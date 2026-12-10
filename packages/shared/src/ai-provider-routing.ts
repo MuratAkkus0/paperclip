@@ -1,5 +1,31 @@
 import { z } from "zod";
 
+/** Cloud metadata addresses that fall inside the private ranges below. */
+const METADATA_ADDRESSES = new Set(["100.100.100.200", "[fd00:ec2::254]"]);
+
+/**
+ * True for an IP literal in a private network range: RFC 1918 IPv4, the
+ * RFC 6598 shared range used by Tailscale (100.64.0.0/10), or an IPv6 unique
+ * local address (fc00::/7). Hostnames are never accepted. Link-local ranges
+ * (169.254.0.0/16, fe80::/10) and known cloud metadata addresses stay
+ * excluded. Expects `URL.hostname`, which is already canonical (IPv4 in
+ * dotted-decimal form, IPv6 lowercased and in brackets).
+ */
+function isPrivateNetworkAddress(hostname: string): boolean {
+  if (METADATA_ADDRESSES.has(hostname)) return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (ipv4) {
+    const [a, b] = ipv4.slice(1, 3).map(Number) as [number, number];
+    return (
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return /^\[f[cd][0-9a-f]{0,2}:[0-9a-f:]*\]$/i.test(hostname);
+}
+
 /** Value-free routing stored on the connection, never supplied by an agent binding. */
 export const aiProviderRoutingSchema = z
   .object({
@@ -57,16 +83,24 @@ export const aiProviderRoutingSchema = z
         const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(
           url.hostname,
         );
+        // A local endpoint may also be a model server on the operator's own
+        // private network (LAN, Tailscale, WireGuard), for example when
+        // Paperclip runs on a server and the model runs on a workstation.
+        const privateNetwork =
+          route.kind === "local" && isPrivateNetworkAddress(url.hostname);
         if (
           url.username ||
           url.password ||
           url.search ||
           url.hash ||
-          (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+          (url.protocol !== "https:" &&
+            !(url.protocol === "http:" && (loopback || privateNetwork)))
         )
           throw new Error();
-        if (route.kind === "local" && !loopback)
-          invalid("A local endpoint must use localhost or a loopback address.");
+        if (route.kind === "local" && !loopback && !privateNetwork)
+          invalid(
+            "A local endpoint must use localhost, a loopback address, or a private network address.",
+          );
       } catch {
         invalid(
           "Enter an HTTPS base URL without credentials, query parameters, or a fragment. Local endpoints may use HTTP.",

@@ -22,6 +22,7 @@ import {
   GanttChartSquare,
   LayoutGrid,
   Compass,
+  ShieldCheck,
 } from "lucide-react";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -32,6 +33,7 @@ import { SidebarProjects } from "./SidebarProjects";
 import { SidebarStarredProjects } from "./SidebarStarredProjects.production";
 import { useDialogActions } from "../context/DialogContext";
 import { useCompany } from "../context/CompanyContext";
+import { useGovernanceEnabled } from "./GovernanceSettingsSection";
 import { heartbeatsApi } from "../api/heartbeats";
 import { instanceSettingsApi } from "../api/instanceSettings";
 import { queryKeys } from "../lib/queryKeys";
@@ -51,6 +53,8 @@ export function Sidebar() {
   const [companyOpen, setCompanyOpen] = useState(true);
   const { selectedCompanyId, selectedCompany } = useCompany();
   const inboxBadge = useInboxBadge(selectedCompanyId);
+  // Shown once the owner turns governance on (any mode but Disabled); hidden for callers without governance access.
+  const governanceEnabled = useGovernanceEnabled(selectedCompanyId);
   const { data: experimentalSettings } = useQuery({
     queryKey: queryKeys.instance.experimentalSettings,
     queryFn: () => instanceSettingsApi.getExperimental(),
@@ -152,6 +156,9 @@ export function Sidebar() {
             badgeTone={inboxBadge.failedRuns > 0 ? "danger" : "default"}
             alert={inboxBadge.failedRuns > 0}
           />
+          {governanceEnabled ? (
+            <SidebarNavItem to="/governance" label="AI Governance" icon={ShieldCheck} />
+          ) : null}
           {showDecisions ? (
             <SidebarNavItem
               to="/decisions"

@@ -1,4 +1,7 @@
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
+import { applyGovernanceOwnerDecisionSecurity, registerGovernanceOwnerDecisionPaths } from "./governance-owner-decisions-openapi.js";
+import { governanceAgentCapabilitiesSchema, governanceAgentMetricsQuerySchema, governanceAgentPolicySchema, governanceRequestCheckSchema } from "@paperclipai/shared";
+import { governanceCapabilitiesSchema, governanceExperimentSchema, governanceHealthMetricsSchema, governanceHistoryQuerySchema, governanceHistorySchema, governanceRecommendationsSchema, governanceLessonInputSchema, governanceLessonQuerySchema, governanceLessonRejectSchema, governanceLessonSchema, governanceLessonSupersedeSchema, governanceObjectiveInputSchema, governanceObjectiveSchema, governancePerformanceQuerySchema, governancePerformanceSchema, governanceRequestInputSchema, governanceRequestSchema, governanceModeSchema, governancePolicyPreviewInputSchema, governancePolicyPreviewSchema, governancePolicyRevisionSchema, governancePolicyRevisionHistoryEntrySchema, governanceRecoveryIncidentSchema, governanceRetirementSchema, governanceStarterRoutineInstallSchema, governanceStarterRoutineInstalledSchema, governanceStarterRoutineKeySchema, governanceStarterRoutineSchema, governanceSummaryQuerySchema, governanceSummarySchema, updateGovernancePolicySchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -1925,6 +1928,14 @@ function applyDocumentFixups(document: any): any {
         operation.security = [{[BOARD_SESSION_AUTH_SCHEME]: []}];
         operation["x-paperclip-authorization"] = {actor: "board", sessionBound: true};
       }
+      if (path.startsWith(`${governancePath}/agent-`)) {
+        operation.security = [securityRequirement(AGENT_RUN_AUTH_SCHEME)];
+        operation["x-paperclip-authorization"] = { actor: "agent", heartbeatBound: true };
+      } else if (path === governancePath || path.startsWith(`${governancePath}/`)) {
+        operation.security = [securityRequirement(BOARD_SESSION_AUTH_SCHEME)];
+        operation["x-paperclip-authorization"] = { actor: "board", sessionBound: true, companyOwner: true };
+      }
+      applyGovernanceOwnerDecisionSecurity(operation, method, path, governancePath, { board: securityRequirement(BOARD_SESSION_AUTH_SCHEME), agentRun: securityRequirement(AGENT_RUN_AUTH_SCHEME) });
 
       const key = operationKey(method, path);
       // The setup token is only ever valid or not (401); it has no permissions to be refused.
@@ -14515,6 +14526,236 @@ for (const [method, path, body] of experimentalApiPaths) {
 // ─── Spec builder ─────────────────────────────────────────────────────────────
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const governancePath = "/api/companies/{companyId}/governance";
+const governanceParams = z.object({ companyId: z.string().uuid() });
+for (const [suffix, summary, result] of [
+  ["", "Get the current company governance policy", governancePolicyRevisionSchema],
+  ["/revisions", "List recent governance policy revisions with field-level changes from the previous revision", z.array(governancePolicyRevisionHistoryEntrySchema)],
+  ["/recovery", "List visible native provider recovery incidents", z.array(governanceRecoveryIncidentSchema)],
+] as const) {
+  registry.registerPath({ method: "get", path: governancePath + suffix, tags: ["companies"],
+    summary, description: "Requires an authenticated company owner session.", request: { params: governanceParams },
+    responses: { 200: r.ok(result), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+}
+registry.registerPath({ method: "patch", path: governancePath, tags: ["companies"],
+  summary: "Save a governance policy revision", description: "Requires an authenticated company owner session and the current revision.",
+  request: { params: governanceParams, body: jsonBody(updateGovernancePolicySchema) },
+  responses: { 200: r.ok(governancePolicyRevisionSchema), 400: r.badRequest, 401: r.unauthorized,
+    403: r.forbidden, 409: r.conflict, 422: r.unprocessable } });
+registry.registerPath({ method: "post", path: governancePath + "/policy/preview", tags: ["companies"],
+  summary: "Preview a governance policy change without saving it",
+  description: "Requires an authenticated company owner session. Read-only dry run of the policy save: validation issues, field changes, "
+    + "mode and emergency stop effects, automatic apply and catalog changes, and the open requests, experiments and pending governed hires "
+    + "the save would close, re-file or withdraw. Writes nothing.",
+  request: { params: governanceParams, body: jsonBody(governancePolicyPreviewInputSchema) },
+  responses: { 200: r.ok(governancePolicyPreviewSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound } });
+registry.registerPath({ method: "post", path: governancePath + "/recovery/{actionId}/cancel", tags: ["companies"],
+  summary: "Cancel pending automatic provider recovery", description: "Requires an authenticated company owner session and access to the affected task.",
+  request: { params: governanceParams.extend({ actionId: z.string().uuid() }) },
+  responses: { 204: { description: "Automatic provider recovery cancelled" }, 400: r.badRequest,
+    401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+registry.registerPath({ method: "get", path: governancePath + "/agent-policy", tags: ["companies"],
+  summary: "Read the caller-visible effective governance policy for the active agent run",
+  description: "Requires an authenticated agent run token for this company; 403 while governance is disabled. Returns the mode, emergency stop, "
+    + "each request kind with its availability for the caller and proposer scope, pre-authorized kinds in effect, the caller's remaining daily "
+    + "proposals, the owner catalog models for the caller's adapter type and the catalog skill keys, hire caps when hiring is enabled, and the "
+    + "Policy autonomy recovery bounds. Never other agents' data, the protected-agent list or secrets.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(governanceAgentPolicySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/agent-capabilities", tags: ["companies"],
+  summary: "Read the calling agent's own governance capability row and those of agents below it in the reportsTo chain",
+  description: "Requires an authenticated agent run token for this company; 403 while governance is disabled. Assignment counts follow the caller's "
+    + "native task read rules. Never returns adapter or runtime configuration.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(governanceAgentCapabilitiesSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/agent-metrics", tags: ["companies"],
+  summary: "Read the calling agent's own performance cohorts",
+  description: "Requires an authenticated agent run token for this company; 403 while governance is disabled. Only the caller's runs; task-derived "
+    + "metrics use only tasks the caller may read natively.",
+  request: { params: governanceParams, query: governanceAgentMetricsQuerySchema },
+  responses: { 200: r.ok(governancePerformanceSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/agent-requests/check", tags: ["companies"],
+  summary: "Dry-run a governance proposal: the exact submit admission without writing anything",
+  description: "Same body and the same validation as POST …/agent-requests (policy and mode, live run, idempotency, proposer scope, kind target, "
+    + "catalog, duplicates, daily cap, automatic-apply eligibility), evaluated in a transaction that is always rolled back: nothing is written, "
+    + "audited or published. Returns outcome allowed (would apply automatically), requires_human_approval, requires_verification, denied, disabled "
+    + "or unsupported (action is not a governance kind), the reasons, and submitStatus (what a submit would return now). Not a grant.",
+  request: { params: governanceParams, body: jsonBody(governanceRequestInputSchema) },
+  responses: { 200: r.ok(governanceRequestCheckSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+
+for (const [suffix, description, item] of [
+  ["agent-recovery", "List provider-recovery incidents for tasks assigned to the calling agent.", governanceRecoveryIncidentSchema],
+  ["agent-requests", "Read governance requests submitted by this active agent run's agent.", governanceRequestSchema],
+  ["requests", "List visible governance requests for a company owner.", governanceRequestSchema],
+] as const) {
+  registry.registerPath({ method: "get", path: `${governancePath}/${suffix}`, tags: ["companies"], summary: description,
+    request: { params: governanceParams }, responses: { 200: r.ok(z.array(item)), 403: r.forbidden } });
+}
+registry.registerPath({ method: "post", path: governancePath + "/agent-requests", tags: ["companies"],
+  summary: "Submit an exact governance proposal, applied under the owner's policy or decided in the owner's name: cancel provider recovery, pause, resume or reschedule a routine, transfer a task, soft-retire or reinstate an agent, start, roll back or keep a controlled experiment, promote a verified lesson, change an agent's model or skills, hire one bounded worker, or delete an agent for good",
+  description: "Discriminated on action: cancel_provider_recovery, routine_pause, routine_resume, routine_set_schedule, issue_transfer, agent_soft_retire, agent_reinstate, experiment_start, experiment_rollback, experiment_keep, lesson_promote, agent_set_model, agent_set_skills, worker_hire, agent_delete. "
+    + "agent_delete terminates and permanently deletes any agent of the company (targetAgentId, expectedLifecycleVersion, reason); it is never applied automatically and is decided by the decider agent when governance requests are delegated. "
+    + "Routine kinds are limited to routines assigned to the calling agent and bind to the routine's latestRevisionId. "
+    + "issue_transfer moves a task the agent is assigned to or created to another invokable agent and is refused while the task has an active run. "
+    + "agent_soft_retire closes new assignments to the calling agent or an agent it manages and pauses its active routines; open tasks stay with it to finish. "
+    + "agent_reinstate reopens assignments and resumes routines nobody changed since. Neither changes the agent's status. "
+    + "experiment_start proposes a time-sliced experiment on the calling agent or an agent it manages that changes only the configured model and/or desired skills "
+    + "within the owner's experiment catalog; experiment_rollback restores only the changed keys; experiment_keep closes an experiment the evaluator recommends keeping. "
+    + "lesson_promote publishes one verified lesson the calling agent can fully read into the shared governance-lessons company skill as a new native version. "
+    + "agent_set_model changes only the configured model of the calling agent or an agent reporting directly to it, within its harness, to an owner-catalog model the native adapter list offers; "
+    + "agent_set_skills sets its complete desired company skill set to owner-catalog keys. Both bind the agent's native configurationRevision and record a native config revision (source governance:request:<id>) that native rollback can undo. "
+    + "worker_hire proposes one worker reporting to the calling agent or its manager chain within the owner's hire caps (positive budget, adapter, role, model and skills catalog); "
+    + "apply creates it through the native hire as pending_approval with canCreateAgents false and no timer heartbeat, plus a native hire_agent approval that remains the activation gate. "
+    + "The company owner approves the native request_board_approval and then applies. In Policy autonomy an owner may allow routine_pause and experiment_rollback to apply automatically; "
+    + "soft retirement, experiment_start, experiment_keep, lesson_promote, agent_set_model, agent_set_skills and worker_hire always need approval.",
+  request: { params: governanceParams, body: jsonBody(governanceRequestInputSchema) },
+  responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+registry.registerPath({ method: "post", path: governancePath + "/requests/{requestId}/apply", tags: ["companies"],
+  summary: "Apply a current governance request approved by the authenticated company owner",
+  request: { params: governanceParams.extend({ requestId: z.string().uuid() }) },
+  responses: { 200: r.ok(governanceRequestSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+
+registry.registerPath({ method: "get", path: governancePath + "/objectives", tags: ["companies"],
+  summary: "List company objective planning settings and decisions",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.array(governanceObjectiveSchema)), 403: r.forbidden } });
+registry.registerPath({ method: "patch", path: governancePath + "/objectives/{goalId}", tags: ["companies"],
+  summary: "Configure bounded planning for a native goal",
+  request: { params: governanceParams.extend({ goalId: z.string().uuid() }), body: jsonBody(governanceObjectiveInputSchema) },
+  responses: { 200: r.ok(governanceObjectiveSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+
+registry.registerPath({ method: "get", path: governancePath + "/capabilities", tags: ["companies"],
+  summary: "List read-only agent capabilities, 30-day outcomes, cost completeness and timer heartbeat risk",
+  description: "Requires an authenticated company owner session while governance is enabled. Never returns adapter or runtime configuration.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(governanceCapabilitiesSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/performance", tags: ["companies"],
+  summary: "Read the governance performance registry by agent, configuration revision, model and work class",
+  description: "Requires an authenticated company owner session while governance is enabled. Read-only owner report built from native records. "
+    + "Rates carry Wilson 95% intervals; small cohorts are flagged insufficient_sample; unknown cost is null.",
+  request: { params: governanceParams, query: governancePerformanceQuerySchema },
+  responses: { 200: r.ok(governancePerformanceSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/retirements", tags: ["companies"],
+  summary: "List governed agent soft retirements with open work counts",
+  description: "Requires an authenticated company owner session while governance is enabled. Reconciles the derived retired state on read; never changes agents.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.array(governanceRetirementSchema)), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/retirements/{retirementId}/reinstate", tags: ["companies"],
+  summary: "Reinstate one open soft retirement directly as the company owner",
+  description: "Requires an authenticated company owner session; allowed in every governance mode. Reopens new assignments, restores only "
+    + "routines nobody changed since the retirement (schedules recomputed from now) and closes pending agent_reinstate requests for it. "
+    + "Never changes agents.status or lifecycle state.",
+  request: { params: governanceParams.extend({ retirementId: z.string().uuid() }) },
+  responses: { 200: r.ok(z.object({
+    agentId: z.string().uuid(), retirementId: z.string().uuid(),
+    routinesRestored: z.array(z.object({ routineId: z.string().uuid(), preRevisionId: z.string(), postRevisionId: z.string().nullable(),
+      triggersRecomputed: z.number().int() })),
+    routinesSkipped: z.array(z.object({ routineId: z.string().uuid(), reason: z.string() })),
+  })), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+registry.registerPath({ method: "get", path: governancePath + "/experiments", tags: ["companies"],
+  summary: "List governed controlled experiments with their deterministic evaluation",
+  description: "Requires an authenticated company owner session while governance is enabled. Evaluations carry sample sizes, Wilson intervals "
+    + "and a not-conclusive flag; unknown cost is null.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.array(governanceExperimentSchema)), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/experiments/{experimentId}/stop", tags: ["companies"],
+  summary: "Stop one governed experiment as the company owner",
+  description: "Requires an authenticated company owner session while governance is enabled. Records the experiment as stopped, closes its "
+    + "pending start or keep requests and files a rollback request for a live candidate, which the owner applies (or which applies "
+    + "automatically when pre-authorized in Policy autonomy).",
+  request: { params: governanceParams.extend({ experimentId: z.string().uuid() }) },
+  responses: { 200: r.ok(z.object({ experiment: governanceExperimentSchema, rollbackRequestId: z.string().uuid().nullable() })),
+    400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict } });
+registry.registerPath({ method: "get", path: governancePath + "/lessons", tags: ["companies"],
+  summary: "List governance lessons with their deterministic verification and confidence",
+  description: "Requires an authenticated company owner session while governance is enabled. Lessons whose evidence tasks the caller "
+    + "cannot read are hidden. Confidence is a server-computed heuristic score with its basis; null until verified.",
+  request: { params: governanceParams, query: governanceLessonQuerySchema },
+  responses: { 200: r.ok(z.array(governanceLessonSchema)), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/lessons", tags: ["companies"],
+  summary: "Record a lesson as the company owner; the server redacts secrets and verifies its evidence",
+  description: "Requires an authenticated company owner session while governance is enabled and the emergency stop is off. Evidence must "
+    + "resolve to tasks the owner can read; the lesson is verified when it spans at least 2 tasks with an independent signal, otherwise it stays a candidate.",
+  request: { params: governanceParams, body: jsonBody(governanceLessonInputSchema) },
+  responses: { 201: r.ok(governanceLessonSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 409: r.conflict,
+    422: r.unprocessable } });
+for (const [suffix, summary, body, status] of [
+  ["verify", "Re-run the deterministic verification of a candidate or verified lesson", null, 200],
+  ["reject", "Reject a candidate or verified lesson", governanceLessonRejectSchema, 200],
+] as const) {
+  registry.registerPath({ method: "post", path: `${governancePath}/lessons/{lessonId}/${suffix}`, tags: ["companies"], summary,
+    description: "Requires an authenticated company owner session while governance is enabled. A failed verification is recorded and returned as 422.",
+    request: { params: governanceParams.extend({ lessonId: z.string().uuid() }), ...(body ? { body: jsonBody(body) } : {}) },
+    responses: { [status]: r.ok(governanceLessonSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound,
+      409: r.conflict, 422: r.unprocessable } });
+}
+registry.registerPath({ method: "post", path: governancePath + "/lessons/{lessonId}/supersede", tags: ["companies"],
+  summary: "Correct a lesson: record a replacement that supersedes it, with a human-visible note",
+  description: "Requires an authenticated company owner session while governance is enabled. A promoted lesson is removed from the shared "
+    + "lessons skill in the same transaction (a new native skill version); the replacement needs its own verification and promotion.",
+  request: { params: governanceParams.extend({ lessonId: z.string().uuid() }), body: jsonBody(governanceLessonSupersedeSchema) },
+  responses: { 201: r.ok(z.object({ superseded: governanceLessonSchema, replacement: governanceLessonSchema,
+    skill: z.record(z.string(), z.unknown()).nullable() })), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound,
+    409: r.conflict, 422: r.unprocessable } });
+registry.registerPath({ method: "get", path: governancePath + "/agent-lessons", tags: ["companies"],
+  summary: "List governance lessons the calling agent run can read",
+  description: "Requires an authenticated agent run token for this company while governance is enabled. Lesson text is untrusted reference data.",
+  request: { params: governanceParams, query: governanceLessonQuerySchema },
+  responses: { 200: r.ok(z.array(governanceLessonSchema)), 400: r.badRequest, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/agent-lessons", tags: ["companies"],
+  summary: "Record a lesson drafted by the calling agent run; the server redacts secrets, verifies evidence and computes confidence",
+  description: "Requires an authenticated agent run token for this company while governance is enabled. Promotion is a separate "
+    + "lesson_promote proposal that needs Board approval.",
+  request: { params: governanceParams, body: jsonBody(governanceLessonInputSchema) },
+  responses: { 201: r.ok(governanceLessonSchema), 400: r.badRequest, 403: r.forbidden, 409: r.conflict, 422: r.unprocessable } });
+registry.registerPath({ method: "get", path: governancePath + "/summary", tags: ["companies"],
+  summary: "Read the deterministic owner summary for a period of at most 31 days",
+  description: "Requires an authenticated company owner session while governance is enabled. Defaults to the last 7 days.",
+  request: { params: governanceParams, query: governanceSummaryQuerySchema },
+  responses: { 200: r.ok(governanceSummarySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/health", tags: ["companies"],
+  summary: "Read deterministic governance health metrics for a period of at most 31 days",
+  description: "Requires an authenticated company owner session while governance is enabled (403 while disabled, for agents and "
+    + "for other companies). Read-only. Defaults to the last 7 days. Backlog of the objectives, experiments, notifications and "
+    + "provider recovery queues with the last successful worker pass when recorded, provider recovery latency (incident open to "
+    + "automatic Retry request, nearest-rank p50/p90) and failures by reason, duplicate suppression counts, governance.request_denied "
+    + "counts by reason, approval delays (filed, decided, applied) and experiment outcomes. Values that are not recorded are null. "
+    + "Task-bound rows follow native issue read access.",
+  request: { params: governanceParams, query: governanceSummaryQuerySchema },
+  responses: { 200: r.ok(governanceHealthMetricsSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/history", tags: ["companies"],
+  summary: "Read organizational history: applied and invalidated governance requests with measured before/after results",
+  description: "Requires an authenticated company owner session while governance is enabled. Read-only. Period of at most 31 days "
+    + "(default the last 7), newest first with cursor pagination. Joins governance requests with relevant native activity. Applied "
+    + "structural changes carry a before/after measurement from the performance registry: equal windows split at the native change point, "
+    + "sample sizes and Wilson intervals, insufficient_sample below the minimum, no cost delta when either side's cost is incomplete, and "
+    + "a confounded flag. Entries referencing tasks the caller cannot read are redacted. Searchable audit log: optional filters "
+    + "actorType (user, agent, system, plugin; plugin rows are activity only), actorId, action (exact kind or activity action), "
+    + "entityType, entityId, agentId, outcome (applied, invalidated, denied; denied lists governance.request_denied rows) and q "
+    + "(case-insensitive substring of the action/kind, state and the reason/summary text as displayed, at most 100 characters), "
+    + "combined with AND before pagination. Filters never match withheld data, and rows matching only on withheld data never "
+    + "affect the page size or nextCursor.",
+  request: { params: governanceParams, query: governanceHistoryQuerySchema },
+  responses: { 200: r.ok(governanceHistorySchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/recommendations", tags: ["companies"],
+  summary: "Read deterministic, read-only organizational evolution recommendations with evidence and sample sizes",
+  description: "Requires an authenticated company owner session while governance is enabled. Never acts: each recommendation names an "
+    + "existing approval-gated governance request kind, a native Board-only control, or proposal text only. Lists unsupported changes.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(governanceRecommendationsSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "get", path: governancePath + "/starter-routines", tags: ["companies"],
+  summary: "List governance starter routine templates and their installed state",
+  description: "Requires an authenticated company owner session.",
+  request: { params: governanceParams },
+  responses: { 200: r.ok(z.array(governanceStarterRoutineSchema)), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden } });
+registry.registerPath({ method: "post", path: governancePath + "/starter-routines/{templateKey}", tags: ["companies"],
+  summary: "Install a starter routine template as a paused routine with a disabled schedule",
+  description: "Requires an authenticated company owner session. Never enables the routine or its trigger.",
+  request: { params: governanceParams.extend({ templateKey: governanceStarterRoutineKeySchema }), body: jsonBody(governanceStarterRoutineInstallSchema) },
+  responses: { 201: r.ok(governanceStarterRoutineInstalledSchema), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden,
+    404: r.notFound, 409: r.conflict, 422: r.unprocessable } });
+registerGovernanceOwnerDecisionPaths(registry, governancePath, r, jsonBody);
+
 export function buildOpenApiDocument(): any {
   return applyPluginSettingsVisibility(applyDocumentFixups({
     openapi: "3.0.0",

@@ -21,6 +21,7 @@ import {
   type IssueScope,
 } from "@paperclipai/shared";
 import { badRequest, conflict, unprocessable } from "../errors.js";
+import { assertAgentAcceptsNewAssignment } from "./agent-assignability.js";
 import {
   createActivityDetailsRedactor,
   logActivity,
@@ -337,6 +338,8 @@ export async function createBatchIssuesPlan(
         assigneeAgentId: task.assigneeAgentId,
         for: task.for,
       });
+      // Fork governance: a retiring agent accepts no new assignment.
+      if (assigneeAgentId) await assertAgentAcceptsNewAssignment(tx, companyId, assigneeAgentId);
 
       resolvedTaskConfigs.push({
         projectId: taskProjectId,

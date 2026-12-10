@@ -2,7 +2,7 @@ import * as pullRequestMerge from "../github-pull-request-merge.js";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { activityLog, agentWakeupRequests, agents, companies, companyMemberships, completionContracts, createDb, heartbeatRuns, issueThreadInteractions, issueWorkProducts, issues, statusDecisions } from "@paperclipai/db";
+import { activityLog, agentWakeupRequests, agents, companies, companyMemberships, completionContracts, createDb, governanceAgentRetirements, governancePolicyRevisions, heartbeatRuns, issueThreadInteractions, issueWorkProducts, issues, statusDecisions } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { completionReviewStageEntry } from "../issue-execution-policy.js";
 import { nativeCompletionFeedback } from "./native-completion-feedback.js";
@@ -159,6 +159,21 @@ describe.skipIf(!support.supported)("native completion with a configured review 
         assigneeAgentId: { from: r.agentId, to: r.reviewerAgentId },
       },
     });
+  });
+
+  it("hands the configured review stage to a retiring reviewer, which continues existing work (fork governance)", async () => {
+    const r = await finishVerifiedDone({ stage: "agent", beforeFinish: async (runId) => {
+      const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+      const [reviewer] = await db.select().from(agents).where(eq(agents.name, "Reviewer"))
+        .then(rows => rows.filter(row => row.companyId === run!.companyId));
+      await db.insert(governancePolicyRevisions).values({ companyId: run!.companyId, revision: 1, authorizedBy: "owner",
+        policy: { schemaVersion: 1, mode: "approval", emergencyStop: false } as never });
+      await db.insert(governanceAgentRetirements).values({ companyId: run!.companyId, agentId: reviewer!.id,
+        appliedByUserId: "owner", reason: "Role ends." });
+    } });
+    expect(r.task).toMatchObject({ status: "in_review", assigneeAgentId: r.reviewerAgentId, assigneeUserId: null });
+    expect(r.wakes.filter(wake => wake.reason === "execution_review_requested"))
+      .toEqual([expect.objectContaining({ agentId: r.reviewerAgentId })]);
   });
 
   it("keeps the task open when the policy refuses Done for a live review cycle", async () => {

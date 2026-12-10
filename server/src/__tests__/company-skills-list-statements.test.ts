@@ -36,7 +36,9 @@ describeEmbeddedPostgres("GET /api/companies/:companyId/skills statements per re
       expect(second.body).toEqual(first.body);
       expect(after.transactions - before.transactions).toBe(0);
       expect(log.filter((entry) => /pg_advisory/.test(entry.sql))).toEqual([]);
-      expect(after.statements - before.statements).toBeLessThanOrEqual(48);
+      // Upstream bound 48 plus 3 for the fork's one extra bundled skill (skills/paperclip-governance): the list reads
+      // each bundled skill's sources, about 3 statements per skill.
+      expect(after.statements - before.statements).toBeLessThanOrEqual(51);
       expect(await bundledFolders(company.companyId)).toEqual(foldersAfterFirst);
     } finally {
       statements.uninstall();

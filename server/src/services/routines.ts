@@ -77,7 +77,7 @@ import { getTelemetryClient } from "../telemetry.js";
 import { withTelemetryCompany } from "../telemetry-company-scope.js";
 import { getConfiguredSecretProvider } from "../secrets/configured-provider.js";
 import { issueService } from "./issues.js";
-import { assertAssignableAgent } from "./agent-assignability.js";
+import { agentAssignmentsClosed, assertAssignableAgent } from "./agent-assignability.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 import { secretService } from "./secrets.js";
 import { getSecretProvider } from "../secrets/provider-registry.js";
@@ -306,6 +306,7 @@ function nextResultText(status: string, issueId?: string | null) {
   if (status === "issue_created" && issueId) return `Created execution issue ${issueId}`;
   if (status === "coalesced") return "Coalesced into an existing live execution issue";
   if (status === "skipped_paused") return "Skipped because the project is paused";
+  if (status === "skipped_assignments_closed") return "Skipped because the assignee is retiring (new assignments closed)";
   if (status === "skipped") return "Skipped because a live execution issue already exists";
   if (status === "completed") return "Execution issue completed";
   if (status === "failed") return "Execution failed";
@@ -1564,7 +1565,9 @@ export function routineService(
           ? "skipped_paused"
           : input.reason === "no_external_activity"
             ? "skipped_no_activity"
-            : "skipped_worktree_execution_cutoff",
+            : input.reason === "assignments_closed"
+              ? "skipped_assignments_closed"
+              : "skipped_worktree_execution_cutoff",
         nextRunAt: input.nextRunAt,
       }, txDb);
       return createdRun;
@@ -2582,7 +2585,11 @@ export function routineService(
       if (patch.projectId !== undefined) await assertProject(existing.companyId, nextProjectId);
       if (patch.folderId !== undefined) await assertRoutineFolder(existing.companyId, nextFolderId);
       if (patch.assigneeAgentId !== undefined || patch.status === "active") {
-        await assertAssignableAgent(db, existing.companyId, nextAssigneeAgentId, { kind: "routine" });
+        // A retiring agent keeps edits to routines it already runs; activation stays strict (fork governance).
+        await assertAssignableAgent(db, existing.companyId, nextAssigneeAgentId, {
+          kind: "routine",
+          currentAssigneeAgentId: patch.status === "active" ? null : existing.assigneeAgentId,
+        });
       }
       if (patch.goalId) await assertGoal(existing.companyId, patch.goalId);
       if (patch.parentIssueId) await assertParentIssue(existing.companyId, patch.parentIssueId);
@@ -3411,12 +3418,18 @@ export function routineService(
       const { routine, trigger, hmacReplayKey, deliveryKey, payload, createdByRunId } = accepted;
 
       const eligibility = await getAutomaticRoutineDispatchEligibility(routine);
-      if (!eligibility.eligible) {
+      // Fork governance (soft retirement): an automatic firing for a retiring
+      // assignee is recorded as a suppressed run instead of failing after the
+      // delivery was already recorded as received. Disabled governance: false.
+      const assignmentsClosed = eligibility.eligible && routine.assigneeAgentId
+        ? await agentAssignmentsClosed(db, routine.companyId, routine.assigneeAgentId) : false;
+      if (!eligibility.eligible || assignmentsClosed) {
         return recordSuppressedAutomaticRun({
           routine,
           trigger,
           source: "webhook",
-          reason: "worktree_execution_cutoff",
+          reason: assignmentsClosed ? "assignments_closed" : "worktree_execution_cutoff",
+          ...(assignmentsClosed ? { details: { assigneeAgentId: routine.assigneeAgentId } } : {}),
           idempotencyKey: deliveryKey,
           createdByRunId,
           routineIdempotency: input.idempotencyScope === "routine",
@@ -3586,11 +3599,16 @@ export function routineService(
         const projectPaused = !!(row.routine.projectId && row.projectPausedAt);
         const automaticEligibility = await getAutomaticRoutineDispatchEligibility(row.routine, worktreeActivation);
         const worktreeSuppressed = !automaticEligibility.eligible;
+        // Fork governance (soft retirement): a retiring assignee cannot take the
+        // firing. Claim and advance the tick like the native suppressions so the
+        // firing is recorded once, never replayed, and the rest of the tick runs.
+        const assignmentsClosed = !projectPaused && !worktreeSuppressed && row.routine.assigneeAgentId
+          ? await agentAssignmentsClosed(db, row.routine.companyId, row.routine.assigneeAgentId) : false;
 
         let runCount = 1;
         let claimedNextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, now);
 
-        if (!projectPaused && !worktreeSuppressed && row.routine.catchUpPolicy === "enqueue_missed_with_cap") {
+        if (!projectPaused && !worktreeSuppressed && !assignmentsClosed && row.routine.catchUpPolicy === "enqueue_missed_with_cap") {
           if (isSubHourlyCronExpression(row.trigger.cronExpression, row.trigger.timezone, now)) {
             claimedNextRunAt = nextCronTickInTimeZone(row.trigger.cronExpression, row.trigger.timezone, now);
           } else {
@@ -3629,6 +3647,18 @@ export function routineService(
             source: "schedule",
             reason: worktreeSuppressed ? "worktree_execution_cutoff" : "paused",
             nextRunAt: claimedNextRunAt,
+          });
+          continue;
+        }
+
+        if (assignmentsClosed) {
+          await recordSuppressedAutomaticRun({
+            routine: row.routine,
+            trigger: row.trigger,
+            source: "schedule",
+            reason: "assignments_closed",
+            nextRunAt: claimedNextRunAt,
+            details: { assigneeAgentId: row.routine.assigneeAgentId },
           });
           continue;
         }

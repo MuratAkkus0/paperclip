@@ -44,6 +44,7 @@ import { ensureChannel, validateWritableKvLabelsOrThrow } from "./headless-chann
 import { issueTreeControlService } from "./issue-tree-control.js";
 import { listIssueDependencyReadinessMap } from "./issues.js";
 import { assertRequiredQualityReviewComplete } from "./required-quality-review.js";
+import { agentAssignmentsClosed, assertAgentAcceptsNewAssignment } from "./agent-assignability.js";
 import {
   validateSchemaBlocks,
 } from "./headless-schemas.js";
@@ -387,6 +388,13 @@ export async function claimTask(
             reason: "assigned_to_other_user",
           });
         }
+        // Fork governance: a retiring agent may finish work it already holds
+        // but must not pick up new, unassigned work through the queue claim.
+        if (actor.agentId) {
+          await assertAgentAcceptsNewAssignment(tx, companyId, actor.agentId, {
+            currentAssigneeAgentId: fresh.assigneeAgentId,
+          });
+        }
         if (!allowedStatuses.includes(fresh.status as ClaimableTaskStatus)) {
           throw conflict("task_not_claimable", {
             code: "task_not_claimable",
@@ -593,6 +601,13 @@ export async function claimTask(
             conditions.push(sql`i.assignee_agent_id IS NULL`);
             conditions.push(sql`i.assignee_user_id IS NULL`);
           }
+        }
+
+        // Fork governance: a retiring agent pops only work it already holds.
+        if (actor.agentId && assigneeMode !== "me" &&
+          await agentAssignmentsClosed(tx, companyId, actor.agentId)) {
+          if (assigneeMode === "unassigned") return null;
+          conditions.push(sql`i.assignee_agent_id = ${actor.agentId}`);
         }
 
         if (allowedStatuses.includes("in_review")) {

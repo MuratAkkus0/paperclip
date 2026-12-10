@@ -202,7 +202,9 @@ describe.skipIf(!support.supported)("Retry workspace continuity after exhausted 
         .where(eq(heartbeatRuns.id, f.source.id));
       // The source settled just now; an operation it started in this server process may still be running.
       if (unsafe === "live_source_operation") {
-        await db.update(heartbeatRuns).set({ finishedAt: new Date() }).where(eq(heartbeatRuns.id, f.source.id));
+        // A few milliseconds back: the Retry request time is read back at millisecond precision, and a stop in the
+        // same millisecond would make the Retry look older than the stop (message_predates_stop).
+        await db.update(heartbeatRuns).set({ finishedAt: new Date(Date.now() - 10) }).where(eq(heartbeatRuns.id, f.source.id));
         await db.insert(workspaceOperations).values({ companyId: f.companyId, executionWorkspaceId: f.workspace.id,
           heartbeatRunId: f.source.id, issueId: f.issueId, phase: "worktree_prepare", status: "running", startedAt: new Date(Date.now() - 1_000) });
       }

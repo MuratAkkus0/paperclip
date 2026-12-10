@@ -2480,6 +2480,11 @@ export async function commitNativeStatusDecision(input: {
       const reviewStage = input.decision.reasonCode === COMPLETION_REVIEW_STAGE_REASON
         ? completionReviewStageEntry(issue, originRun?.agentId ?? "") : null;
       if (reviewStage && reviewStage.kind !== "starts") throw new NativeStatusRaceError();
+      // Fork governance (soft retirement): the stage handoff continues existing
+      // work under the task's own execution policy, so a retiring reviewer may
+      // take it. A blocker handoff below stays a strict new assignment.
+      const reviewStageAgentId = reviewStage?.kind === "starts" && typeof reviewStage.patch.assigneeAgentId === "string"
+        ? reviewStage.patch.assigneeAgentId : null;
       const projected = await issueService(tx as unknown as Db).update(
         input.issueId,
         {
@@ -2493,6 +2498,10 @@ export async function commitNativeStatusDecision(input: {
         },
         tx,
         publications,
+        undefined,
+        reviewStageAgentId
+          ? { assignmentContinuation: { source: "execution_policy", agentId: reviewStageAgentId } }
+          : {},
       );
       if (!projected) throw new NativeStatusRaceError();
       updated = projected;

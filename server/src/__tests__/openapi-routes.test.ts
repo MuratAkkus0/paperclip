@@ -72,6 +72,7 @@ const apiPrefixes: Record<string, string> = {
   "file-resources.ts": "/api",
   "folders.ts": "/api",
   "goals.ts": "/api",
+  "governance.ts": "/api",
   "health.ts": "/api/health",
   "headless-channels-schemas.ts": "/api",
   "headless-identity.ts": "/api",
@@ -1399,6 +1400,41 @@ describe("openapi routes", () => {
     ]));
     expect(operation.responses["413"]).toBeDefined();
     expect(operation.description).toContain("save_api_response");
+  });
+
+  it("describes governance proposals as agent-run tools and keeps owner apply behind a Board session", () => {
+    const { spec } = loadSpecRoutes();
+    const base = "/api/companies/{companyId}/governance";
+    expect(spec.paths[`${base}/agent-requests`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "agent", heartbeatBound: true });
+    expect(spec.paths[`${base}/requests/{requestId}/apply`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
+    // The proposal body is the discriminated union of every governance kind, so
+    // search_api and call_api discover each one.
+    const submit = spec.paths[`${base}/agent-requests`].post;
+    let body = submit.requestBody.content["application/json"].schema;
+    if (body.$ref) body = spec.components.schemas[body.$ref.split("/").pop()];
+    const serialized = JSON.stringify(body);
+    for (const action of ["cancel_provider_recovery", "routine_pause", "routine_resume", "routine_set_schedule", "issue_transfer",
+      "agent_soft_retire", "agent_reinstate", "experiment_start", "experiment_rollback", "experiment_keep", "lesson_promote",
+      "agent_set_model", "agent_set_skills", "worker_hire", "agent_delete"]) {
+      expect(serialized).toContain(action);
+      expect(submit.summary + submit.description).toContain(action === "cancel_provider_recovery" ? "provider recovery" : action);
+    }
+    expect(body.oneOf ?? body.anyOf).toHaveLength(15);
+    // Lessons: agents record and read through agent-lessons; the owner routes stay behind a Board session.
+    expect(spec.paths[`${base}/agent-lessons`].post["x-paperclip-authorization"]).toEqual({ actor: "agent", heartbeatBound: true });
+    expect(spec.paths[`${base}/lessons/{lessonId}/supersede`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
+    // The policy dry-run preview is an owner route like the policy save.
+    expect(Object.keys(spec.paths[`${base}/policy/preview`])).toEqual(["post"]);
+    expect(spec.paths[`${base}/policy/preview`].post["x-paperclip-authorization"])
+      .toEqual({ actor: "board", sessionBound: true, companyOwner: true });
+    // Phase 5C history and recommendations are read-only owner routes.
+    for (const suffix of ["history", "recommendations"]) {
+      expect(Object.keys(spec.paths[`${base}/${suffix}`])).toEqual(["get"]);
+      expect(spec.paths[`${base}/${suffix}`].get["x-paperclip-authorization"]).toEqual({ actor: "board", sessionBound: true, companyOwner: true });
+    }
   });
 
   it("covers the mounted server routes exactly", () => {

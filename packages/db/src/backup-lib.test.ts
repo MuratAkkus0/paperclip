@@ -175,6 +175,32 @@ describe("runDatabaseBackup", () => {
   );
 
   it(
+    "keeps only the backup just written when maxCount is 1",
+    async () => {
+      const sourceConnectionString = await createTempDatabase();
+      const backupDir = createTempDir("paperclip-db-backup-max-count-");
+      const recent = path.join(backupDir, "paperclip-test-recent.sql.gz");
+      const leftover = path.join(backupDir, "paperclip-test-leftover.sql");
+      fs.writeFileSync(recent, "recent");
+      fs.writeFileSync(leftover, "interrupted run");
+      // A file stamped later than the new backup must not take its place.
+      const later = new Date(Date.now() + 60 * 60 * 1000);
+      fs.utimesSync(leftover, later, later);
+
+      const result = await runDatabaseBackup({
+        connectionString: sourceConnectionString,
+        backupDir,
+        retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 1, maxCount: 1 },
+        filenamePrefix: "paperclip-test",
+      });
+
+      expect(result.prunedCount).toBe(2);
+      expect(fs.readdirSync(backupDir)).toEqual([path.basename(result.backupFile)]);
+    },
+    30_000,
+  );
+
+  it(
     "backs up and restores large table payloads without materializing one giant string",
     async () => {
       const sourceConnectionString = await createTempDatabase();

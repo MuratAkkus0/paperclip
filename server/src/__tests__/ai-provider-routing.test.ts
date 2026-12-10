@@ -50,6 +50,41 @@ describe("provider routing", () => {
       }).success,
     ).toBe(false);
   });
+  it.each([
+    "http://localhost:11434/v1",
+    "http://10.88.0.2:8000/v1",
+    "http://172.16.4.20:1234/v1",
+    "http://192.168.1.50:11434/v1",
+    "http://100.101.102.103:8000/v1",
+    "http://[fd12:3456::1]:8000/v1",
+    "https://10.0.0.5:8443/v1",
+  ])("accepts local endpoint %s on loopback or a private network", (baseUrl) => {
+    expect(
+      aiProviderRoutingSchema.safeParse({ kind: "local", protocol: "chat", baseUrl }).success,
+    ).toBe(true);
+  });
+  it.each([
+    "http://169.254.169.254/v1",
+    "http://[fe80::1]:8000/v1",
+    "http://8.8.8.8/v1",
+    "http://172.32.0.1/v1",
+    "http://100.128.0.1/v1",
+    "http://100.100.100.200/v1",
+    "http://[fd00:ec2::254]/v1",
+    "http://user:pass@10.0.0.5:8000/v1",
+    "http://10.0.0.5:8000/v1?key=x",
+    "http://model-host.lan:8000/v1",
+    "https://models.example.com/v1",
+  ])("rejects local endpoint %s outside loopback and private networks", (baseUrl) => {
+    expect(
+      aiProviderRoutingSchema.safeParse({ kind: "local", protocol: "chat", baseUrl }).success,
+    ).toBe(false);
+  });
+  it("keeps requiring HTTPS for a custom gateway on a private network", () => {
+    expect(
+      aiProviderRoutingSchema.safeParse({ kind: "gateway", protocol: "chat", baseUrl: "http://10.88.0.2:8000/v1" }).success,
+    ).toBe(false);
+  });
   it("requires exactly the selected credential and disallows routed subscriptions", () => {
     const input = {
       provider: "openai",

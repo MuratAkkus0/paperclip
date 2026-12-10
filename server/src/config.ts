@@ -82,6 +82,7 @@ export interface Config extends StorageConfig {
   databaseBackupEnabled: boolean;
   databaseBackupIntervalMinutes: number;
   databaseBackupRetentionDays: number;
+  databaseBackupMaxCount: number | null;
   databaseBackupDir: string;
   gitCacheExpirationEnabled: boolean;
   gitBaseExpirationEnabled: boolean;
@@ -291,6 +292,12 @@ export function loadConfig(override?: PaperclipConfig | null): Config {
       fileDatabaseBackup?.retentionDays ||
       7,
   );
+  const databaseBackupMaxCountRaw =
+    Number(process.env.PAPERCLIP_DB_BACKUP_MAX_COUNT) || fileDatabaseBackup?.maxBackups || 0;
+  const databaseBackupMaxCount =
+    Number.isFinite(databaseBackupMaxCountRaw) && databaseBackupMaxCountRaw >= 1
+      ? Math.trunc(databaseBackupMaxCountRaw)
+      : null;
   const databaseBackupDir = resolveHomeAwarePath(
     process.env.PAPERCLIP_DB_BACKUP_DIR ??
       fileDatabaseBackup?.dir ??
@@ -395,6 +402,7 @@ export function loadConfig(override?: PaperclipConfig | null): Config {
     databaseBackupEnabled,
     databaseBackupIntervalMinutes,
     databaseBackupRetentionDays,
+    databaseBackupMaxCount,
     databaseBackupDir,
     gitCacheExpirationEnabled: process.env.PAPERCLIP_GIT_CACHE_EXPIRATION_ENABLED === "true",
     gitBaseExpirationEnabled: process.env.PAPERCLIP_GIT_BASE_EXPIRATION_ENABLED === "true",

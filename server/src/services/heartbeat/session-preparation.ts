@@ -20,6 +20,7 @@ import {
 import type { HeartbeatWorkspacePreparationInput, prepareHeartbeatWorkspace } from "./workspace-preparation.js";
 import type { prepareHeartbeatTaskContext } from "./task-context.js";
 import { runContentDeleted } from "../tool-access/connections/run-session-reset.js";
+import { buildRunAttributionStamp, stampRunAttributionWhenGoverned } from "../governance/run-attribution.js";
 
 type RunState = ReturnType<typeof createHeartbeatRunState>;
 type WorkspaceInput = HeartbeatWorkspacePreparationInput;
@@ -186,6 +187,9 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
   );
   const configuredModel =
     readConfiguredModelFromAdapterConfig(runtimeConfig);
+  // Governance performance attribution (observability only; skipped while governance is disabled).
+  await stampRunAttributionWhenGoverned(db, agent.companyId, context, buildRunAttributionStamp({ runId: run.id, agentConfigRevisionId: latestAgentConfigRevision?.id,
+    configuredModel, instructionsContentHash: sessionConfigMetadataInput.managedInstructions?.contentHash }));
   if (context.refreshTools === true && agent.adapterType !== "paperclip_runner") {
     const capability = getServerAdapter(agent.adapterType).supportsToolRefreshOnResume;
     const canRefresh = typeof capability === "function" ? capability(runtimeConfig) : capability === true;

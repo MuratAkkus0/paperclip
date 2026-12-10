@@ -9,7 +9,8 @@ import { ensureSkillCacheDirectory, skillRunNeedsFilesSql } from "../skill-versi
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
 
-export const RUNTIME_ASSET_RETENTION_MS = 30 * 24 * 60 * 60_000;
+// Bundles are rebuilt from the database on demand, so a week of disuse is enough.
+export const RUNTIME_ASSET_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const TOUCH_MS = 60 * 60_000;
 const touched = new Map<string, number>();
 const refreshing = new Map<string, Promise<unknown>>();

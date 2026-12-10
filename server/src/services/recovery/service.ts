@@ -27,6 +27,7 @@ import { recoveryRunContextColumn, recoveryRunVersionColumn } from "./run-contex
 import { recoveryRunResultColumn } from "./run-result-read.js";
 import { readLegacyDispositionSource } from "./legacy-disposition-read.js";
 import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
+import { agentAssignmentsClosed } from "../agent-assignability.js";
 import { onboardingFirstTaskAwaitingUserSql } from "./onboarding-first-task-wait.js";
 import { isAiAuthenticationBlocked } from "../ai-auth-failure.js";
 import {
@@ -2540,7 +2541,10 @@ export function recoveryService(
       if (
         !creatorAgent ||
         creatorAgent.companyId !== candidate.companyId ||
-        !(await isAgentInvokable(creatorAgent))
+        !(await isAgentInvokable(creatorAgent)) ||
+        // Fork governance: a retiring creator is still invokable but closed to
+        // new assignments; skip it so one retirement cannot abort the sweep.
+        (await agentAssignmentsClosed(db, candidate.companyId, creatorAgent.id))
       ) {
         skipped += 1;
         continue;

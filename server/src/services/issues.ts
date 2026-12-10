@@ -7,6 +7,7 @@ import { issueDisplayStatusSql } from "./issue-display-status.js";
 import { notifyStrandedAgentStatus, notifyActiveRunSilence } from "./live-run-recovery-notifications.js";
 import { finishedIdleWake } from "./idle-work-proof.js";
 import { notifyDeferredExecutionEligibility } from "./deferred-execution-notifications.js";
+import { notifyGovernanceObjectives } from "./governance/objective-notifications.js";
 import { notifyIssueGraphRecovery } from "./issue-recovery-notifications.js";
 import { notifyRunDispatch } from "./run-dispatch-notifications.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
@@ -246,7 +247,9 @@ import {
 import { getRunLogStore, isRunLogStoreType } from "./run-log-store.js";
 import { recoverSettledNativeRunLog } from "./native-runtime/native-run-log-recovery.js";
 import { getDefaultCompanyGoal } from "./goals.js";
-import { assertAssignableAgent } from "./agent-assignability.js";
+import {
+  agentAssignmentsClosed, assertAssignableAgent, assertExecutionPolicyParticipantsAcceptAssignment,
+} from "./agent-assignability.js";
 import {
   CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
   isExternalChatPresentationContext,
@@ -10480,6 +10483,16 @@ export function issueService(db: Db) {
       companyId: string,
       data: IssueCreateInput,
       dbOrTx: Db | DbTransaction = db,
+      options: {
+        /**
+         * Fork governance (soft retirement), server-internal only: this new
+         * task continues work `agentId` already holds (monitor recovery of the
+         * agent's own task). Only when the assignee is exactly that agent the
+         * retirement check is skipped; every native rule still runs. Not part
+         * of `data`, so no request body can set it.
+         */
+        assignmentContinuation?: { source: "monitor_recovery"; agentId: string };
+      } = {},
     ) => {
       const pluginOrigin = currentPluginInteractionOrigin();
       if (pluginOrigin) data = { ...data, createdByAgentId: pluginOrigin.agentId,
@@ -10545,10 +10558,14 @@ export function issueService(db: Db) {
       if (data.assigneeAgentId) {
         await assertAssignableAgent(db, companyId, data.assigneeAgentId, {
           kind: "work",
+          retirementContinuation: options.assignmentContinuation?.agentId === data.assigneeAgentId,
         });
       }
       if (data.assigneeUserId) {
         await assertAssignableUser(companyId, data.assigneeUserId);
+      }
+      if (issueData.executionPolicy) {
+        await assertExecutionPolicyParticipantsAcceptAssignment(db, companyId, null, issueData.executionPolicy);
       }
       if (
         data.status === "in_progress" &&
@@ -11630,7 +11647,18 @@ export function issueService(db: Db) {
       dbOrTx: any = db,
       postCommitActivityPublications?: ActivityPublication[],
       postCommitActions?: IssuePostCommitAction[],
-      options: { bindRuntimeSharedWorkspace?: boolean } = {},
+      options: {
+        bindRuntimeSharedWorkspace?: boolean;
+        /**
+         * Fork governance (soft retirement), server-internal only: this update
+         * continues existing work by handing the task to `agentId` (an
+         * execution-policy stage handoff or return, or a confirmation return to
+         * the creator). Only when the next assignee is exactly that agent, the
+         * retirement check is skipped; every native assignability rule still
+         * runs. Not part of `data`, so no request body can set it.
+         */
+        assignmentContinuation?: { source: "execution_policy" | "confirmation_return"; agentId: string };
+      } = {},
     ) => {
       const ownedActivityPublications: ActivityPublication[] = [];
       const activityPublications =
@@ -11749,8 +11777,9 @@ export function issueService(db: Db) {
         issueData.assigneeAgentId !== existing.assigneeAgentId
       ) {
         const externalBinding = await dbOrTx
-          .select({ id: chatConversations.id })
+          .select({ id: chatConversations.id, endpointAgentId: chatEndpoints.assignedAgentId })
           .from(chatConversations)
+          .leftJoin(chatEndpoints, eq(chatEndpoints.id, chatConversations.endpointId))
           .where(
             and(
               eq(chatConversations.companyId, existing.companyId),
@@ -11758,8 +11787,28 @@ export function issueService(db: Db) {
             ),
           )
           .limit(1)
-          .then((rows: Array<{ id: string }>) => rows[0] ?? null);
-        if (externalBinding) {
+          .then((rows: Array<{ id: string; endpointAgentId: string | null }>) => rows[0] ?? null);
+        // Fork governance (soft retirement): a channel task that intake created
+        // unassigned for a retiring endpoint agent (recorded by the
+        // `chat.intake_unassigned` activity) may be handed back to that same
+        // endpoint agent after reinstatement. Any other bound task, including
+        // one released natively, keeps the native binding lock.
+        const heldChannelTaskReturn = externalBinding !== null &&
+          !existing.assigneeAgentId && !existing.assigneeUserId &&
+          externalBinding.endpointAgentId !== null &&
+          issueData.assigneeAgentId === externalBinding.endpointAgentId &&
+          await dbOrTx
+            .select({ id: activityLog.id })
+            .from(activityLog)
+            .where(and(
+              eq(activityLog.companyId, existing.companyId),
+              eq(activityLog.entityType, "issue"),
+              eq(activityLog.entityId, existing.id),
+              eq(activityLog.action, "chat.intake_unassigned"),
+            ))
+            .limit(1)
+            .then((rows: Array<{ id: string }>) => rows.length > 0);
+        if (externalBinding && !heldChannelTaskReturn) {
           throw conflict(
             "Agent assignment cannot change while this task is bound to an external channel",
             {
@@ -11893,6 +11942,11 @@ export function issueService(db: Db) {
           });
         }
       }
+      if (issueData.executionPolicy !== undefined) {
+        // A newly named stage participant is new work (fork governance).
+        await assertExecutionPolicyParticipantsAcceptAssignment(
+          dbOrTx, existing.companyId, existing.executionPolicy, issueData.executionPolicy);
+      }
       const shouldValidateNextAssignee =
         Boolean(nextAssigneeAgentId) &&
         (issueData.assigneeAgentId !== undefined ||
@@ -11902,7 +11956,14 @@ export function issueService(db: Db) {
           dbOrTx as Db,
           existing.companyId,
           nextAssigneeAgentId,
-          { kind: "work" },
+          // Held work stays updatable by a retiring agent, and a server-internal
+          // continuation may hand existing work to one (fork governance).
+          {
+            kind: "work",
+            currentAssigneeAgentId: existing.assigneeAgentId,
+            retirementContinuation: Boolean(options.assignmentContinuation) &&
+              options.assignmentContinuation?.agentId === nextAssigneeAgentId,
+          },
         );
       }
       if (issueData.assigneeUserId) {
@@ -12291,6 +12352,12 @@ export function issueService(db: Db) {
               (issueData.status === undefined &&
                 (blockedByIssueIds !== undefined || issueData.unblockDescriptor !== undefined)))) {
           patch.statusVersion = sql`${issues.statusVersion} + 1` as unknown as number;
+        }
+        if (patch.status !== undefined && patch.status !== receiptExisting.status || patch.goalId !== undefined) {
+          const objectives = new Set([receiptExisting.goalId, patch.goalId]);
+          for (const goalId of objectives) {
+            if (goalId) await notifyGovernanceObjectives(tx, receiptExisting.companyId, goalId);
+          }
         }
         await notifyStatusCardIssueChange(tx, receiptExisting.companyId);
         if (patch.status !== undefined || patch.completedAt !== undefined || patch.cancelledAt !== undefined) {
@@ -12880,14 +12947,22 @@ export function issueService(db: Db) {
       options: { blockedState?: { lastStatusDecisionId: string; statusVersion: number } } = {},
     ) => {
       const issueCompany = await db
-        .select({ companyId: issues.companyId })
+        .select({ companyId: issues.companyId, assigneeAgentId: issues.assigneeAgentId })
         .from(issues)
         .where(eq(issues.id, id))
         .then((rows) => rows[0] ?? null);
       if (!issueCompany) throw notFound("Issue not found");
       await assertAssignableAgent(db, issueCompany.companyId, agentId, {
         kind: "work",
+        // A retiring agent may still check out work it already holds (fork governance).
+        currentAssigneeAgentId: issueCompany.assigneeAgentId,
       });
+      // When the held-work exemption admitted a retiring agent, the update below
+      // must still find the issue held by it: if it was unassigned meanwhile,
+      // claiming it would be new work. Only evaluated for a retiring agent, so
+      // native behaviour is unchanged when governance is off.
+      const heldWorkOnly = issueCompany.assigneeAgentId === agentId &&
+        await agentAssignmentsClosed(db, issueCompany.companyId, agentId);
 
       const now = new Date();
       const activePauseHold = await treeControlSvc.getActivePauseHoldGate(
@@ -12994,7 +13069,7 @@ export function issueService(db: Db) {
                 and(eq(issues.lastStatusDecisionId, options.blockedState.lastStatusDecisionId),
                   eq(issues.statusVersion, options.blockedState.statusVersion)),
               ) : undefined,
-              or(isNull(issues.assigneeAgentId), sameRunAssigneeCondition),
+              heldWorkOnly ? sameRunAssigneeCondition : or(isNull(issues.assigneeAgentId), sameRunAssigneeCondition),
               executionLockCondition,
             ),
           )

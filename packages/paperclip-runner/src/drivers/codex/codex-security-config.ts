@@ -3,11 +3,42 @@ import { CERTIFICATE_ENVIRONMENT_KEYS, configuredEnvironmentKeys } from "../../c
 import { resolve, isAbsolute, join, dirname, delimiter, relative, sep } from "node:path";
 import { closeSync, constants, existsSync, fstatSync, openSync, realpathSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import { userInfo } from "node:os";
 import { QUALIFIED_ACPX_PROFILES } from "../acpx/qualified-profiles.js";
 
 import {
   githubCredentialEnvironmentKeys,
 } from "../../github-credential-environment.js";
+
+/**
+ * Local fork: host tool folders the operator lets sandboxed Codex commands use
+ * (for example a shared qmd install). They are listed in
+ * `~/.paperclip/runner-extra-roots.json` as `{"read": [...], "write": [...]}`.
+ * The file sits in the denied home, so a sandboxed command cannot change it.
+ */
+export function operatorExtraRoots(
+  file: string | undefined = process.env.VITEST ? undefined : join(userInfo().homedir, ".paperclip", "runner-extra-roots.json"),
+): { read: string[]; write: string[] } {
+  const roots = { read: [] as string[], write: [] as string[] };
+  if (!file) return roots;
+  try {
+    const listed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof listed !== "object" || listed === null) return roots;
+    const home = resolve(userInfo().homedir);
+    for (const access of ["read", "write"] as const) {
+      const paths: unknown = (listed as Record<string, unknown>)[access];
+      if (!Array.isArray(paths)) continue;
+      for (const path of paths) {
+        if (typeof path !== "string" || !isAbsolute(path) || /[\0\r\n]/.test(path)) continue;
+        const root = resolve(path);
+        // Never the filesystem root or the home itself, and never a folder that holds the home.
+        if (root === "/" || root === home || home.startsWith(root + sep) || !existsSync(root)) continue;
+        roots[access].push(root);
+      }
+    }
+  } catch { /* A missing or malformed list must not expand access. */ }
+  return roots;
+}
 
 /** DNS and CA files can point outside the minimal /etc filesystem (systemd). */
 export function codexNetworkReadOnlyRoots(source: NodeJS.ProcessEnv): string[] {
@@ -302,6 +333,7 @@ export function createIsolatedCodexAppServerArgs(
   // tells the agent to copy them into the workspace. Expose only that folder.
   // A preconfigured HOME is already granted, so add the rule only when the
   // Codex home sits outside it (never narrow an existing HOME write grant).
+  const extraRoots = externalRunnerSandbox ? { read: [], write: [] } : operatorExtraRoots();
   const generatedImagesRoot = typeof source.CODEX_HOME === "string" && source.CODEX_HOME.trim()
     ? join(resolve(source.CODEX_HOME), "generated_images") : undefined;
   const preconfiguredHome = usesPreconfiguredHome(source) && source.HOME ? resolve(source.HOME) : undefined;
@@ -320,6 +352,8 @@ export function createIsolatedCodexAppServerArgs(
     ...gitRoots.read.map((path) => `${tomlString(path)}="read"`),
     ...gitRoots.write.map((path) => `${tomlString(path)}="write"`),
     ...(instructionWorkingCopyRoot ? [`${tomlString(resolve(instructionWorkingCopyRoot))}="write"`] : []),
+    ...extraRoots.read.map((path) => `${tomlString(path)}="read"`),
+    ...extraRoots.write.map((path) => `${tomlString(path)}="write"`),
     ...(source.PAPERCLIP_GITHUB_BROKER_TOKEN && source.GH_CONFIG_DIR
       ? [`${tomlString(resolve(source.GH_CONFIG_DIR))}="write"`] : []),
     `":workspace_roots"={"."="write"}`,
@@ -339,6 +373,7 @@ export function createIsolatedCodexAppServerArgs(
     ...generatedImageRoots.map((path) => `${tomlString(path)}="read"`),
     ...[...gitRoots.read, ...gitRoots.write].map((path) => `${tomlString(path)}="read"`),
     ...(instructionWorkingCopyRoot ? [`${tomlString(resolve(instructionWorkingCopyRoot))}="read"`] : []),
+    ...[...extraRoots.read, ...extraRoots.write].map((path) => `${tomlString(path)}="read"`),
     ...(source.PAPERCLIP_GITHUB_BROKER_TOKEN && source.GH_CONFIG_DIR
       ? [`${tomlString(resolve(source.GH_CONFIG_DIR))}="write"`] : []),
     `":workspace_roots"={"."="read"}`,

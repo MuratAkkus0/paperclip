@@ -563,6 +563,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The model an agent is configured with: adapter config, then runtime config, else null (unknown). */
+export function resolveAgentConfiguredModel(agent: { adapterConfig: unknown; runtimeConfig: unknown }): string | null {
+  const adapterConfig = isPlainRecord(agent.adapterConfig) ? agent.adapterConfig : {};
+  const runtimeConfig = isPlainRecord(agent.runtimeConfig) ? agent.runtimeConfig : {};
+  return asString(adapterConfig.model) ?? asString(runtimeConfig.model) ?? null;
+}
+
 function normalizePackageFileMap(files: Record<string, string>) {
   const out: Record<string, string> = {};
   for (const [rawPath, content] of Object.entries(files)) {
@@ -6471,7 +6478,9 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       const incomingOwner = asString(incomingMeta.owner);
       const incomingRepo = asString(incomingMeta.repo);
       const incomingKind = asString(incomingMeta.sourceKind);
-      if (existing?.currentVersionId && incomingKind === "paperclip_bundled") {
+      // A bundled skill whose text is unchanged is left alone. When the bundled SKILL.md changed (an upgrade of this
+      // installation), it is published as a new version below, so agents receive the current guide.
+      if (existing?.currentVersionId && incomingKind === "paperclip_bundled" && existing.markdown === skill.markdown) {
         out.push(existing);
         continue;
       }
@@ -6907,7 +6916,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       name: agent.name,
       role: agent.role,
       adapterType: agent.adapterType,
-      model: asString(adapterConfig.model) ?? asString(runtimeConfig.model) ?? null,
+      model: resolveAgentConfiguredModel(agent),
       adapterConfig,
       runtimeConfig,
       assignedSkills: isPlainRecord(adapterConfig.paperclipSkillSync)
