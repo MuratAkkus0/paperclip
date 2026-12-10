@@ -2,11 +2,9 @@
 name: paperclip-governance
 description: >
   Change the organization yourself, without waiting for a human: routines,
-  task transfer, retirement, permanent agent deletion, model or skill changes,
-  hires, experiments, lessons and recovery cancellation go through the
-  governance API and are decided in the owner's name, automatically or by the
-  company's decider agent. Also the decider's guide for answering what agents
-  ask the owner.
+  task transfer, retirement, agent deletion, model or skill changes, hires,
+  experiments, lessons and recovery cancellation, decided in the owner's name
+  by policy or the decider agent. Also the decider's guide to owner questions.
 ---
 
 # Paperclip Governance
