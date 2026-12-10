@@ -1,6 +1,6 @@
 {
-  "id": "a6208afc-cd90-44b6-9bd9-7767807ea5a8",
-  "prevId": "74e5d690-ffcb-4e02-bfba-ded8fb67daf3",
+  "id": "3f062e7e-60c1-4443-8087-41242de0fa73",
+  "prevId": "6425823d-60ed-45e4-810c-e283b60322f9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1470,6 +1470,74 @@
           "isUnique": false,
           "where": "(\"activity_log\".\"details\" ->> 'handledForUserId') IS NOT NULL",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "activity_log_company_user_mine_participation_idx": {
+          "name": "activity_log_company_user_mine_participation_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "actor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "entity_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "action",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"activity_log\".\"actor_type\" = 'user' AND \"activity_log\".\"entity_type\" = 'issue' AND \"activity_log\".\"action\" NOT IN ('issue.read_marked', 'issue.read_unmarked', 'issue.inbox_archived', 'issue.inbox_unarchived', 'issue.execution_recovery_settled', 'issue.comment_added', 'issue.created', 'issue.retry_requested', 'issue.document_created', 'issue.workspace_recovery_requested', 'issue.tree_control_previewed') AND NOT (\"activity_log\".\"action\" = 'issue.recovery_action_resolved' AND COALESCE(\"activity_log\".\"details\"->>'source', '') = 'source_revalidation' AND COALESCE(\"activity_log\".\"details\"->>'trigger', '') = 'read_projection') AND COALESCE(\"activity_log\".\"details\"->>'source', '') <> 'needs_you_responsibility_repair' AND NOT (\"activity_log\".\"action\" = 'issue.inbox_touched' AND COALESCE(\"activity_log\".\"details\"->>'source', '') = 'manual_routine_run')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "activity_log_company_issue_status_reactivation_idx": {
+          "name": "activity_log_company_issue_status_reactivation_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "entity_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "(\"details\"->>'status')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"activity_log\".\"entity_type\" = 'issue' AND \"activity_log\".\"action\" = 'issue.updated' AND (\"activity_log\".\"details\"->>'status') IN ('in_review', 'blocked', 'done') AND (\"activity_log\".\"details\"->'_previous'->>'status') IS DISTINCT FROM (\"activity_log\".\"details\"->>'status')",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }
@@ -36222,182 +36290,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.governance_notifications": {
-      "name": "governance_notifications",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "company_id": {
-          "name": "company_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "condition": {
-          "name": "condition",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "subject_type": {
-          "name": "subject_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "subject_id": {
-          "name": "subject_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "issue_id": {
-          "name": "issue_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "severity": {
-          "name": "severity",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "message": {
-          "name": "message",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "details": {
-          "name": "details",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
-        "observed_since": {
-          "name": "observed_since",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "last_observed_at": {
-          "name": "last_observed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "resolved_at": {
-          "name": "resolved_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "first_notified_at": {
-          "name": "first_notified_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_notified_at": {
-          "name": "last_notified_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "notify_count": {
-          "name": "notify_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "governance_notification_subject_uq": {
-          "name": "governance_notification_subject_uq",
-          "columns": [
-            {
-              "expression": "company_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "condition",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "subject_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "governance_notification_company_open_idx": {
-          "name": "governance_notification_company_open_idx",
-          "columns": [
-            {
-              "expression": "company_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "resolved_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "governance_notifications_company_id_companies_id_fk": {
-          "name": "governance_notifications_company_id_companies_id_fk",
-          "tableFrom": "governance_notifications",
-          "tableTo": "companies",
-          "columnsFrom": [
-            "company_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.governance_objectives": {
       "name": "governance_objectives",
       "schema": "",
@@ -36461,30 +36353,6 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
-        },
-        "priority": {
-          "name": "priority",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "success_criteria": {
-          "name": "success_criteria",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "stop_criteria": {
-          "name": "stop_criteria",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "budget_cents": {
-          "name": "budget_cents",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
         },
         "owner_user_id": {
           "name": "owner_user_id",
@@ -38278,6 +38146,28 @@
           ],
           "isUnique": false,
           "where": "\"heartbeat_run_events\".\"event_type\" = 'lifecycle' and \"heartbeat_run_events\".\"message\" like 'Bounded retry exhausted%'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "heartbeat_run_events_work_preview_run_idx": {
+          "name": "heartbeat_run_events_work_preview_run_idx",
+          "columns": [
+            {
+              "expression": "run_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "event_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"heartbeat_run_events\".\"event_type\" in ('item.started', 'item.completed', 'verification.recorded', 'tool.execution.started', 'tool.execution.progressed', 'tool.execution.completed', 'plan.updated', 'research.started', 'research.progressed', 'research.completed', 'delegation.started', 'delegation.updated', 'delegation.completed', 'model.route.changed', 'model.verification.updated', 'artifact.viewed', 'artifact.generated', 'review.mode.changed', 'hook.started', 'hook.completed', 'memory.citation.referenced', 'safety.review.started', 'safety.review.completed', 'terminal.input.sent', 'wait.started', 'wait.completed')",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -42284,6 +42174,102 @@
             }
           ],
           "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "issue_comments_company_issue_human_author_idx": {
+          "name": "issue_comments_company_issue_human_author_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issue_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "author_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"issue_comments\".\"deleted_at\" IS NULL AND \"issue_comments\".\"author_user_id\" IS NOT NULL AND \"issue_comments\".\"author_agent_id\" IS NULL AND \"issue_comments\".\"derived_author_agent_id\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "issue_comments_company_direct_human_author_idx": {
+          "name": "issue_comments_company_direct_human_author_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "author_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issue_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"issue_comments\".\"author_user_id\" IS NOT NULL AND \"issue_comments\".\"author_agent_id\" IS NULL AND \"issue_comments\".\"derived_author_agent_id\" IS NULL AND \"issue_comments\".\"created_by_run_id\" IS NULL AND COALESCE(\"issue_comments\".\"author_type\", 'user') = 'user' AND (\"issue_comments\".\"metadata\" IS NULL OR COALESCE(\"issue_comments\".\"metadata\"->>'sourceChannel', '') = '')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "issue_comments_company_issue_user_mention_idx": {
+          "name": "issue_comments_company_issue_user_mention_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issue_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"issue_comments\".\"deleted_at\" IS NULL AND POSITION('](user://' IN \"issue_comments\".\"body\") > 0",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -48475,6 +48461,34 @@
           ],
           "isUnique": false,
           "where": "\"issues\".\"execution_run_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "issues_company_human_origin_creator_idx": {
+          "name": "issues_company_human_origin_creator_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"issues\".\"created_by_agent_id\" IS NULL AND \"issues\".\"created_by_user_id\" IS NOT NULL AND \"issues\".\"origin_kind\" IN ('manual', 'onboarding_first_task')",
           "concurrently": true,
           "method": "btree",
           "with": {}

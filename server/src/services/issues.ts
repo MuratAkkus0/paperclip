@@ -2043,6 +2043,7 @@ type IssueUserCommentStats = {
   issueId: string;
   isUnreadForMe: boolean;
   myLastCommentAt: Date | null;
+  myLastReadAt: Date | null;
   lastExternalCommentAt: Date | null;
 };
 type IssueReadStat = {
@@ -8563,7 +8564,7 @@ export function issueService(db: Db) {
         // the rows are put back into the phase 1 order below.
         ? searchedSource.where(and(
           eq(issues.companyId, companyId),
-          inArray(issues.id, pageIds),
+          sql`${issues.id} = ANY(${sql.param(pageIds)}::uuid[])`,
           visibleIssueCondition(),
           filters?.readCondition,
         ))
@@ -8592,7 +8593,7 @@ export function issueService(db: Db) {
         withLabels,
         runMap,
         statsRows,
-        readRows,
+        _readStatsPlaceholder,
         lastActivityRows,
         archiveRows,
         activeArchiveIds,
@@ -8615,9 +8616,12 @@ export function issueService(db: Db) {
               }),
             )
           : Promise.resolve([]),
+        // `myLastReadAt` is projected directly from `userCommentStatsForIssues`'s
+        // `LEFT JOIN issue_read_states`, eliminating a duplicate round trip while
+        // preserving the `read_stats` timing phase.
         contextUserId
-          ? timePhase("read_stats", () => userReadStatsForIssues(db, companyId, contextUserId, issueIds))
-          : Promise.resolve([]),
+          ? timePhase("read_stats", async () => undefined)
+          : Promise.resolve(undefined),
         timePhase("last_activity", async () =>
           precomputedLastActivity
             ? issueIds.map((issueId) => ({
@@ -8628,7 +8632,15 @@ export function issueService(db: Db) {
             : lastActivityStatsForIssues(db, companyId, issueIds),
         ),
         contextUserId
-          ? timePhase("archives", () => inboxArchiveRowsForIssues(db, companyId, contextUserId, issueIds))
+          ? timePhase("archives", () => {
+              const archiveTargetIds =
+                candidateSelection?.archivedIssueIds != null &&
+                contextUserId === inboxArchivedByUserId
+                  ? candidateSelection.archivedIssueIds
+                  : issueIds;
+              if (archiveTargetIds.length === 0) return Promise.resolve([]);
+              return inboxArchiveRowsForIssues(db, companyId, contextUserId, archiveTargetIds);
+            })
           : Promise.resolve([]),
         inboxArchive?.mode === "include" && archivedCondition
           ? timePhase("active_archives", async () => {
@@ -8715,10 +8727,6 @@ export function issueService(db: Db) {
         });
       }
 
-      const readByIssueId = new Map(
-        readRows.map((row) => [row.issueId, row.myLastReadAt]),
-      );
-
       return withRuns.map((row) => {
         const activity = lastActivityByIssueId.get(row.id);
         const lastActivityAt =
@@ -8727,6 +8735,7 @@ export function issueService(db: Db) {
             activity?.latestCommentAt ?? null,
             activity?.latestLogAt ?? null,
           ) ?? row.updatedAt;
+        const userStats = statsByIssueId.get(row.id);
         return {
           ...row,
           ...archiveFields(row.id),
@@ -8758,12 +8767,10 @@ export function issueService(db: Db) {
               }
             : {}),
           ...deriveIssueUserContext(row, contextUserId, {
-            isUnreadForMe: statsByIssueId.get(row.id)?.isUnreadForMe ?? false,
-            myLastCommentAt:
-              statsByIssueId.get(row.id)?.myLastCommentAt ?? null,
-            myLastReadAt: readByIssueId.get(row.id) ?? null,
-            lastExternalCommentAt:
-              statsByIssueId.get(row.id)?.lastExternalCommentAt ?? null,
+            isUnreadForMe: userStats?.isUnreadForMe ?? false,
+            myLastCommentAt: userStats?.myLastCommentAt ?? null,
+            myLastReadAt: userStats?.myLastReadAt ?? null,
+            lastExternalCommentAt: userStats?.lastExternalCommentAt ?? null,
           }),
         };
       });
