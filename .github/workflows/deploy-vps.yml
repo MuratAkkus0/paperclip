@@ -172,6 +172,12 @@ jobs:
         run: |
           set -euo pipefail
           ssh vps 'bash -s' -- "$SHA" < deploy/vps/remote-deploy.sh
+          # A script cut short on stdin still exits 0: confirm the release is live.
+          # shellcheck disable=SC2029
+          if ! ssh vps "grep -qx 'PAPERCLIP_IMAGE_TAG=$SHA' '$APP_ROOT/.image.env'"; then
+            echo "The server does not run $SHA: the release was not activated." >&2
+            exit 1
+          fi
 
       - name: Remove credentials
         if: always()

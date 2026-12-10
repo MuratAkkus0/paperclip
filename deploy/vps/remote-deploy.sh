@@ -52,7 +52,9 @@ if [ -n "$previous" ] && compose ps --status running --services 2>/dev/null | gr
   mkdir -p "$BACKUP_DIR"
   dump="$BACKUP_DIR/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ)-$previous.dump"
   log "backing up the database"
-  (umask 077; compose exec -T db pg_dump -U paperclip -d paperclip --format=custom > "$dump.tmp") \
+  # This script arrives on stdin (ssh 'bash -s'); without </dev/null, exec reads
+  # the rest of it and the deploy silently ends here with exit 0.
+  (umask 077; compose exec -T db pg_dump -U paperclip -d paperclip --format=custom < /dev/null > "$dump.tmp") \
     || die "database backup failed; nothing was changed"
   mv "$dump.tmp" "$dump"
   ls -1t "$BACKUP_DIR"/pre-deploy-*.dump 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
