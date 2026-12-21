@@ -13,6 +13,8 @@
  * CSS motion tokens in ui/src/index.css.
  */
 import type { TaskChatMcpStartupFailure } from "./TaskChatRunHealthBanner";
+import type { TaskChatRecordActivityItem } from "./record-activity-items";
+export type { TaskChatRecordActivityItem };
 import type {
   Issue,
   TaskBrowser,
@@ -123,7 +125,10 @@ export interface TaskChatTokenUsage {
 
 /** A human/agent/system message bubble. */
 export interface TaskChatMessageItem {
+  questionReceipt?: import("@paperclipai/shared").AskUserQuestionsInteraction;
   origin?: "comment" | "fast_response";
+  hasContinuation?: boolean;
+  fastReplyText?: string;
   /** Stable UI identity through optimistic acknowledgement; id remains canonical. */
   renderKey?: string;
   id: string;
@@ -634,6 +639,8 @@ export type TaskChatTurnChildItem =
 export interface TaskChatTurnItem {
   id: string;
   kind: "turn";
+  /** Heartbeat run that produced this turn, when known. */
+  sourceRunId?: string;
   items: TaskChatTurnChildItem[];
   settled: boolean;
   /** Superseded execution status is omitted; activity remains inspectable. */
@@ -719,6 +726,7 @@ export type TaskChatItem =
   | TaskChatTaskCreatedItem
   | TaskChatProjectCreatedItem
   | TaskChatSkillCreatedItem
+  | TaskChatRecordActivityItem
   | TaskChatMessageItem
   | TaskChatThinkingItem
   | TaskChatToolItem

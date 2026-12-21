@@ -82,7 +82,7 @@ describe("governance phase 3B: soft retirement and coverage", () => {
 
   async function makeRoutine(f: Fixture, assignee: string, options: { status?: "active" | "paused" } = {}) {
     const svc = routineService(db, { heartbeat: f.heartbeat });
-    const actor = { userId: f.owner, agentId: null };
+    const actor = { userId: f.owner, agentId: null, requester: null };
     const routine = await svc.create(f.companyId, createRoutineSchema.parse({
       title: `Routine ${randomUUID().slice(0, 6)}`, description: "Check the queue.", status: options.status ?? "active",
       assigneeAgentId: assignee, goalId: null, concurrencyPolicy: "skip_if_active", catchUpPolicy: "skip_missed",

@@ -21,6 +21,8 @@ import {
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { currentProcessSpaceHash } from "../services/controller-process-identity.js";
 import { heartbeatService } from "../services/heartbeat.js";
+import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
+import { truncateTablesWithDeadlockRetry } from "./helpers/truncate-with-deadlock-retry.js";
 import { REMOTE_WORKSPACE_CAPTURE_POLICY_VERSION } from "../services/remote-workspace-snapshot-archive.js";
 import { settleHeldInterruptedPreparation } from "../services/interrupted-preparation-hold-settlement.js";
 import { isAbandonedPreparedRemoteWorkspace } from "../services/remote-workspace-abandoned-preparation.js";
@@ -71,25 +73,9 @@ suite("held interrupted preparations on the shared ownership path", () => {
   }, 30_000);
 
   afterEach(async () => {
-    // A person's Retry starts a successor run in the background that can still write activity rows for its run
-    // while this cleanup runs; such a late row makes the heartbeat_runs delete break
-    // activity_log_run_id_heartbeat_runs_id_fk. Repeat the run-scoped deletes until no late row remains.
-    for (let attempt = 0; ; attempt += 1) {
-      await db.delete(activityLog);
-      await db.delete(issueRecoveryActions);
-      await db.delete(environmentLeases);
-      await db.delete(executionWorkspaces);
-      await db.delete(heartbeatRunEvents);
-      try {
-        await db.delete(heartbeatRuns);
-        break;
-      } catch (error) {
-        if (attempt >= 20) throw error;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-    }
-    await db.delete(agentWakeupRequests);
-    await db.delete(issues);
+    await drainHeartbeatRunsToQuiescence(db, heartbeatService(db));
+    await truncateTablesWithDeadlockRetry(db, `TRUNCATE TABLE "activity_log", "issue_recovery_actions", "environment_leases",
+      "execution_workspaces", "heartbeat_run_events", "heartbeat_runs", "agent_wakeup_requests", "issues" CASCADE`);
   });
 
   afterAll(async () => { await temporary?.cleanup(); });

@@ -108,7 +108,7 @@ export async function installGovernanceStarterRoutine(db: Db, input: GovernanceS
   const template = GOVERNANCE_STARTER_TEMPLATES.find(entry => entry.key === input.key)!;
   const { timezone } = await resolveStarterTimeZone(db, input.userId);
   const svc = routineService(db);
-  const actor = { userId: input.userId, agentId: null };
+  const actor = { userId: input.userId, agentId: null, requester: null };
   const routine = await svc.create(input.companyId, createRoutineSchema.parse({
     title: template.title, description: template.description, status: "paused",
     assigneeAgentId: input.assigneeAgentId ?? null, goalId: input.goalId ?? null,

@@ -387,10 +387,6 @@ export function createIsolatedCodexAppServerArgs(
   return [
     "-c",
     `default_permissions=${tomlString(defaultPermissionProfile)}`,
-    "-c",
-    `permissions.${CODEX_SKILLLESS_PERMISSION_PROFILE}.filesystem={${filesystemRules}}`,
-    "-c",
-    `permissions.${CODEX_SKILLLESS_PERMISSION_PROFILE}.network.enabled=${networkAccess}`,
     ...(externalRunnerSandbox
       ? [
           "-c",
@@ -398,7 +394,12 @@ export function createIsolatedCodexAppServerArgs(
           "-c",
           `permissions.${CODEX_EXTERNAL_SANDBOX_PERMISSION_PROFILE}.network.enabled=${networkAccess}`,
         ]
-      : []),
+      : [
+          "-c",
+          `permissions.${CODEX_SKILLLESS_PERMISSION_PROFILE}.filesystem={${filesystemRules}}`,
+          "-c",
+          `permissions.${CODEX_SKILLLESS_PERMISSION_PROFILE}.network.enabled=${networkAccess}`,
+        ]),
     "-c",
     `permissions.${CODEX_PLANNING_PERMISSION_PROFILE}.filesystem={${planningFilesystemRules}}`,
     "-c",

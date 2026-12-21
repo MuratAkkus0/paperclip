@@ -73,7 +73,7 @@ describe("governance phase 3A: governed routine changes and task transfer", () =
 
   async function makeRoutine(f: Fixture, options: { status?: "active" | "paused"; enabled?: boolean; assignee?: string } = {}) {
     const svc = routineService(db, { heartbeat: f.heartbeat });
-    const actor = { userId: f.owner, agentId: null };
+    const actor = { userId: f.owner, agentId: null, requester: null };
     const routine = await svc.create(f.companyId, createRoutineSchema.parse({
       title: `Routine ${randomUUID().slice(0, 6)}`, description: "Check the queue.", status: options.status ?? "active",
       assigneeAgentId: options.assignee ?? f.worker.id, goalId: null, concurrencyPolicy: "skip_if_active", catchUpPolicy: "skip_missed",
@@ -142,7 +142,7 @@ describe("governance phase 3A: governed routine changes and task transfer", () =
     expect(routineAudit.at(-1)?.details).toMatchObject({ revisionId: after.latestRevisionId, governanceRequestId: submitted.id });
 
     // Native rollback: restoring the pre-change revision makes the routine active again.
-    const restored = await routineService(db).restoreRevision(routine.id, routine.latestRevisionId!, { userId: f.owner, agentId: null });
+    const restored = await routineService(db).restoreRevision(routine.id, routine.latestRevisionId!, { userId: f.owner, agentId: null, requester: null });
     expect(restored.routine.status).toBe("active");
   });
 
@@ -227,7 +227,7 @@ describe("governance phase 3A: governed routine changes and task transfer", () =
     expect(f.heartbeat.wakeup).not.toHaveBeenCalled();
     expect(applied).toMatchObject({ preRevisionId: routine.latestRevisionId, postRevisionId: after.latestRevisionId });
 
-    const restored = await svc.restoreRevision(routine.id, applied.preRevisionId, { userId: f.owner, agentId: null });
+    const restored = await svc.restoreRevision(routine.id, applied.preRevisionId, { userId: f.owner, agentId: null, requester: null });
     expect(restored.routine.status).toBe("paused");
   });
 

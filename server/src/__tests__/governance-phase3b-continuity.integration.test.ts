@@ -66,7 +66,7 @@ describe("governance phase 3B continuity: native automation around a retiring ag
 
   async function makeRoutine(f: Fixture, assignee: string) {
     const svc = routineService(db, { heartbeat: f.heartbeat });
-    const actor = { userId: f.owner, agentId: null };
+    const actor = { userId: f.owner, agentId: null, requester: null };
     const routine = await svc.create(f.companyId, createRoutineSchema.parse({
       title: `Routine ${randomUUID().slice(0, 6)}`, description: "Check the queue.", status: "active",
       assigneeAgentId: assignee, goalId: null, concurrencyPolicy: "always_enqueue", catchUpPolicy: "skip_missed",
@@ -113,7 +113,7 @@ describe("governance phase 3B continuity: native automation around a retiring ag
     // Webhook: a received delivery is recorded truthfully and becomes a suppressed run, not a 409 after receipt.
     vi.stubEnv("PAPERCLIP_API_URL", "http://paperclip.test");
     const { trigger: hook } = await svc.createTrigger(retiring.routine.id, { kind: "webhook", signingMode: "none", replayWindowSec: 300, label: "Hook", enabled: true },
-      { userId: f.owner, agentId: null });
+      { userId: f.owner, agentId: null, requester: null });
     await db.update(routineTriggers).set({ setupPending: false }).where(eq(routineTriggers.id, hook.id));
     const fired = await svc.firePublicTrigger(hook.publicId!, { payload: { hello: "world" } });
     expect(fired).toMatchObject({ status: "skipped", failureReason: "assignments_closed", source: "webhook" });

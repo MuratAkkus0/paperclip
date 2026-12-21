@@ -295,12 +295,12 @@ describe("governance upgrade guard: database", () => {
   });
 
   it("keeps the governance migrations and lists them in order in the journal", () => {
-    // Upstream owns 0515-0522; the fork's governance migrations were renumbered to 0523-0532 when upstream took those slots;
-    // 0532 adds governance_owner_decisions (owner decision delegation).
+    // Upstream owns 0515-0571; the fork's governance migrations were renumbered to 0572-0581 when upstream took those slots;
+    // 0581 adds governance_owner_decisions (owner decision delegation).
     const tags = [
-      "0523_glorious_psynapse", "0524_living_master_chief", "0525_premium_enchantress", "0526_curious_invisible_woman",
-      "0527_brainy_shen", "0528_bitter_sugar_man", "0529_gorgeous_lord_hawal", "0530_living_nighthawk", "0531_thankful_millenium_guard",
-      "0532_graceful_iron_lad",
+      "0572_glorious_psynapse", "0573_living_master_chief", "0574_premium_enchantress", "0575_curious_invisible_woman",
+      "0576_brainy_shen", "0577_bitter_sugar_man", "0578_gorgeous_lord_hawal", "0579_living_nighthawk", "0580_thankful_millenium_guard",
+      "0581_graceful_iron_lad",
     ];
     const folder = "packages/db/src/migrations";
     for (const tag of tags) {
