@@ -52,6 +52,17 @@ export function initializeImportedAgentConfigurationInTransaction(tx: Db, effect
   return updateAgentConfiguration(tx, effects, id, data, undefined, publications);
 }
 
+/**
+ * The native configuration update inside the caller's transaction (same guards,
+ * revision recording and effects as updateConfiguration). The caller must hold
+ * the company accounting lock order and calls scheduleAgentLifecycle after commit.
+ */
+export function updateAgentConfigurationInTransaction(tx: Db, effects: LifecycleEffects, publications: ActivityPublication[],
+  id: string, data: AgentConfigurationPatch, options?: UpdateAgentOptions) {
+  if (!("nestedIndex" in tx)) throw new AgentLifecycleConflict("Configuration updates in a caller transaction require a database transaction");
+  return updateAgentConfiguration(tx, effects, id, data, options, publications);
+}
+
 export async function requestAgentHireInTransaction(tx: Db, effects: LifecycleEffects, publications: ActivityPublication[],
   ...args: Parameters<ReturnType<typeof agentRecords>["create"]>) {
   if (!("nestedIndex" in tx)) throw new AgentLifecycleConflict("Imported hires require a database transaction");

@@ -25,6 +25,7 @@ import { logger } from "../middleware/logger.js";
 import { parseObject } from "../adapters/utils.js";
 import { logActivity } from "./activity-log.js";
 import { evaluateAgentInvokabilityFromDb } from "./agent-invokability.js";
+import { agentAssignmentsClosed } from "./agent-assignability.js";
 import { issueService } from "./issues.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 import { TASK_WATCHDOG_ORIGIN_KIND } from "./task-watchdog-scope.js";
@@ -1583,6 +1584,13 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
         classification,
         watchdogIssueId: existingWatchdogIssue!.id,
       };
+    }
+
+    // Fork governance: a retiring watchdog agent is closed to new assignments.
+    // Refuse deterministically instead of throwing from the sweep; the stopped
+    // subtree is re-evaluated on the next pass once the retirement ends.
+    if (await agentAssignmentsClosed(db, watchdog.companyId, watchdog.watchdogAgentId)) {
+      return { state: "skipped" as const, reason: "watchdog_agent_assignments_closed" };
     }
 
     const watchdogIssue = await ensureReusableWatchdogIssue({

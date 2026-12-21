@@ -2,6 +2,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { goals } from "@paperclipai/db";
 import { updateGoalSchema, type UpdateGoal } from "@paperclipai/shared";
+import { notifyGovernanceObjectives } from "./governance/objective-notifications.js";
 import { unprocessable } from "../errors.js";
 
 type GoalReader = Pick<Db, "select">;
@@ -93,6 +94,7 @@ export function goalService(db: Db) {
         }
         const patch = parsed.data;
         await assertParentCompany(tx, existing.companyId, patch.parentId);
+        if (patch.status !== undefined) await notifyGovernanceObjectives(tx, existing.companyId, id);
         return tx
           .update(goals)
           .set({ ...patch, updatedAt: new Date() })

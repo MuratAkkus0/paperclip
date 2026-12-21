@@ -33,9 +33,11 @@ export const NATIVE_PROVIDER_USAGE_LIMIT = "native_provider_usage_limit";
 /** Longer than a weekly limit's reset, so the reset is the only wait. */
 export const PROVIDER_LIMIT_RESUME_MAX_WAIT_MS = 8 * 24 * 60 * 60_000;
 /** A reset older than this belongs to an incident nobody is waiting on. */
-const STALE_RESET_MS = 24 * 60 * 60_000;
+export const PROVIDER_LIMIT_RESUME_STALE_RESET_MS = 24 * 60 * 60_000;
+const STALE_RESET_MS = PROVIDER_LIMIT_RESUME_STALE_RESET_MS;
 /** Automatic Retries in a row without a successful run between them. */
-const MAX_AUTOMATIC_RESUMES = 3;
+export const PROVIDER_LIMIT_MAX_AUTOMATIC_RESUMES = 3;
+const MAX_AUTOMATIC_RESUMES = PROVIDER_LIMIT_MAX_AUTOMATIC_RESUMES;
 export const PROVIDER_LIMIT_RESUME_KEY_PREFIX = "provider-limit-reset:";
 const LIMIT_CATEGORIES = ["rate_limit", "quota_exhausted"];
 
@@ -55,6 +57,8 @@ export type ProviderLimitReset = {
   withinAutomaticWait: boolean;
   /** True when the provider reported no reset and Paperclip waits its default cooldown. */
   estimated?: true;
+  /** The provider failure category (rate_limit or quota_exhausted) that ended the run. */
+  failureClass?: string;
 };
 
 /** A provider limit that refused the session before any turn started. */
@@ -64,7 +68,7 @@ export type StartupProviderLimit = { failure: ProviderFailure; observedAt: Date 
  * The startup refusal a hold saved when it was created. A same-run retry keeps
  * the run's first saved failure, so only the hold names the refusal that ended it.
  */
-function holdStartupLimit(evidence: Record<string, unknown> | null | undefined): StartupProviderLimit | undefined {
+export function holdStartupLimit(evidence: Record<string, unknown> | null | undefined): StartupProviderLimit | undefined {
   const saved = asRecord(asRecord(evidence).providerLimitStartup);
   const failure = readProviderFailure(saved.failure);
   const observedAt = typeof saved.observedAt === "string" ? new Date(saved.observedAt) : null;
@@ -106,7 +110,8 @@ export async function readNativeUsageLimitReset(
     if (failure?.phase !== "startup" || !settledAt) return null;
     observedAt = settledAt;
   }
-  if (!failure || !LIMIT_CATEGORIES.includes(failure.category)) return null;
+  if (!failure || !LIMIT_CATEGORIES.includes(failure.category) ||
+      failure.providerCode === "insufficient_quota" || failure.providerCode === "billing_hard_limit_reached") return null;
   const typed = failure.retryAt ? new Date(failure.retryAt) : null;
   const reported = typed && Number.isFinite(typed.getTime()) ? typed : parseProviderQuotaClockReset(failure.message, observedAt);
   // An exhausted allowance without a reset still needs a person; a rate limit passes by itself.
@@ -115,7 +120,25 @@ export async function readNativeUsageLimitReset(
   if (!resetAt || resetAt.getTime() <= observedAt.getTime()) return null;
   return { resetAt, observedAt,
     withinAutomaticWait: resetAt.getTime() - observedAt.getTime() <= PROVIDER_LIMIT_RESUME_MAX_WAIT_MS,
-    ...(estimated ? { estimated: true as const } : {}) };
+    ...(estimated ? { estimated: true as const } : {}), failureClass: failure.category };
+}
+
+/**
+ * Automatic Retries already requested in a row for one agent's task since its last successful run, at most
+ * MAX_AUTOMATIC_RESUMES. Also read by the governance recovery view to number the next attempt.
+ */
+export async function countRecentAutomaticResumes(db: Pick<Db, "select">, scope: { companyId: string; agentId: string; issueId: string }) {
+  const [lastSuccess] = await db.select({ finishedAt: heartbeatRuns.finishedAt }).from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, scope.companyId), eq(heartbeatRuns.agentId, scope.agentId), eq(heartbeatRuns.status, "succeeded"),
+    sql`coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${scope.issueId}`,
+  )).orderBy(desc(heartbeatRuns.finishedAt)).limit(1);
+  const earlier = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, scope.companyId), eq(agentWakeupRequests.agentId, scope.agentId),
+    like(agentWakeupRequests.idempotencyKey, `task-retry:${PROVIDER_LIMIT_RESUME_KEY_PREFIX}%`),
+    sql`${agentWakeupRequests.payload}->>'issueId' = ${scope.issueId}`,
+    lastSuccess?.finishedAt ? gt(agentWakeupRequests.requestedAt, lastSuccess.finishedAt) : undefined,
+  )).limit(MAX_AUTOMATIC_RESUMES);
+  return earlier.length;
 }
 
 /** The user whose authority Retry uses: the requester, else the run's accountable user. */
@@ -193,7 +216,17 @@ const NOT_RETRIED = {
   retry_stale: "a newer run exists",
   retry_refused: "Retry was not allowed for the accountable user",
   reset_stale: "the reset passed more than a day ago",
+  governance_recovery_daily_limit: "the company automatic recovery daily limit was reached",
+  governance_recovery_stopped: "the company owner stopped automatic provider recovery",
+  governance_recovery_agent_excluded: "the company owner excluded this agent from automatic recovery",
+  governance_recovery_class_excluded: "the company owner does not allow automatic recovery for this provider failure class",
+  governance_recovery_attempts_exhausted: "the company automatic recovery attempt limit for this task was reached",
+  governance_recovery_expired: "the provider failure is older than the company maximum recovery age",
 } as const;
+/** Governance refusals that end this hold's automatic Retry (the company policy decides; manual Retry stays). */
+const GOVERNANCE_TERMINAL_CODES = new Set<string>(["governance_recovery_stopped", "governance_recovery_daily_limit",
+  "governance_recovery_agent_excluded", "governance_recovery_class_excluded", "governance_recovery_attempts_exhausted",
+  "governance_recovery_expired"]);
 type NotRetriedReason = keyof typeof NOT_RETRIED;
 
 /**
@@ -259,22 +292,15 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
   const actorId = await accountableUser(db, run);
   if (!actorId) return done("no_accountable_user");
   // Bound a provider that keeps reporting resets that do not restore capacity.
-  const [lastSuccess] = await db.select({ finishedAt: heartbeatRuns.finishedAt }).from(heartbeatRuns).where(and(
-    eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId), eq(heartbeatRuns.status, "succeeded"),
-    sql`coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${issueId}`,
-  )).orderBy(desc(heartbeatRuns.finishedAt)).limit(1);
-  const earlier = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
-    eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
-    like(agentWakeupRequests.idempotencyKey, `task-retry:${PROVIDER_LIMIT_RESUME_KEY_PREFIX}%`),
-    sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
-    lastSuccess?.finishedAt ? gt(agentWakeupRequests.requestedAt, lastSuccess.finishedAt) : undefined,
-  )).limit(MAX_AUTOMATIC_RESUMES);
-  if (earlier.length >= MAX_AUTOMATIC_RESUMES) return done("automatic_retry_budget_used");
+  const earlier = await countRecentAutomaticResumes(db, { companyId: run.companyId, agentId: run.agentId, issueId });
+  if (earlier >= MAX_AUTOMATIC_RESUMES) return done("automatic_retry_budget_used");
   try {
     const receipt = await requestTaskRetry({ db, companyId: run.companyId, issueId, actorId,
       actorSource: actorId === "local-board" ? "local_implicit" : "session",
       idempotencyKey: `${PROVIDER_LIMIT_RESUME_KEY_PREFIX}${run.id}`, observedRunId: run.id,
-      initiatedBy: "provider_limit_reset", prepareChatRetry: input.prepareChatRetry });
+      initiatedBy: "provider_limit_reset", providerLimitObservedAt: reset.observedAt, providerLimitHoldId: action.id, providerLimitResetAt: reset.resetAt, providerLimitNow: now,
+      providerLimitFailureClass: reset.failureClass, providerLimitPriorAttempts: earlier,
+      prepareChatRetry: input.prepareChatRetry });
     if (!receipt.accepted || !receipt.requestId) return done("retry_stale");
     await settle(db, action.id, { state: "requested", requestId: receipt.requestId, resetAt: reset.resetAt.toISOString(),
       requestedAt: now.toISOString() });
@@ -282,6 +308,12 @@ export async function requestProviderLimitResumeRetry(db: Db, input: {
   } catch (error) {
     // Authority or conversation checks refused it; the visible Retry remains.
     if (!(error instanceof HttpError)) throw error;
+    const detail = error.details as { code?: string; waitUntil?: string } | undefined;
+    const code = detail?.code;
+    if (code && GOVERNANCE_TERMINAL_CODES.has(code)) return done(code as NotRetriedReason);
+    if (code === "governance_recovery_grace" && detail?.waitUntil)
+      return { requested: false, waitUntil: new Date(detail.waitUntil) };
+    if (code === "provider_recovery_hold_changed") return { requested: false, reason: "not_waiting" };
     logger.info({ runId: run.id, status: error.status }, "provider limit reset left for an explicit Retry");
     return done("retry_refused", { status: error.status });
   }

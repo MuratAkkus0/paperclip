@@ -181,7 +181,9 @@ suite("pacing of the first follow-up after a failed same-run retry", () => {
   async function retry(task: Task, options: { automatic?: "restart_recovery" | "provider_limit_reset"; observedRunId?: string } = {}): Promise<Wake> {
     const key = randomUUID();
     expect(await requestTaskRetry({ db, companyId, issueId: task.issueId, actorId: "operator", actorSource: "session", idempotencyKey: key,
-      observedRunId: options.observedRunId ?? task.runId, ...(options.automatic ? { initiatedBy: options.automatic } : {}) })).toMatchObject({ accepted: true });
+      observedRunId: options.observedRunId ?? task.runId, ...(options.automatic ? { initiatedBy: options.automatic } : {}),
+      // Fork governance: an automatic Retry after a provider limit must carry the time the limit was observed.
+      ...(options.automatic === "provider_limit_reset" ? { providerLimitObservedAt: new Date() } : {}) })).toMatchObject({ accepted: true });
     return wakeByKey(`task-retry:${key}`);
   }
 

@@ -2,6 +2,7 @@ import { uiRefresh, uiStyle } from "@/lib/ui-refresh";
 import { isQueryViewSettled, QueryErrorState, useQueryView } from "@/components/QueryView";
 import { ChangeEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { AgentObservabilitySettingsSection } from "../components/observability/AgentObservabilitySettings";
+import { GovernanceSettingsSection } from "../components/GovernanceSettingsSection";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -503,6 +504,7 @@ export function CompanySettings() {
         />
       </div>
       <AgentObservabilitySettingsSection companyId={selectedCompanyId!} />
+      {selectedCompany && <GovernanceSettingsSection key={selectedCompany.id} companyId={selectedCompany.id} companyPrefix={selectedCompany.issuePrefix} />}
 
       <CompanyAiBillingPolicyCard
         companyName={selectedCompany.name}

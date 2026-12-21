@@ -18,6 +18,7 @@ import {
   type SchemaBlock,
 } from "@paperclipai/shared";
 import { conflict, notFound } from "../errors.js";
+import { assertAgentAcceptsNewAssignment } from "./agent-assignability.js";
 import { logger } from "../middleware/logger.js";
 import {
   createActivityDetailsRedactor,
@@ -123,6 +124,8 @@ async function prevalidateChannelPostItem(
     assigneeAgentId: item.assigneeAgentIdInput,
     for: item.forInput,
   });
+  // Fork governance: a retiring agent accepts no new assignment.
+  if (assigneeAgentId) await assertAgentAcceptsNewAssignment(tx, companyId, assigneeAgentId);
 
   return {
     entry,

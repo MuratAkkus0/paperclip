@@ -25,6 +25,9 @@ function isPrivateNetworkHost(hostname: string): boolean {
     if (a === 10) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
+    // Fork: the RFC 6598 shared range (100.64.0.0/10) that Tailscale assigns, so a model server on the operator's
+    // tailnet is a valid local endpoint. The cloud metadata address inside that range stays refused.
+    if (a === 100 && b >= 64 && b <= 127) return normalized !== "100.100.100.200";
     return false;
   }
   if (normalized === "[fd00:ec2::254]") return false;

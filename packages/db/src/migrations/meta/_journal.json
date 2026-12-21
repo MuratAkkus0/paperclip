@@ -3991,6 +3991,76 @@
       "when": 1797809789167,
       "tag": "0571_whole_diamondback",
       "breakpoints": true
+    },
+    {
+      "idx": 572,
+      "version": "7",
+      "when": 1797809790167,
+      "tag": "0572_glorious_psynapse",
+      "breakpoints": true
+    },
+    {
+      "idx": 573,
+      "version": "7",
+      "when": 1797809791167,
+      "tag": "0573_living_master_chief",
+      "breakpoints": true
+    },
+    {
+      "idx": 574,
+      "version": "7",
+      "when": 1797809792167,
+      "tag": "0574_premium_enchantress",
+      "breakpoints": true
+    },
+    {
+      "idx": 575,
+      "version": "7",
+      "when": 1797809793167,
+      "tag": "0575_curious_invisible_woman",
+      "breakpoints": true
+    },
+    {
+      "idx": 576,
+      "version": "7",
+      "when": 1797809794167,
+      "tag": "0576_brainy_shen",
+      "breakpoints": true
+    },
+    {
+      "idx": 577,
+      "version": "7",
+      "when": 1797809795167,
+      "tag": "0577_bitter_sugar_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 578,
+      "version": "7",
+      "when": 1797809796167,
+      "tag": "0578_gorgeous_lord_hawal",
+      "breakpoints": true
+    },
+    {
+      "idx": 579,
+      "version": "7",
+      "when": 1797809797167,
+      "tag": "0579_living_nighthawk",
+      "breakpoints": true
+    },
+    {
+      "idx": 580,
+      "version": "7",
+      "when": 1797809798167,
+      "tag": "0580_thankful_millenium_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 581,
+      "version": "7",
+      "when": 1797809799167,
+      "tag": "0581_graceful_iron_lad",
+      "breakpoints": true
     }
   ]
 }

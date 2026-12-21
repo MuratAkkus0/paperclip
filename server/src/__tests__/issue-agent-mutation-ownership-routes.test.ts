@@ -1938,7 +1938,10 @@ describe("agent issue mutation checkout ownership", () => {
         workflowControlledAssignment: true,
         expectedPersonalProjectResponsibleUserId: "original-creator",
       }),
-      expect.anything(),
+      expect.anything(),      // Fork governance: a stage handoff also passes the execution-policy assignment continuation.
+      undefined,
+      undefined,
+      { assignmentContinuation: { source: "execution_policy", agentId: ownerAgentId } },
     );
   });
 
@@ -1991,7 +1994,9 @@ describe("agent issue mutation checkout ownership", () => {
         workflowControlledAssignment: true,
       }),
       expect.anything(),
-      expect.anything(),
+      expect.anything(),      // Fork governance: a stage handoff also passes the execution-policy assignment continuation.
+      undefined,
+      { assignmentContinuation: { source: "execution_policy", agentId: ownerAgentId } },
     );
   });
 

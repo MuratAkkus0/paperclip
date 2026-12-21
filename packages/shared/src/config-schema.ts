@@ -24,6 +24,8 @@ export const databaseBackupConfigSchema = z.object({
   enabled: z.boolean().default(true),
   intervalMinutes: z.number().int().min(1).max(7 * 24 * 60).default(60),
   retentionDays: z.number().int().min(1).max(3650).default(7),
+  /** Keep at most this many backups in total; absent keeps everything the retention tiers allow. */
+  maxBackups: z.number().int().min(1).max(10000).optional(),
   dir: z.string().default("~/.paperclip/instances/default/data/backups"),
 }).passthrough();
 

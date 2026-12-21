@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/db";
 import { type ChannelQueueConfig } from "@paperclipai/shared";
 import { forbidden, notFound } from "../errors.js";
+import { agentAssignmentsClosed } from "./agent-assignability.js";
 import { logger } from "../middleware/logger.js";
 import {
   logActivity,
@@ -416,7 +417,9 @@ export async function dispatchManagedChannelPool(
       )
       .limit(1);
 
-    if (!agentRow || !(await isAgentEligibleForChannelPool(tx, ch, agentRow))) {
+    // Fork governance: a retiring pool agent receives no new items; they stay queued.
+    if (!agentRow || !(await isAgentEligibleForChannelPool(tx, ch, agentRow))
+      || await agentAssignmentsClosed(tx, companyId, agentRow.id)) {
       return {
         items: [] as Array<{ id: string; identifier: string }>,
         events: [],

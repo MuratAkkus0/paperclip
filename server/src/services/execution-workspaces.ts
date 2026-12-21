@@ -111,6 +111,7 @@ import { conflict, notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import {
   applyIssueExecutionPolicyTransition,
+  executionPolicyAssignmentContinuation,
   normalizeIssueExecutionPolicy,
   parseIssueExecutionState,
 } from "./issue-execution-policy.js";
@@ -5876,6 +5877,10 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
               ...(transition.workflowControlledAssignment ? { workflowControlledAssignment: true } : {}),
             },
             tx,
+            undefined,
+            undefined,
+            // Fork governance: the policy-chosen assignee continues existing work.
+            executionPolicyAssignmentContinuation({ transitionPatch: transition.patch }),
           );
           if (!updatedIssue) throw notFound("Source issue not found");
           restoredSourceIssue = {

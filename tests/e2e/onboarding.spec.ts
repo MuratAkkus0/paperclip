@@ -147,6 +147,8 @@ test.describe("Onboarding wizard", () => {
     expect(nextSetup).toMatchObject({ name: "Atlas", pauseReason: "setup", metadata: { setupAdapterPending: true } });
     await expect(page.getByRole("heading", { name: "Choose an adapter", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
+    // This fork opens the agents page in the org chart; the agent links are in the list view.
+    await page.getByRole("toolbar", { name: "Agents controls" }).getByRole("button", { name: "List view", exact: true }).click();
     await page.getByRole("main").getByRole("link", { name: /^Atlas / }).click();
     await expect(page.getByRole("button", { name: "Run now", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Resume", exact: true })).toHaveCount(0);

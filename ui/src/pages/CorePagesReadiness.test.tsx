@@ -398,7 +398,8 @@ describe("Core pages content readiness gates", () => {
     const req = createDeferred<Agent[]>();
     state.listAgents.mockReturnValue(req.promise);
 
-    await renderPage(<Agents />);
+    // Fork: the Agents page opens in org view by default, so this list-view test asks for the list.
+    await renderPage(<Agents initialView="list" />);
     expect(readPageContentGates()).toMatchObject({ contentCount: 1, pendingContentCount: 1 });
 
     await act(async () => {
@@ -411,18 +412,18 @@ describe("Core pages content readiness gates", () => {
     });
 
     state.selectedCompanyId = null;
-    await renderPage(<Agents />);
+    await renderPage(<Agents initialView="list" />);
     expect(readPageContentGates().contentCount).toBe(0);
 
     state.selectedCompanyId = "company-1";
     state.pathname = "/agents/paused";
-    await renderPage(<Agents />);
+    await renderPage(<Agents initialView="list" />);
     expect(readPageContentGates().contentCount).toBe(0);
 
     queryClient.clear();
     state.pathname = "/agents/all";
     state.listAgents.mockRejectedValue(new Error("agents unavailable"));
-    await renderPage(<Agents />);
+    await renderPage(<Agents initialView="list" />);
     await vi.waitFor(() => {
       expect(container.querySelector('[data-query-view="error"]')).not.toBeNull();
       expect(readPageContentGates()).toMatchObject({ contentCount: 1, pendingContentCount: 0 });

@@ -423,7 +423,7 @@ describe("mobile collections, tables, popovers, and settings polish", () => {
       },
     ]);
 
-    renderWithClient(<Agents />);
+    renderWithClient(<Agents initialView="list" />);
     await vi.waitFor(() => {
       expect(container.querySelector('button[aria-label="Chat with Codie"]')).not.toBeNull();
     });
