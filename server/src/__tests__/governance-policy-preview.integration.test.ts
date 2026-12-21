@@ -12,6 +12,8 @@ import { errorHandler } from "../middleware/error-handler.js";
 import { approvalRoutes } from "../routes/approvals.js";
 import { governanceRoutes } from "../routes/governance.js";
 import { getGovernancePolicy, saveGovernancePolicy } from "../services/governance/policy.js";
+import { heartbeatService } from "../services/heartbeat.js";
+import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 // In the native static gemini_local model list.
@@ -145,6 +147,8 @@ describe("governance policy dry-run preview", () => {
     // Candidate: drop the model from the catalog, protect the director, enter Policy autonomy with automatic routine pauses.
     const candidate = basePolicy({ mode: "policy_autonomy", experiments: { allowedModels: [], allowedSkillKeys: [SKILL] },
       protectedAgentIds: [f.director.id], autoApply: { kinds: ["routine_pause"], dailyLimit: 2 } });
+    // The approved hire wakes its new agent in the background; let that settle so only the preview can change the snapshot.
+    await drainHeartbeatRunsToQuiescence(db, heartbeatService(db));
     const before = await snapshot(f.companyId);
     const result = await preview(f, candidate);
     const again = await preview(f, candidate);

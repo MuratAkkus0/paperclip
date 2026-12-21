@@ -104,7 +104,7 @@ describe("governance owner decision delegation", () => {
 
   it("routes a question to the decider, answers it in the owner's name and delivers it to the waiting agent", async () => {
     const f = await seed();
-    const { card, row } = await f.file(f.creator, { ...question, resolverPolicy: "human_only" });
+    const { card, row } = await f.file(f.creator, question);
     expect(row).toMatchObject({ state: "routed", deciderAgentId: f.decider.id, createdByAgentId: f.creator.id });
     expect(f.wakeup).toHaveBeenCalledWith(f.decider.id, expect.objectContaining({ reason: "governance_owner_decision",
       payload: expect.objectContaining({ itemType: "interaction", itemId: card.id, kind: "questions" }) }));
@@ -215,7 +215,7 @@ describe("governance owner decision delegation", () => {
 
   it("never routes an addressed card", async () => {
     const f = await seed();
-    const addressed = await f.file(f.creator, { ...question, addresseeUserId: f.owner, resolverPolicy: "human_only" });
+    const addressed = await f.file(f.creator, { ...question, addresseeUserId: f.owner });
     expect(addressed.row).toBeUndefined();
     expect(await f.delegations()).toEqual([]);
   });
